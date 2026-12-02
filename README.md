@@ -10,8 +10,8 @@ Starlet is a source-level GameCube and Wii compatibility layer for decompilation
 ports to Linux ARM handhelds: OpenGL ES 3.1 on Mali-class GPUs, the firmware's
 SDL2, and about 1 GB of RAM.
 
-It holds the GX graphics stack that the Super Mario Galaxy Linux ARM port runs on,
-and the disc handling and SDL services its ports share:
+It holds the GX graphics stack, disc handling and SDL services that the
+[ports below](#ports) share:
 
 - `starlet::gx` (`starlet_gx`) decodes the GX command stream (BP, CP and XF
   registers, display lists, vertex arrays) and models GX vertex processing,
@@ -45,6 +45,14 @@ describes the disc formats, their limits and the setup flow, and the card folder
 images and CARD calls; [docs/Host-services.md](docs/Host-services.md) the audio,
 controller and quit contracts. The other pages in [docs/](docs/Home.md) cover the
 GLES renderer, the OS and GX FIFO services and the other SDK services.
+
+## Ports
+
+| Game | Port |
+|--|--|
+| Super Mario Galaxy | [galaxy-linux-arm-port](https://github.com/Producdevity/galaxy-linux-arm-port) |
+| Super Mario Sunshine | [sms-linux-arm-port](https://github.com/Producdevity/sms-linux-arm-port) |
+| Luigi's Mansion | [lm-linux-arm-port](https://github.com/Producdevity/lm-linux-arm-port), on [gc-recomp](https://github.com/Producdevity/gc-recomp) |
 
 ## Layout
 
