@@ -24,7 +24,8 @@ EfbClear plan_efb_clear(const State& state, int x, int y, int width, int height,
         rejected += text;
     };
     reject(format > 1 || (r.pixel_control & 0x38), "pixel", r.pixel_control);
-    reject(r.gen_mode & ((1u<<9)|(1u<<19)), "gen", r.gen_mode);
+    // Coplanar mode only freezes Z, which the clear's Z texture replaces.
+    reject(r.gen_mode & (1u<<9), "gen", r.gen_mode);
     reject(r.quad_offset != std::array<int,2>{{342,342}}, "offset", (r.quad_offset[0] << 16) | r.quad_offset[1]);
     reject(r.strip, "strip", r.strip);
     reject(r.viewport.left != 0 || r.viewport.top != 0 || r.viewport.width != efb_width ||
@@ -35,7 +36,7 @@ EfbClear plan_efb_clear(const State& state, int x, int y, int width, int height,
     reject((r.field_mask & 3) != 3, "field", r.field_mask);
     reject(r.texture_field_mode & 1, "texfield", r.texture_field_mode);
     reject(r.line_point & (1u<<22), "linepoint", r.line_point);
-    reject(r.fog[0] & (1u<<10), "fogrange", r.fog[0]);
+    // Range adjustment only scales fog. J3D materials leave it on and GXSetFog(GX_FOG_NONE) keeps it.
     reject(r.fog[9] & (7u<<21), "fog", r.fog[9]);
     reject(r.color_mode & ((1u<<0)|(1u<<1)|(1u<<11)), "blend", r.color_mode);
     reject(r.destination_alpha & ~0x1ffu, "dstalpha", r.destination_alpha);

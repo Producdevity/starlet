@@ -1,5 +1,6 @@
 #include "jfw_clear_fixture.hpp"
 #include "starlet/gx/direct.hpp"
+#include "starlet/gx/efb_clear.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -174,11 +175,32 @@ void constant_alpha_in_rgb8() {
         }
     }
 }
+// State earlier draws leave behind that the clear quad ignores on the console.
+void frame_clear_leftovers() {
+    const std::array<std::uint8_t, 4> color{{0x20, 0x40, 0x60, 0xff}};
+    Fixture base; jfw_clear_efb(base, color, true);
+    const auto expected = plan_efb_clear(base.decoder.state(), 0, 0, 640, 456, color);
+    Fixture f; jfw_clear_efb(f, color, true);
+    f.bp(0xe8, (1u << 10) | (342u + 320)); // Range adjustment with fog off.
+    f.bp(0x00, 1u | (1u << 14) | (1u << 19)); // Coplanar.
+    const auto planned = plan_efb_clear(f.decoder.state(), 0, 0, 640, 456, color);
+    check(planned.rectangle.width == expected.rectangle.width && planned.rectangle.height == expected.rectangle.height &&
+          planned.tile == expected.tile && planned.rgba6 && planned.alpha_write == expected.alpha_write,
+          "leftover range adjustment and coplanar mode clear the same");
+    f.bp(0xf1, 2u << 21);
+    try {
+        plan_efb_clear(f.decoder.state(), 0, 0, 640, 456, color);
+        check(false, "active fog is rejected");
+    } catch (const std::runtime_error& e) {
+        check(has(e.what(), " fog=") && !has(e.what(), "gen="), "only the fog register is named");
+    }
+}
 } // namespace
 
 int main() {
     try {
         jfw_clear(); ops_types_and_bias(); depth_and_fog_gates(); swaps_and_rejections(); constant_alpha_in_rgb8();
+        frame_clear_leftovers();
         std::cout << "GX Z-texture tests passed\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
