@@ -249,7 +249,7 @@ private:
         bool frame_end = true;
         for (;;) {
             auto ready = [this] { return completed_.load() != submitted_.load(); };
-            if (!(wait.poll(frame_end) && spin(ready)) && !ready()) {
+            if (!(wait.poll(frame_end) && spin(ready, kRenderPoll)) && !ready()) {
                 std::unique_lock<std::mutex> lock(mutex_);
                 worker_blocked_.store(true);
                 wake_.wait(lock, [&] { return ready() || stop_; });

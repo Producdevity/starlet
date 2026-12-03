@@ -6,10 +6,12 @@
 namespace starlet::dsp {
 
 constexpr auto kSpin = std::chrono::microseconds(200);
+// About what a futex wake and wait cost the two threads on a Cortex-A53.
+constexpr auto kRenderPoll = std::chrono::microseconds(30);
 
-// Polls ready() for up to kSpin; true once it holds.
-template <class Ready> bool spin(Ready ready) {
-    const auto until = std::chrono::steady_clock::now() + kSpin;
+// Polls ready() for up to budget; true once it holds.
+template <class Ready> bool spin(Ready ready, std::chrono::microseconds budget = kSpin) {
+    const auto until = std::chrono::steady_clock::now() + budget;
     for (unsigned n = 0;; ++n) {
         if (ready()) return true;
         if ((n & 63) == 63 && std::chrono::steady_clock::now() >= until) return false;
@@ -20,9 +22,10 @@ template <class Ready> bool spin(Ready ready) {
 }
 
 // Whether the render thread polls for its next job before it blocks. Polling only pays when
-// the job comes within kSpin: the CPU answers a block in a few hundred microseconds or less
-// depending on the game, and the next frame is a video frame away. So the thread polls only
-// inside a frame, and only while the previous wait there was shorter than the poll.
+// the job comes sooner than blocking and waking would cost: the CPU sends a block every
+// hundred microseconds or more depending on the game, and the next frame is a video frame
+// away. So the thread polls for kRenderPoll, only inside a frame, and only while the previous
+// wait there was shorter than that.
 class RenderWait {
 public:
     // Before waiting; frame_end: the job just run was the frame's last.
@@ -33,7 +36,7 @@ public:
     }
     // Once the next job is there.
     void arrived() {
-        if (!frame_end_) quick_ = std::chrono::steady_clock::now() - since_ < kSpin;
+        if (!frame_end_) quick_ = std::chrono::steady_clock::now() - since_ < kRenderPoll;
     }
 
 private:
