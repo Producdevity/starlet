@@ -22,7 +22,9 @@
 // delivers the mails queues each complete unit, and waits until a command other than a render
 // has run: the CPU spins on a flag that the command's acknowledgement interrupt clears
 // (dspproc.c), and the guest CPU takes interrupts only where its code calls in, as at that last
-// mail. A render is acknowledged only after its voices.
+// mail. A render is acknowledged only after its voices. A release that leaves voices of the
+// block unreleased does not wake a blocked render thread: the wake costs the guest CPU about
+// 40 us on a Cortex-A53, and the thread cannot end the block before the last release anyway.
 // Options::render_inline runs everything on the mail thread.
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
@@ -36,6 +38,10 @@
 #include <ctime>
 #include <deque>
 #include <mutex>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 #include <thread>
 #include <utility>
 #include <vector>
@@ -63,6 +69,7 @@ public:
 
     void start() override {
         drain();
+        voices_ = 0;
         dsp_.reset();
         commands_.clear();
         left_ = 0;
@@ -99,15 +106,20 @@ private:
 
     void deliver(Unit unit) {
         if (inline_) return apply(unit);
-        const bool acknowledged = unit.kind == Unit::Command && ((unit.words[0] >> 24) & 0x3F) != 2;
+        const std::uint32_t first = unit.words[0];
+        const bool acknowledged = unit.kind == Unit::Command && ((first >> 24) & 0x3F) != 2;
+        if (unit.kind == Unit::Command && ((first >> 24) & 0x3F) == 1) voices_ = first & 0xFFFF;
+        const bool wake = unit.kind != Unit::Release || (((first >> 16) & 0xF) + 1u) * 16u >= voices_;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             queue_.push_back(std::move(unit));
         }
         if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
         queued_.fetch_add(1);
-        if (worker_blocked_.load()) {
-            std::lock_guard<std::mutex> lock(mutex_);
+        if (wake && worker_blocked_.load()) {
+            // Once the lock has been free, a blocked worker waits on wake_; notifying after it
+            // spares the worker blocking again on the mutex.
+            { std::lock_guard<std::mutex> lock(mutex_); }
             wake_.notify_one();
         }
         if (acknowledged) drain();
@@ -124,6 +136,12 @@ private:
 
     void work() {
         os::name_thread("dsp-render");
+#if defined(__linux__)
+        // Woken on the guest CPU's core, a batch thread waits for that core instead of
+        // preempting the guest mid-frame.
+        sched_param param{};
+        pthread_setschedparam(pthread_self(), SCHED_BATCH, &param);
+#endif
         RenderWait wait;
         bool frame_end = true;   // no block waits for a release
         for (;;) {
@@ -267,6 +285,7 @@ private:
     std::vector<std::uint32_t> words_;   // the unit being received
     std::uint32_t left_ = 0;
     bool release_ = false;
+    std::uint32_t voices_ = 0;   // the voice count of the last setup, on the mail thread
     std::uint32_t released_ = 0, voice_ = 0, blocks_left_ = 0, block_index_ = 0;
     std::uint64_t cost_ns_ = 0;
     std::chrono::steady_clock::time_point cost_since_;

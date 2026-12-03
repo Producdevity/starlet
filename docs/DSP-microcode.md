@@ -37,8 +37,9 @@ By default the models render on their own thread, in parallel with the CPU as on
 
 - Early JAudio renders each sub-frame there.
 - JASystem renders the bus side of each block there, one block behind or more.
-- Later JASystem runs its whole protocol there and sends its mails from there: voices render
-  as the CPU releases each group, while the CPU prepares the next.
+- Later JASystem runs its whole protocol there and sends its mails from there. The CPU wakes
+  a blocked thread only for commands and for the release that completes a block. On Linux it
+  is `SCHED_BATCH`, so a wake on the guest CPU's core does not preempt the guest.
 
 `Options::render_inline` keeps all work on the mail thread. Recording (docs/DSP-replay.md), a
 comparison with Dolphin's LLE and deterministic runs need it. Destroying a model waits for its
