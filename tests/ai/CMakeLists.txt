@@ -3,6 +3,7 @@ add_executable(starlet_ai_tests
     ai_tests.cpp
     fake_ai_platform.cpp
     "${PROJECT_SOURCE_DIR}/src/ai/ai.cpp"
+    "${PROJECT_SOURCE_DIR}/src/ai/ai_sdk.cpp"
 )
 target_include_directories(starlet_ai_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_features(starlet_ai_tests PRIVATE cxx_std_17)

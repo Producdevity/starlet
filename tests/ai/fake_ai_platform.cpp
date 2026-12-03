@@ -1,6 +1,6 @@
 #include "fake_ai_platform.hpp"
 
-#include "../../src/ai/platform.hpp"
+#include "starlet/ai/platform.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -62,6 +62,10 @@ void open_output(unsigned rate, starlet::host::AudioPull pull, void* context) {
     fake_ai::output_pull = pull;
     fake_ai::output_context = context;
     ++fake_ai::opens;
+}
+void close_output() {
+    fake_ai::output_pull = nullptr;
+    fake_ai::output_context = nullptr;
 }
 starlet::host::AudioStats output_stats() { return {}; }
 std::string output_device_error() { return {}; }

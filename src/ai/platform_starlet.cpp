@@ -1,4 +1,4 @@
-#include "platform.hpp"
+#include "starlet/ai/platform.hpp"
 
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
@@ -50,6 +50,11 @@ void open_output(unsigned rate, starlet::host::AudioPull pull, void* context) {
         std::fflush(nullptr);
         std::abort();
     }
+}
+
+void close_output() {
+    starlet::os::host_allocation_scope host;
+    output().close();
 }
 
 starlet::host::AudioStats output_stats() { return output().stats(); }

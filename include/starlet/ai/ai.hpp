@@ -20,6 +20,27 @@ unsigned output_rate(std::uint32_t selector);
 // AIInitDMA with a host pointer (AIInitDMA takes a guest address). The block is native s16 stereo,
 // right channel first, 32-byte aligned and a multiple of 32 bytes; it is copied when programmed.
 void init_dma(const void* data, std::uint32_t bytes);
+// As above; start_address is what AIGetDMAStartAddr returns.
+void init_dma(const void* data, std::uint32_t bytes, std::uint32_t start_address);
+
+// The SDK's AI functions as the model behind them (ai_sdk.cpp binds them to the guest's
+// addresses). A port whose SDK passes host pointers binds them itself on starlet::ai_model.
+using DmaCallback = void (*)();
+void initialize();                                     // AIInit
+bool initialized();                                    // AICheckInit
+void reset();                                          // AIReset
+DmaCallback register_dma_callback(DmaCallback);        // AIRegisterDMACallback
+void start_dma();                                      // AIStartDMA
+void stop_dma();                                       // AIStopDMA
+bool dma_running();                                    // AIGetDMAEnableFlag
+std::uint32_t dma_start_address();                     // AIGetDMAStartAddr
+std::uint32_t dma_length();                            // AIGetDMALength
+std::uint32_t dma_bytes_left();                        // AIGetDMABytesLeft
+std::uint32_t sample_rate_selector();                  // AIGetDSPSampleRate
+void set_sample_rate(std::uint32_t selector);          // AISetDSPSampleRate
+// Stops the DMA, drops the callback and closes the output: no callback runs after it returns.
+// AIInit opens the output again.
+void shutdown();
 
 // Development: records what the DMA plays to a 16-bit stereo WAV at the AI rate. Before AIInit.
 void set_capture(const char* path);

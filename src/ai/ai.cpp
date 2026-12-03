@@ -1,10 +1,9 @@
 #include "starlet/ai/ai.hpp"
 
-#include "platform.hpp"
+#include "starlet/ai/platform.hpp"
 #include "starlet/sdk/ai.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -102,11 +101,8 @@ struct State {
 };
 State state;
 
-// Guest state: the game's DMA callback runs as the AI interrupt.
-AIDCallback dma_callback = nullptr;
-u32 stream_state = AI_STREAM_STOP;
-u8 stream_volume_left = 0, stream_volume_right = 0;
-std::atomic<bool> warned_stream{false};
+// The game's DMA callback runs as the AI interrupt.
+DmaCallback dma_callback = nullptr;
 
 void dma_interrupt() {
     if (dma_callback) dma_callback();
@@ -201,6 +197,8 @@ void init_dma(const void* data, std::uint32_t bytes) {
     program(data, bytes, std::uint32_t(reinterpret_cast<std::uintptr_t>(data)));
 }
 
+void init_dma(const void* data, std::uint32_t bytes, std::uint32_t start_address) { program(data, bytes, start_address); }
+
 void set_capture(const char* path) {
     if (state.initialized) fail("the capture is set after AIInit");
     std::snprintf(state.capture.path, sizeof state.capture.path, "%s", path ? path : "");
@@ -222,11 +220,9 @@ std::string device_error() { return platform::output_device_error(); }
 
 }
 
-using namespace starlet::ai;
+namespace starlet::ai {
 
-extern "C" {
-
-void AIInit(u8*) {
+void initialize() {
     auto& s = state;
     if (s.initialized) return;
     dma_callback = nullptr;
@@ -235,30 +231,19 @@ void AIInit(u8*) {
     s.initialized = true;
 }
 
-BOOL AICheckInit() { return state.initialized; }
+bool initialized() { return state.initialized; }
 
-// As the SDK: AIInit initializes again afterwards; the DMA and the output keep running.
-void AIReset() { state.initialized = false; }
+void reset() { state.initialized = false; }
 
-AIDCallback AIRegisterDMACallback(AIDCallback callback) {
+DmaCallback register_dma_callback(DmaCallback callback) {
     const BOOL enabled = platform::disable_interrupts();
-    const AIDCallback previous = dma_callback;
+    const DmaCallback previous = dma_callback;
     dma_callback = callback;
     platform::restore_interrupts(enabled);
     return previous;
 }
 
-void AIInitDMA(u32 start_addr, u32 length) {
-    void* samples = platform::hardware_to_native(start_addr, length);
-    if (!samples) {
-        char message[128];
-        std::snprintf(message, sizeof message, "AI DMA from 0x%08x (0x%x bytes) outside the game's memory", start_addr, length);
-        platform::panic(message);
-    }
-    program(samples, length, start_addr);
-}
-
-void AIStartDMA() {
+void start_dma() {
     auto& s = state;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -272,7 +257,7 @@ void AIStartDMA() {
     s.programmed.notify_all();
 }
 
-void AIStopDMA() {
+void stop_dma() {
     auto& s = state;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -281,32 +266,32 @@ void AIStopDMA() {
     s.programmed.notify_all();
 }
 
-BOOL AIGetDMAEnableFlag() {
+bool dma_running() {
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.running;
 }
 
-u32 AIGetDMAStartAddr() {
+std::uint32_t dma_start_address() {
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.address;
 }
 
-u32 AIGetDMALength() {
+std::uint32_t dma_length() {
     std::lock_guard<std::mutex> lock(state.mutex);
     return state.length;
 }
 
-u32 AIGetDMABytesLeft() {
+std::uint32_t dma_bytes_left() {
     std::lock_guard<std::mutex> lock(state.mutex);
     if (!state.running) return 0;
-    return u32((state.blocks[state.active].frames - state.offset) * 4);
+    return std::uint32_t((state.blocks[state.active].frames - state.offset) * 4);
 }
 
-u32 AIGetDSPSampleRate() { return state.selector; }
+std::uint32_t sample_rate_selector() { return state.selector; }
 
-void AISetDSPSampleRate(u32 rate) {
+void set_sample_rate(std::uint32_t rate) {
     auto& s = state;
-    const u32 selector = rate ? AI_SAMPLERATE_48KHZ : AI_SAMPLERATE_32KHZ;
+    const std::uint32_t selector = rate ? AI_SAMPLERATE_48KHZ : AI_SAMPLERATE_32KHZ;
     if (selector == s.selector) return;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -316,17 +301,22 @@ void AISetDSPSampleRate(u32 rate) {
     if (s.initialized) open_output(s);
 }
 
-// Disc audio streaming has no source here: the registers keep their values and the stream is silent.
-void AISetStreamPlayState(u32 play) {
-    if (play == AI_STREAM_START && !warned_stream.exchange(true, std::memory_order_relaxed))
-        std::fprintf(stderr, "starlet: ai: disc audio streaming is not modelled; the stream stays silent\n");
-    stream_state = play;
+void shutdown() {
+    auto& s = state;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.running = false;
+        s.initialized = false;
+    }
+    s.programmed.notify_all();
+    register_dma_callback(nullptr);
+    if (s.output_open) platform::close_output();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.output_open = false;
+    s.active = s.pending = -1;
+    s.fresh = false;
+    s.offset = 0;
+    s.address = s.length = 0;
 }
-
-u32 AIGetStreamPlayState() { return stream_state; }
-void AISetStreamVolLeft(u8 vol) { stream_volume_left = vol; }
-void AISetStreamVolRight(u8 vol) { stream_volume_right = vol; }
-u8 AIGetStreamVolLeft() { return stream_volume_left; }
-u8 AIGetStreamVolRight() { return stream_volume_right; }
 
 }

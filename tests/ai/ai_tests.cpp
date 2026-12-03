@@ -90,12 +90,31 @@ void sample_rate_and_stream() {
     check(AICheckInit() && fake_ai::opens == opens, "AIInit after AIReset keeps the open output");
 }
 
+int shutdown_callbacks = 0;
+void count_shutdown_callback() { ++shutdown_callbacks; }
+
+void shutdown_closes() {
+    AIRegisterDMACallback(count_shutdown_callback);
+    std::memset(fake_ai::memory.data(), 0, 64);
+    AIInitDMA(0x80000000u, 32);
+    AIStartDMA();
+    fake_ai::pull(8);
+    check(shutdown_callbacks == 1, "a block's interrupt runs the callback");
+    starlet::ai::shutdown();
+    const auto out = fake_ai::pull(8);
+    check(!AICheckInit() && !AIGetDMAEnableFlag() && shutdown_callbacks == 1 && out[1] == 0, "shutdown stops the DMA and closes the output");
+    const int opens = fake_ai::opens;
+    AIInit(nullptr);
+    check(AICheckInit() && fake_ai::opens == opens + 1 && !AIRegisterDMACallback(nullptr), "AIInit after shutdown opens the output without the old callback");
+}
+
 }
 
 int main() {
     dma();
     guest_addresses();
     sample_rate_and_stream();
+    shutdown_closes();
     std::printf("%s\n", failures ? "ai: failures" : "ai: ok");
     return failures ? 1 : 0;
 }

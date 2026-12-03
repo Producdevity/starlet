@@ -4,6 +4,7 @@ add_executable(starlet_ax_tests
     fake_ax_platform.cpp
     ../ai/fake_ai_platform.cpp
     "${PROJECT_SOURCE_DIR}/src/ai/ai.cpp"
+    "${PROJECT_SOURCE_DIR}/src/ai/ai_sdk.cpp"
     "${PROJECT_SOURCE_DIR}/src/ax/ax_sdk.cpp"
     "${PROJECT_SOURCE_DIR}/src/ax/dsp.cpp"
     "${PROJECT_SOURCE_DIR}/src/ax/diagnostics.cpp"
