@@ -33,6 +33,7 @@ u32* stack_top = nullptr;
 u32 stack_entries = 0;
 u32 next_free = AR_ARAM_USR_BASE_ADDR;
 ARCallback dma_callback = nullptr;
+starlet::ar::WriteObserver write_observer = nullptr;
 
 void transfer(u32 type, u32 main, u32 aram, u32 length) {
     auto* host = static_cast<std::uint8_t*>(hardware_to_native(main, length));
@@ -49,6 +50,7 @@ void transfer(u32 type, u32 main, u32 aram, u32 length) {
     if (type == ARAM_DIR_MRAM_TO_ARAM) {
         before_dma_read(host, length);
         std::memcpy(storage().data() + aram, host, length);
+        if (write_observer) write_observer(aram, storage().data() + aram, length);
     } else {
         before_dma_write(host, length);
         std::memcpy(host, storage().data() + aram, length);
@@ -60,6 +62,7 @@ void transfer(u32 type, u32 main, u32 aram, u32 length) {
 
 std::uint8_t* memory() { return storage().data(); }
 std::size_t bytes() { return aram_size; }
+void observe_writes(WriteObserver observer) { write_observer = observer; }
 
 }
 
