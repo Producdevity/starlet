@@ -10,15 +10,16 @@
 // Inside a frame, each mail renders the next 80-sample sub-frame and raises the DSP
 // interrupt without a mail; the CPU answers with the next 0 after updating its voices.
 // The render runs on a DSP thread, in parallel with the CPU as on the console, and the
-// interrupt follows its end; Options::render_inline runs it on the mail thread. A frame's
-// sub-frames come back to back, so each side spins briefly before blocking and wakes the
-// other only when it is blocked: a futex wake per sub-frame costs the CPU thread more than
-// the render.
+// interrupt follows its end; Options::render_inline runs it on the mail thread. Each side
+// wakes the other only when it is blocked: a futex wake per sub-frame costs the CPU thread
+// more than the render. The CPU thread spins briefly before blocking; the render thread
+// only while sub-frames follow each other quickly (render_wait.hpp).
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
+#include "render_wait.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -111,14 +112,20 @@ private:
         }
     }
     void work() {
+        os::name_thread("dsp-render");
+        RenderWait wait;
+        bool frame_end = true;
         for (;;) {
-            if (!spin([this] { return job_.load(); })) {
+            const auto ready = [this] { return job_.load(); };
+            if (!(wait.poll(frame_end) && spin(ready)) && !ready()) {
                 std::unique_lock<std::mutex> lock(mutex_);
                 worker_blocked_.store(true);
                 wake_.wait(lock, [this] { return job_.load() || stop_; });
                 worker_blocked_.store(false);
                 if (stop_) return;
             }
+            wait.arrived();
+            frame_end = next_ >= subframes_;
             render();
             host_.post_interrupt();
             job_.store(false);
@@ -135,17 +142,6 @@ private:
         cpu_blocked_.store(true);
         idle_.wait(lock, [this] { return !job_.load(); });
         cpu_blocked_.store(false);
-    }
-    // Polls ready() for up to 200 us.
-    template <class Ready> static bool spin(Ready ready) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
-        for (unsigned n = 0;; ++n) {
-            if (ready()) return true;
-            if ((n & 63) == 63 && std::chrono::steady_clock::now() >= until) return false;
-#if defined(__aarch64__)
-            asm volatile("yield");
-#endif
-        }
     }
     Host& host_;
     const bool inline_;

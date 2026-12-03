@@ -32,6 +32,8 @@
 // switching (Sunshine adds no other DSP task).
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
+#include "render_wait.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -204,6 +206,7 @@ private:
         ++blocks_;
         if (dsp_.take_finished()) {
             ++split_blocks_;
+            frame_end_[submitted_.load(std::memory_order_relaxed) % kJobs] = blocks_left_ == 0;
             submit();
         }
         begin_block();
@@ -241,16 +244,21 @@ private:
         guest_blocked_.store(false);
     }
     void work() {
+        os::name_thread("dsp-render");
+        RenderWait wait;
+        bool frame_end = true;
         for (;;) {
             auto ready = [this] { return completed_.load() != submitted_.load(); };
-            if (!spin(ready)) {
+            if (!(wait.poll(frame_end) && spin(ready)) && !ready()) {
                 std::unique_lock<std::mutex> lock(mutex_);
                 worker_blocked_.store(true);
                 wake_.wait(lock, [&] { return ready() || stop_; });
                 worker_blocked_.store(false);
                 if (stop_) return;
             }
+            wait.arrived();
             const std::uint32_t n = completed_.load(std::memory_order_relaxed);
+            frame_end = frame_end_[n % kJobs];
             const std::uint64_t cpu = verbosity_ >= 1 ? thread_cpu_ns() : 0;
             dsp_.synthesize(jobs_[n % kJobs]);
             if (verbosity_ >= 1) worker_ns_.fetch_add(thread_cpu_ns() - cpu, std::memory_order_relaxed);
@@ -261,18 +269,6 @@ private:
             }
         }
     }
-    // Polls ready() for up to 200 us of host time (virtual time stands still meanwhile).
-    template <class Ready> static bool spin(Ready ready) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
-        for (unsigned n = 0;; ++n) {
-            if (ready()) return true;
-            if ((n & 63) == 63 && std::chrono::steady_clock::now() >= until) return false;
-#if defined(__aarch64__)
-            asm volatile("yield");
-#endif
-        }
-    }
-
     static std::uint64_t steady_ns() {
         return std::uint64_t(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -308,6 +304,7 @@ private:
     const bool split_;
     JaudioDsp dsp_;
     JaudioDsp::Synthesis jobs_[kJobs];
+    bool frame_end_[kJobs] = {};   // the job ends its frame; published by submit
     // Sequentially consistent: a side sets its blocked flag, then checks the other's
     // counter under the mutex, so a wake is never lost between a spin and a block.
     std::atomic<std::uint32_t> submitted_{0}, completed_{0};
