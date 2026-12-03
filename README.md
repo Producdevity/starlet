@@ -34,6 +34,9 @@ It holds the GX graphics stack, disc handling and SDL services that the
   `starlet::ai` (audio DMA), `starlet::ax` (the AX voice library mixed natively),
   `starlet::card_sdk` (the CARD calls over `starlet::card`). `include/starlet/compat/` holds the
   big-endian field types and Gekko intrinsic replacements their ports compile against.
+- `starlet::dsp` (`starlet_dsp`) runs the audio DSP's microcode as host models at the mailbox,
+  chosen by the hash of the uploaded IRAM image (JAudio for Luigi's Mansion and Sunshine).
+  C++17, no other dependencies.
 - `starlet::host` (`starlet_host`) plays audio through the firmware's SDL2, reads
   its game controllers into a port's GameCube layout, and turns the frontend's
   SIGTERM into a prompt exit with the saves flushed. C++17 and SDL2.
@@ -62,15 +65,18 @@ include/starlet/gx/gles/  OpenGL ES renderer headers
 include/starlet/disc/     disc image, FST and setup headers
 include/starlet/card/     memory card headers
 include/starlet/host/     audio, controller and quit headers
+include/starlet/dsp/      DSP microcode model and recorder headers
 src/gx/                   GX model
 src/gx/gles/              OpenGL ES renderer
 src/disc/                 disc images and setup
 src/card/                 memory cards
 src/host/                 SDL audio, controllers and quit
+src/dsp/                  DSP microcode models and recorder
 tests/gx/                 host tests
 tests/disc/               disc host tests
 tests/card/               memory card tests
 tests/host/               audio, controller and quit tests
+tests/dsp/                DSP microcode model tests
 docs/                     subsystem pages, mirrored to the GitHub wiki
 third_party/zstd/         Zstandard v1.5.6 (submodule)
 ```

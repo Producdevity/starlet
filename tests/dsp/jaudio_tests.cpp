@@ -1,0 +1,171 @@
+#include "jaudio_fixture.hpp"
+
+#include "starlet/dsp/microcode.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace starlet::dsp;
+
+namespace {
+
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++failures;
+    }
+}
+
+struct FakeHost final : Host {
+    std::vector<std::uint8_t> main = std::vector<std::uint8_t>(jaudio_fixture::kMainBytes);
+    std::vector<std::uint8_t> aram_bytes = std::vector<std::uint8_t>(kAramBytes);
+    std::vector<std::pair<std::uint32_t, bool>> mails;
+    int interrupts = 0;
+    std::atomic<int> posted{0};
+    std::vector<std::string> lines;
+
+    void send_mail(std::uint32_t mail, bool interrupt) override { mails.emplace_back(mail, interrupt); }
+    void raise_interrupt() override { ++interrupts; }
+    void post_interrupt() override { posted.fetch_add(1); }
+    std::uint8_t* main_memory(std::uint32_t address, std::uint32_t size) override {
+        return address < main.size() && size <= main.size() - address ? &main[address] : nullptr;
+    }
+    const std::uint8_t* aram() override { return aram_bytes.data(); }
+    void log(const char* line) override { lines.emplace_back(line); }
+
+    // Mails since the previous call.
+    std::vector<std::pair<std::uint32_t, bool>> take() { return std::exchange(mails, {}); }
+};
+
+using Mails = std::vector<std::pair<std::uint32_t, bool>>;
+
+void selection() {
+    const std::uint8_t a = 'a';
+    check(microcode_hash(&a, 1) == 0xE40C292Cu, "the IRAM hash is FNV-1a");
+    FakeHost host;
+    check(!create_microcode(0x12345678u, host), "an unknown microcode has no model");
+    auto early = create_microcode(kJaudioEarlyHash, host);
+    auto jasystem = create_microcode(kJasystemHash, host);
+    check(early && std::strcmp(early->name(), "Jaudio (early)") == 0, "Luigi's Mansion's hash selects the early model");
+    check(jasystem && std::strcmp(jasystem->name(), "JASystem") == 0, "Sunshine's hash selects JASystem");
+}
+
+void send(Microcode& m, std::initializer_list<std::uint32_t> words) {
+    for (std::uint32_t w : words) m.mail(w);
+}
+
+void early_protocol() {
+    FakeHost host;
+    Options options;
+    options.render_inline = true;
+    auto m = create_microcode(kJaudioEarlyHash, host, options);
+    m->start();
+    check(host.take() == Mails{{0x88881111u, false}}, "early: greets with 88881111");
+
+    send(*m, {0x80000000u});
+    check(host.take() == Mails{{0x80000062u, false}}, "early: 0x80 is one mail, acked 80000062");
+    send(*m, {0x81000000u, 0x100000, 0x110000, 0x112000});
+    check(host.take().empty(), "early: 0x81 waits for its fifth mail");
+    send(*m, {0x113000});
+    check(host.take() == Mails{{0x80000064u, false}}, "early: 0x81 is five mails, acked 80000064");
+    send(*m, {0x83000000u});
+    check(host.take().empty(), "early: 0x83 is not acked");
+    send(*m, {0x84000000u, 1});
+    check(host.take().empty(), "early: 0x84 waits for its third mail");
+    send(*m, {2});
+    check(host.take() == Mails{{0x8000006Au, false}}, "early: 0x84 is three mails, acked 8000006A");
+    check(host.lines.size() == 1, "early: an unmodelled command is reported once");
+    send(*m, {0x8A000000u, 0});
+    check(host.take() == Mails{{0x80000076u, false}}, "early: 0x8A is two mails, acked 80000076");
+    send(*m, {0x8B000000u, 0});
+    check(host.take() == Mails{{0x80000078u, false}}, "early: 0x8B is two mails, acked 80000078");
+    send(*m, {0x8C000000u, 0, 0});
+    check(host.take() == Mails{{0x8000007Au, false}}, "early: 0x8C is three mails, acked 8000007A");
+
+    send(*m, {0x82031000u, 0x200000, 0x210000});
+    check(host.take() == Mails{{0x80000003u, false}}, "early: a frame is acked with its sub-frame count");
+    for (int n = 1; n <= 3; ++n) {
+        send(*m, {0});
+        check(host.take().empty() && host.interrupts == n, "early: each mail in a frame renders one interrupt");
+    }
+    send(*m, {0x80000000u});
+    check(host.take() == Mails{{0x80000062u, false}}, "early: commands resume after the last sub-frame");
+    check(host.posted.load() == 0, "early: inline renders raise the interrupt directly");
+}
+
+void early_threaded() {
+    FakeHost host;
+    auto m = create_microcode(kJaudioEarlyHash, host);
+    m->start();
+    send(*m, {0x81000000u, 0x100000, 0x110000, 0x112000, 0x113000, 0x82021000u, 0x200000, 0x210000, 0, 0});
+    m.reset();
+    check(host.posted.load() == 2 && host.interrupts == 0, "early: a render thread posts each sub-frame's interrupt");
+}
+
+void jasystem_protocol() {
+    FakeHost host;
+    Options options;
+    options.render_inline = true;
+    auto m = create_microcode(kJasystemHash, host, options);
+    m->start();
+    check(host.take() == Mails{{0xDCD10000u, true}, {0xF3551111u, false}}, "jasystem: boots with DCD10000, F3551111");
+    send(*m, {1, 0x80000000u});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "jasystem: a command is acked with its high half");
+    send(*m, {5, 0x81000000u, 0x100000, 0x110000, 0x112000});
+    check(host.take().empty(), "jasystem: a command runs after its last word");
+    send(*m, {0x113000});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558100u, false}}, "jasystem: setup acked F3558100");
+    send(*m, {3, 0x82021000u, 0x200000, 0x210000});
+    check(host.take().empty(), "jasystem: a render waits for the voice mask");
+    send(*m, {0, 0, 0});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF355FF01u, false}}, "jasystem: a block reports F355FF01");
+    send(*m, {0, 0, 0});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF355FF02u, false}, {0xDCD10005u, true}},
+          "jasystem: the last block ends the frame with DCD10005");
+    send(*m, {1, 0x80000000u});
+    check(host.take().empty(), "jasystem: commands wait for the task action after a frame");
+    send(*m, {0xCDD10003u});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "jasystem: CDD10003 runs the queue");
+}
+
+// Main memory after the fixture, as gc-recomp's model left it before the move (dsp-record 3eb9c02).
+void fixture(std::uint32_t hash, bool early, bool render_inline) {
+    FakeHost host;
+    jaudio_fixture::build(host.main.data(), host.aram_bytes.data(), early);
+    Options options;
+    options.render_inline = render_inline;
+    auto m = create_microcode(hash, host, options);
+    m->start();
+    for (std::uint32_t mail : jaudio_fixture::mails(early)) m->mail(mail);
+    m.reset();
+    const std::uint32_t expected = early ? 0x131C4173u : 0xBD794E04u;
+    const std::uint32_t got = jaudio_fixture::hash(host.main.data(), jaudio_fixture::kMainBytes);
+    if (got != expected) std::fprintf(stderr, "fixture hash %08x, expected %08x\n", got, expected);
+    std::string what = std::string(early ? "early" : "jasystem") + (render_inline ? " inline" : " threaded") +
+                       ": the fixture renders as before";
+    check(got == expected && host.lines.empty(), what.c_str());
+}
+
+} // namespace
+
+int main() {
+    selection();
+    early_protocol();
+    early_threaded();
+    jasystem_protocol();
+    for (bool render_inline : {true, false}) {
+        fixture(kJaudioEarlyHash, true, render_inline);
+        fixture(kJasystemHash, false, render_inline);
+    }
+    if (failures) return 1;
+    std::printf("dsp jaudio: ok\n");
+    return 0;
+}

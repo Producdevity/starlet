@@ -76,3 +76,6 @@ Luigi's Mansion (GLME01, microcode 64d75375):
   (`LIGHT_PROTOCOL`) documents the same acks.
 - The replayer must run Dolphin's analyzer on each microcode upload (as Dolphin's own host does):
   without it every `bloop` runs once and the microcode renders one sub-frame per command.
+- Closed loop, 45 s from boot to the title: `starlet::dsp`'s model matches the LLE in all
+  2570 mails, all 17969 interrupts, 2,875,040 output words and 15,104,896 words of voice
+  write-back and other DMA.
