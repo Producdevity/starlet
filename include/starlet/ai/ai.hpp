@@ -42,6 +42,12 @@ void set_sample_rate(std::uint32_t selector);          // AISetDSPSampleRate
 // AIInit opens the output again.
 void shutdown();
 
+// On: the AI interrupt is a latch as on the console, so blocks that finish before the guest takes
+// it raise no other. Off (the default): each finished block queues its own interrupt and a late
+// guest catches up on them, which the AX mixer relies on. A JASystem game needs it on: its audio
+// thread's 16-message queue overflows on a long stall and drops the DSP's frame message.
+void latch_interrupts(bool on);
+
 // Development: records what the DMA plays to a 16-bit stereo WAV at the AI rate. Before AIInit.
 void set_capture(const char* path);
 
@@ -49,7 +55,7 @@ struct Stats {
     bool running = false;
     unsigned sample_rate = 0;
     std::uint64_t frames = 0;       // frames played while the DMA ran
-    std::uint64_t completions = 0;  // blocks finished (AI interrupts raised)
+    std::uint64_t completions = 0;  // blocks finished
     // Blocks that found nothing newly programmed, those that then replayed the previous block,
     // and the time spent waiting for the game.
     std::uint64_t waits = 0, repeats = 0, wait_us = 0;

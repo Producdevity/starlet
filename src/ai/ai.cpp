@@ -95,6 +95,9 @@ struct State {
     Block blocks[3];
     int active = -1, pending = -1;
     bool fresh = false;  // programmed since the last latch
+    // AIINT, set by a finished block and cleared when the interrupt handler starts.
+    bool interrupt_flag = false;
+    bool latch_interrupts = false;
     std::size_t offset = 0;
     Stats stats{};
     Capture capture;
@@ -105,6 +108,10 @@ State state;
 DmaCallback dma_callback = nullptr;
 
 void dma_interrupt() {
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.interrupt_flag = false;
+    }
     if (dma_callback) dma_callback();
 }
 
@@ -136,8 +143,10 @@ void pull(void*, std::int16_t* out, std::size_t frames) noexcept {
         s.offset = 0;
         s.fresh = false;
         ++s.stats.completions;
+        const bool raise = !(s.latch_interrupts && s.interrupt_flag);
+        s.interrupt_flag = true;
         lock.unlock();
-        platform::raise_interrupt(dma_interrupt);
+        if (raise) platform::raise_interrupt(dma_interrupt);
         lock.lock();
     }
     std::fill(out + written * 2, out + frames * 2, std::int16_t{0});
@@ -234,6 +243,11 @@ void initialize() {
 bool initialized() { return state.initialized; }
 
 void reset() { state.initialized = false; }
+
+void latch_interrupts(bool on) {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.latch_interrupts = on;
+}
 
 DmaCallback register_dma_callback(DmaCallback callback) {
     const BOOL enabled = platform::disable_interrupts();

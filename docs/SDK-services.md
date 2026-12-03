@@ -19,6 +19,11 @@ the interrupt. The model comes from the Pikmin 2 port.
 - A block that ends with nothing newly programmed waits up to 12 ms, then the DMA replays the last
   block, as the hardware does when software is late. `stats()` counts completions, waits, repeats
   and the wait time.
+- By default each finished block queues its own interrupt, so a guest that stalls catches up on
+  them afterwards (the AX mixer renders a frame per interrupt). `latch_interrupts(true)` makes the
+  interrupt a latch as on the console: blocks that finish before the guest takes it raise no other.
+  JASystem games need the latch: a long stall otherwise fills their audio thread's message queue
+  and drops the DSP's frame message, which stops the music for good.
 - `AIInit` opens `starlet::host::AudioOutput` in pull mode. Selector 0 plays at 32028 Hz, 1 at
   48043 Hz (the console's 32028.5 and 48043 Hz, rounded). The output thread pulls 5 ms slices on a
   steady clock; the DMA swaps the channels for the device. Without a device a silent clock pulls

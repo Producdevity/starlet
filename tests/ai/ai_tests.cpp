@@ -69,7 +69,17 @@ void guest_addresses() {
     auto out = fake_ai::pull(8);
     check(out[1] == 0x1234, "a guest block plays (right channel)");
     check(fake_ai::queued_interrupts() == 1, "the finished block's interrupt waits for the guest");
+    fake_ai::pull(16);
+    check(fake_ai::queued_interrupts() == 3, "each finished block queues an interrupt");
     fake_ai::run_interrupts();
+    starlet::ai::latch_interrupts(true);
+    fake_ai::pull(16);
+    check(fake_ai::queued_interrupts() == 1, "latched: blocks finished before the guest takes the interrupt raise no other");
+    fake_ai::run_interrupts();
+    fake_ai::pull(8);
+    check(fake_ai::queued_interrupts() == 1, "latched: the next block after the handler raises again");
+    fake_ai::run_interrupts();
+    starlet::ai::latch_interrupts(false);
     AIStopDMA();
     fake_ai::immediate = true;
 }
