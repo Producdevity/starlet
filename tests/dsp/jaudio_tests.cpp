@@ -140,16 +140,24 @@ void jasystem_protocol() {
     check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "jasystem: CDD10003 runs the queue");
 }
 
+constexpr std::uint32_t kLaterTable = 0x100000, kLaterVoices = 20;
+
 // Voice blocks of 0x180 bytes, enabled, each a constant source (type 6) with no sends.
-void later_protocol(std::uint32_t hash) {
-    FakeHost host;
-    constexpr std::uint32_t kTable = 0x100000, voices = 20;
-    for (std::uint32_t v = 0; v < voices; ++v) {
-        std::uint8_t* b = &host.main[kTable + v * 0x180];
+void later_voices(FakeHost& host) {
+    for (std::uint32_t v = 0; v < kLaterVoices; ++v) {
+        std::uint8_t* b = &host.main[kLaterTable + v * 0x180];
         b[1] = 1;      // 0x400 enabled
         b[0x101] = 6;  // 0x480 type
     }
-    auto m = create_microcode(hash, host);
+}
+
+void later_protocol(std::uint32_t hash) {
+    FakeHost host;
+    constexpr std::uint32_t kTable = kLaterTable, voices = kLaterVoices;
+    later_voices(host);
+    Options options;
+    options.render_inline = true;
+    auto m = create_microcode(hash, host, options);
     m->start();
     check(host.take() == Mails{{0xDCD10000u, true}, {0xF3551111u, false}}, "later: boots with DCD10000, F3551111");
     send(*m, {5, 0x81000000u | voices, kTable, 0x110000, 0x112000, 0x113000});
@@ -170,6 +178,32 @@ void later_protocol(std::uint32_t hash) {
     send(*m, {0xCDD10003u});
     check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "later: CDD10003 runs the queue");
     check(host.lines.empty(), "later: voices render without reports");
+}
+
+// The render thread sends the same mails and leaves the same memory as inline rendering.
+void later_threaded(std::uint32_t hash) {
+    auto run = [&](bool render_inline, Mails& mails) {
+        FakeHost host;
+        later_voices(host);
+        Options options;
+        options.render_inline = render_inline;
+        auto m = create_microcode(hash, host, options);
+        m->start();
+        send(*m, {5, 0x81000000u | kLaterVoices, kLaterTable, 0x110000, 0x112000, 0x113000});
+        for (int frame = 0; frame < 3; ++frame) {
+            send(*m, {3, 0x82024000u, 0x200000, 0x210000});
+            for (int block = 0; block < 2; ++block) send(*m, {0, 0x0000FFFFu, 0, 0x0001F000u});
+            send(*m, {0xCDD10003u});
+        }
+        m.reset();
+        mails = host.take();
+        return jaudio_fixture::hash(host.main.data(), jaudio_fixture::kMainBytes);
+    };
+    Mails inline_mails, threaded_mails;
+    const std::uint32_t inline_hash = run(true, inline_mails);
+    const std::uint32_t threaded_hash = run(false, threaded_mails);
+    check(inline_mails.size() == 2 + 2 + 3 * 5 && threaded_mails == inline_mails && threaded_hash == inline_hash,
+          "later threaded: same mails and memory as inline");
 }
 
 // Main memory after the fixture, as gc-recomp's model left it before the move (dsp-record 3eb9c02).
@@ -242,6 +276,8 @@ int main() {
     jasystem_protocol();
     later_protocol(kWindWakerHash);
     later_protocol(kPikmin2Hash);
+    later_threaded(kWindWakerHash);
+    later_threaded(kPikmin2Hash);
     dma_kinds();
     for (bool render_inline : {true, false}) {
         fixture(kJaudioEarlyHash, true, render_inline);

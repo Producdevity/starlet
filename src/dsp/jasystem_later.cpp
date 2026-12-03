@@ -17,14 +17,26 @@
 // releases allow, report DCD10004 / F355FF<block>, then mix and write the block. After the
 // last block: DCD10005, then wait for the task action (CDD10003: continue).
 //
-// Everything runs on the thread that delivers the mails.
+// By default the whole protocol runs on a render thread, which also sends the DSP's mails, so
+// voices render while the CPU prepares the next group, as on the console. The thread that
+// delivers the mails queues each complete unit, and waits until a command other than a render
+// has run: the CPU spins on a flag that the command's acknowledgement interrupt clears
+// (dspproc.c), and the guest CPU takes interrupts only where its code calls in, as at that last
+// mail. A render is acknowledged only after its voices.
+// Options::render_inline runs everything on the mail thread.
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
+#include "render_wait.hpp"
+#include "starlet/os/thread_name.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <ctime>
 #include <deque>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -34,12 +46,23 @@ namespace {
 class JasystemLater final : public Microcode {
 public:
     JasystemLater(Host& host, JaudioDsp::Variant variant, const Options& options)
-        : host_(host), verbosity_(options.verbosity), variant_(variant), dsp_(host, variant, options) {}
+        : host_(host), verbosity_(options.verbosity), inline_(options.render_inline), variant_(variant),
+          dsp_(host, variant, options) {}
+    ~JasystemLater() override {
+        if (!worker_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+            wake_.notify_one();
+        }
+        worker_.join();
+    }
     const char* name() const override {
         return variant_ == JaudioDsp::Variant::WindWaker ? "JASystem (The Wind Waker)" : "JASystem (Pikmin 2)";
     }
 
     void start() override {
+        drain();
         dsp_.reset();
         commands_.clear();
         left_ = 0;
@@ -53,26 +76,12 @@ public:
         if (left_) {
             words_.push_back(value);
             if (--left_) return;
-            const std::uint64_t cpu = verbosity_ >= 1 ? thread_cpu_ns() : 0;
-            if (release_) {
-                const std::uint16_t group = (value >> 16) & 0xF;
-                dsp_.set_group_map(group, static_cast<std::uint16_t>(value));
-                released_ = (group + 1u) * 16u;
-            } else {
-                commands_.push_back(std::move(words_));
-            }
+            deliver({release_ ? Unit::Release : Unit::Command, std::move(words_)});
             words_.clear();
-            run();
-            if (verbosity_ >= 1) report_cost(thread_cpu_ns() - cpu);
             return;
         }
         if ((value >> 16) == 0xCDD1) {
-            if (state_ != State::WaitTaskAction || (value & 0xFFFF) != 3) {
-                if (reported_++ < 8) logf(host_, "DSP: JASystem task mail %08x not modelled", value);
-                return;
-            }
-            state_ = State::Idle;
-            run();
+            deliver({Unit::Task, {value}});
             return;
         }
         const std::uint16_t count = value & 0xFFFF;
@@ -83,6 +92,84 @@ public:
 
 private:
     enum class State { Idle, Voices, WaitTaskAction };
+    struct Unit {
+        enum Kind { Command, Release, Task } kind;
+        std::vector<std::uint32_t> words;
+    };
+
+    void deliver(Unit unit) {
+        if (inline_) return apply(unit);
+        const bool acknowledged = unit.kind == Unit::Command && ((unit.words[0] >> 24) & 0x3F) != 2;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            queue_.push_back(std::move(unit));
+        }
+        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
+        queued_.fetch_add(1);
+        if (worker_blocked_.load()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            wake_.notify_one();
+        }
+        if (acknowledged) drain();
+    }
+
+    // Waits until the render thread has applied every queued unit.
+    void drain() {
+        const std::uint32_t n = queued_.load(std::memory_order_relaxed);
+        auto ready = [&] { return applied_.load() == n; };
+        if (ready() || spin(ready)) return;
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, ready);
+    }
+
+    void work() {
+        os::name_thread("dsp-render");
+        RenderWait wait;
+        bool frame_end = true;   // no block waits for a release
+        for (;;) {
+            auto ready = [this] { return applied_.load() != queued_.load(); };
+            if (!(wait.poll(frame_end) && spin(ready, kRenderPoll)) && !ready()) {
+                std::unique_lock<std::mutex> lock(mutex_);
+                worker_blocked_.store(true);
+                wake_.wait(lock, [&] { return ready() || stop_; });
+                worker_blocked_.store(false);
+                if (!ready() && stop_) return;
+            }
+            wait.arrived();
+            Unit unit;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                unit = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            apply(unit);
+            frame_end = state_ != State::Voices;
+            std::lock_guard<std::mutex> lock(mutex_);
+            applied_.fetch_add(1);
+            idle_.notify_all();
+        }
+    }
+
+    void apply(Unit& unit) {
+        const std::uint64_t cpu = verbosity_ >= 1 ? thread_cpu_ns() : 0;
+        if (unit.kind == Unit::Release) {
+            const std::uint32_t value = unit.words[0];
+            const std::uint16_t group = (value >> 16) & 0xF;
+            dsp_.set_group_map(group, static_cast<std::uint16_t>(value));
+            released_ = (group + 1u) * 16u;
+        } else if (unit.kind == Unit::Command) {
+            commands_.push_back(std::move(unit.words));
+        } else {
+            const std::uint32_t value = unit.words[0];
+            if (state_ != State::WaitTaskAction || (value & 0xFFFF) != 3) {
+                if (reported_++ < 8) logf(host_, "DSP: JASystem task mail %08x not modelled", value);
+                return;
+            }
+            state_ = State::Idle;
+        }
+        run();
+        if (verbosity_ >= 1 && unit.kind != Unit::Task) report_cost(thread_cpu_ns() - cpu);
+    }
 
     void send_task(std::uint16_t low) { host_.send_mail(0xDCD10000u | low, true); }
     void send_audio(std::uint16_t low) { host_.send_mail(0xF3550000u | low, false); }
@@ -172,6 +259,7 @@ private:
 
     Host& host_;
     const int verbosity_;
+    const bool inline_;
     const JaudioDsp::Variant variant_;
     JaudioDsp dsp_;
     State state_ = State::Idle;
@@ -185,6 +273,15 @@ private:
     bool cost_started_ = false;
     std::uint32_t frames_ = 0;
     int reported_ = 0;
+    // Units from the mail thread to the render thread. Sequentially consistent: each side sets
+    // its blocked flag, then checks the other's counter under the mutex.
+    std::deque<Unit> queue_;
+    std::atomic<std::uint32_t> queued_{0}, applied_{0};
+    std::atomic<bool> worker_blocked_{false};
+    std::mutex mutex_;
+    std::condition_variable wake_, idle_;
+    bool stop_ = false;
+    std::thread worker_;
 };
 
 } // namespace

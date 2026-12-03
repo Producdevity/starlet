@@ -19,7 +19,8 @@ Each model holds its own mail protocol. All share the JAudio signal path in
 
 ## Host contract
 
-- `send_mail` and `raise_interrupt` come on the thread that delivers mails (the CPU's).
+- `send_mail` and `raise_interrupt` come on the thread that delivers mails (the CPU's), except
+  that the later JASystem model sends its mails from its render thread.
 - `post_interrupt` comes from the model's render thread: the host raises the DSP interrupt on
   the CPU side, for example through an event the guest thread runs.
 - Every DMA with main memory goes through `read_main` and `write_main`, also on the render
@@ -36,7 +37,8 @@ By default the models render on their own thread, in parallel with the CPU as on
 
 - Early JAudio renders each sub-frame there.
 - JASystem renders the bus side of each block there, one block behind or more.
-- Later JASystem has no render thread: it always renders on the mail thread.
+- Later JASystem runs its whole protocol there and sends its mails from there: voices render
+  as the CPU releases each group, while the CPU prepares the next.
 
 `Options::render_inline` keeps all work on the mail thread. Recording (docs/DSP-replay.md), a
 comparison with Dolphin's LLE and deterministic runs need it. Destroying a model waits for its
