@@ -1,0 +1,71 @@
+# DSP replay
+
+Checks a DSP model against the console microcode. A port records what the CPU hands the audio
+DSP and what its model returns; `dsp-replay` feeds the same input to Dolphin's DSP LLE
+interpreter running the game's own uploaded microcode, and compares.
+
+## Recording
+
+`starlet::dsp::Recorder` (`include/starlet/dsp/recording.hpp`) takes, in order:
+
+- CPU writes to the DSP mailbox and control register,
+- ARAM written by the CPU's ARAM DMA,
+- main memory the model reads or writes, through `main_access` before it does,
+- the model's mails and interrupts.
+
+The record holds only what changed: a byte of main memory is written again only when it differs
+from what the replay already holds. Each step (the model's work between two CPU events) ends with
+the ranges the model touched and the bytes it changed. Recordings hold game data: keep them in
+`.agents/`, never in git.
+
+gc-recomp records with `GCRT_DSP_RECORD=FILE`; while recording, its JAudio model renders on the CPU
+thread so each step's work falls between the CPU events that bound it.
+
+## Replaying
+
+```sh
+tools/dsp_replay/fetch_dolphin.sh .agents/dolphin
+cmake -S . -B build/dsp-replay -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTARLET_TESTS=OFF \
+    -DSTARLET_DSP_REPLAY=ON -DDOLPHIN_DIR=$PWD/.agents/dolphin
+ninja -C build/dsp-replay dsp-replay
+build/dsp-replay/tools/dsp_replay/dsp-replay FILE .agents/dolphin/Data/Sys/GC --verbose 1
+```
+
+The ROM is Dolphin's free DSP ROM (`Data/Sys/GC`, source in `docs/DSP/free_dsp_rom`). The
+replayer builds Dolphin's interpreter (GPL-2.0-or-later) with `tools/dsp_replay/shim`, which
+stands in for Dolphin's logging, memory and timing services.
+
+Per step the replayer loads the recorded main memory, gives the DSP the CPU's input, runs it until
+the step's mails and interrupts are out and the DSP polls an empty mailbox, then compares:
+
+- mails, in order, and the interrupt count,
+- every byte in the ranges the model touched, against the model's result,
+- DSP writes outside those ranges, and DSP reads of memory the record never held.
+
+The step then continues from the recorded result, so a difference shows where it starts and does
+not spread. `MATCH` means bit-exact on all of these; `--dump-steps FILE` writes one line per step.
+
+## Known limits
+
+- The free ROM's coefficient table (`dsp_coef.bin`) is a reproduction; microcode that reads it
+  (the accelerator's polyphase resampling does not, JAudio's interpolation tables may) can differ
+  from a console.
+- The replay checks what the model touched. Main memory the DSP writes but the model does not is
+  reported as "writes outside the recorded ranges".
+- The replay is open loop: the CPU input is what the game sent in answer to the recorded model.
+  Where the model's protocol differs from the microcode's (other mail values, interrupts at other
+  points), the game would have sent the console other input, and memory differences after that
+  step are not meaningful until the model's protocol matches.
+
+## Results
+
+Luigi's Mansion (GLME01, microcode 64d75375), gc-recomp's JAudio model, 30 s from boot:
+
+- The LLE loads the same microcode (same hash) through the free ROM's boot handshake.
+- The model's mails differ: the microcode answers 0x88881111 at start (model 0x88880000), commands
+  0x80 and 0x81 with 0x80000062 and 0x80000064 (model 0x88880080, 0x88880081), and the 0x82
+  render command with 0x80000007 (model 0x88880082). Dolphin's Zelda HLE (`LIGHT_PROTOCOL`)
+  documents the same values.
+- After the 0x82 command the first sync mail (0) gives one interrupt, as in the model, but the
+  microcode writes no output in that step and answers the next sync mail as command 0x00
+  (0x80000062, no interrupt). The model renders one 80-sample block per sync mail. Open.
