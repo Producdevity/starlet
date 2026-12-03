@@ -1155,7 +1155,8 @@ void JaudioDsp::mram_samples(u16 count) {
 }
 void JaudioDsp::pcm_mram(int n) {
     u32 remaining = r32(V_REMAINING);
-    if (s64(remaining) - n < 0) {
+    // In the later microcode, a block that takes the last samples already ends the stream.
+    if (later() ? s64(remaining) - n <= 0 : s64(remaining) - n < 0) {
         u16 k = static_cast<u16>(remaining);
         mram_samples(k);
         s16 last = rs(ar3_ - 1);
@@ -1167,7 +1168,7 @@ void JaudioDsp::pcm_mram(int n) {
     w32(V_REMAINING, remaining - u32(n));
     s32 to_wrap = s32(m_[V_END]) - s32(m_[V_POSITION]);
     m_[V_BLOCK] = static_cast<u16>(to_wrap);
-    if (later() ? to_wrap - n > 0 : to_wrap - n >= 0) return mram_samples(static_cast<u16>(n));
+    if (to_wrap - n >= 0) return mram_samples(static_cast<u16>(n));
     mram_samples(static_cast<u16>(to_wrap));
     u16 rest = static_cast<u16>(n - rs(V_BLOCK));
     m_[V_POSITION] = 0;
