@@ -98,6 +98,12 @@ private:
     void dma_in(u32 mram, u32 dram, u32 words, DmaData data);
     void dma_out(u32 mram, u32 dram, u32 words, DmaData data);
     void copy_words(u32 from, u32 to, u32 count);
+    void load(u16 src, int count, s16* out) const;
+    // count words from at on, or nullptr where they wrap.
+    u16* words(u16 at, int count) {
+        at &= 0xFFF;
+        return at + u32(count) <= 0x1000 ? &m_[at] : nullptr;
+    }
     void report(const char* what, u32 value) const;
     u8 accel8();
     s16 accel16();

@@ -30,6 +30,7 @@
 #include <arm_neon.h>
 #endif
 #include <cstdio>
+#include <cstring>
 
 namespace starlet::dsp {
 namespace {
@@ -388,26 +389,56 @@ JaudioDsp::s16 JaudioDsp::record(u32 samples, u16 dst, s16 gain, s32 delta) {
 }
 
 // ---- Bus arithmetic ------------------------------------------------------------------------
+// The middle word of acc << 16 plus a product rounded to its high part: those bits of the
+// sum depend only on the product's low 32 bits, so 32-bit wrap-around gives the same word.
+static inline u16 add_rounded(u16 acc, u32 product) {
+    return static_cast<u16>(acc + ((product + 0x7FFF + ((product >> 16) & 1)) >> 16));
+}
+static inline u32 doubled(s16 a, s16 b) { return static_cast<u32>(s32(a) * b) << 1; }
+
+// count words from src on, following the address wrap.
+void JaudioDsp::load(u16 src, int count, s16* out) const {
+    const u32 at = src & 0xFFF;
+    if (at + count <= 0x1000) std::memcpy(out, &m_[at], count * sizeof(u16));
+    else
+        for (int n = 0; n < count; ++n) out[n] = rs(src + n);
+}
 // dst = gain * src, doubled product, rounded; 16-bit mode.
 void JaudioDsp::copy_scaled(u16 src, u16 dst, int count, s16 gain) {
-    for (int n = 0; n < count; ++n) ws(dst + n, mid(round_mid(2 * s64(gain) * rs(src + n))));
+    s16 in[kBlock];
+    load(src, count, in);
+    if (u16* out = words(dst, count)) {
+        for (int n = 0; n < count; ++n) out[n] = add_rounded(0, doubled(gain, in[n]));
+        return;
+    }
+    for (int n = 0; n < count; ++n) m_[(dst + n) & 0xFFF] = add_rounded(0, doubled(gain, in[n]));
 }
 // dst += gain * src, doubled product, rounded; 16-bit mode, so the sum wraps.
 void JaudioDsp::add_scaled(u16 src, u16 dst, int count, s16 gain) {
     s16 in[kBlock];
-    for (int n = 0; n < count; ++n) in[n] = rs(src + n);
-    for (int n = 0; n < count; ++n) ws(dst + n, mid(round_mid(2 * s64(gain) * in[n]) + (s64(rs(dst + n)) << 16)));
-}
-// Each sample's gain for mix_ramp below; returns the final accumulator.
-static s64 ramp(s16 gain, s32 delta, s16* k) {
-    s64 g = s64(gain) << 16;
-    k[0] = gain;
-    for (int i = 0; i < 32; ++i) {
-        k[2 * i + 1] = k[2 * i + 2] = mid(g);
-        g = wrap40(g + delta);
+    load(src, count, in);
+    if (u16* out = words(dst, count)) {
+        for (int n = 0; n < count; ++n) out[n] = add_rounded(out[n], doubled(gain, in[n]));
+        return;
     }
-    for (int n = 65; n < kBlock; ++n) k[n] = mid(g);
-    return g;
+    for (int n = 0; n < count; ++n) {
+        u16& w = m_[(dst + n) & 0xFFF];
+        w = add_rounded(w, doubled(gain, in[n]));
+    }
+}
+// Each sample's gain for mix_ramp below; returns the final accumulator. Sample n takes the
+// gain after kRampSteps[n] steps. The middle word ignores the bits the 40-bit wrap changes,
+// and 32 steps of a 32-bit delta from a 16.16 gain stay inside 40 bits.
+static constexpr u8 kRampSteps[kBlock] = {
+    0,  0,  0,  1,  1,  2,  2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,  8,  9,
+    9,  10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19,
+    19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29,
+    29, 30, 30, 31, 31, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+};
+static s64 ramp(s16 gain, s32 delta, s16* k) {
+    const u32 g = static_cast<u32>(s32(gain)) << 16, d = static_cast<u32>(delta);
+    for (int n = 0; n < kBlock; ++n) k[n] = static_cast<s16>((g + kRampSteps[n] * d) >> 16);
+    return (s64(gain) << 16) + 32 * s64(delta);
 }
 // dst += gain * src / 65536 with saturation. The gain (a 16.16 accumulator) steps by delta
 // after every second sample from the second on, 32 times: sample 0 and samples 2k + 1 and
@@ -451,24 +482,50 @@ JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delt
     for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat((s64(rs(dst + n)) << 16) + s64(k[n]) * in[n]));
     return mid_sat(g);
 }
-// Q4.12 master level with saturation.
+// Q4.12 master level with saturation: mid_sat((x * level) << 4) is (x * level) >> 12
+// clamped to 16 bits.
 void JaudioDsp::master_gain(u16 bus) {
-    for (int n = 0; n < kBlock; ++n) ws(bus + n, mid_sat(wrap40((s64(rs(bus + n)) * master_gain_) << 4)));
+    u16* out = words(bus, kBlock);
+    if (!out) {
+        for (int n = 0; n < kBlock; ++n) ws(bus + n, mid_sat(wrap40((s64(rs(bus + n)) * master_gain_) << 4)));
+        return;
+    }
+    const s32 level = master_gain_;
+    for (int n = 0; n < kBlock; ++n)
+        out[n] = static_cast<u16>(std::clamp<s32>((s32(s16(out[n])) * level) >> 12, -0x8000, 0x7FFF));
 }
 // In-place FIR: data[i] = sum c[k] * data[i + k]; doubled products, rounded, 16-bit mode.
 // The coefficients go through scratch words, which only the FIR reads; the voice side
 // of a split block (at most 8 taps) reads them in place, leaving the scratch to the buses.
+// Each output reads only inputs at or after its own word, so the inputs are taken first;
+// the sum wraps at 32 bits, which leaves the rounded middle word as it is.
 void JaudioDsp::fir(u16 coefs, u16 data, int taps, bool scratch) {
     if (scratch) {
         copy_words(coefs, COEF_SCRATCH, taps);
         coefs = COEF_SCRATCH;
     }
     if (taps != 2 && taps != 4 && taps != 8) report("FIR with %u taps (coefficient wrap unverified)", taps);
-    for (int i = 0; i < kBlock; ++i) {
-        s64 p = 0;
-        for (int k = 0; k < taps; ++k) p += 2 * s64(rs(coefs + k)) * rs(data + i + k);
-        ws(data + i, mid(round_mid(p)));
+    const u32 c0 = coefs & 0xFFF, d0 = data & 0xFFF;
+    if (taps > 0x20 || ((c0 - d0) & 0xFFF) < kBlock || ((d0 - c0) & 0xFFF) < u32(taps)) {
+        // The outputs overwrite coefficients.
+        for (int i = 0; i < kBlock; ++i) {
+            s64 p = 0;
+            for (int k = 0; k < taps; ++k) p += 2 * s64(rs(coefs + k)) * rs(data + i + k);
+            ws(data + i, mid(round_mid(p)));
+        }
+        return;
     }
+    s16 c[0x20], x[kBlock + 0x20];
+    load(coefs, taps, c);
+    load(data, kBlock + taps, x);
+    u32 p[kBlock] = {};
+    for (int k = 0; k < taps; ++k)
+        for (int i = 0; i < kBlock; ++i) p[i] += static_cast<u32>(s32(c[k]) * x[i + k]);
+    if (u16* out = words(data, kBlock)) {
+        for (int i = 0; i < kBlock; ++i) out[i] = add_rounded(0, p[i] << 1);
+        return;
+    }
+    for (int i = 0; i < kBlock; ++i) m_[(data + i) & 0xFFF] = add_rounded(0, p[i] << 1);
 }
 
 // ---- Effect lines --------------------------------------------------------------------------
@@ -681,7 +738,7 @@ void JaudioDsp::copy_run(u32 from, int count) {
 void JaudioDsp::decode_afc(u32 dst) {
     u8 header = accel8();
     int shift = 17 - (header >> 4);
-    s16 c1 = rs(AFC_COEFS + (header & 15) * 2), c2 = rs(AFC_COEFS + (header & 15) * 2 + 1);
+    const s64 c1 = rs(AFC_COEFS + (header & 15) * 2), c2 = rs(AFC_COEFS + (header & 15) * 2 + 1);
     s16 residual[16];
     if (m_[V_TYPE] == SOURCE_AFC_LQ && !early()) {
         for (int b = 0; b < 4; ++b) {
@@ -695,16 +752,22 @@ void JaudioDsp::decode_afc(u32 dst) {
             residual[b * 2 + 1] = static_cast<s16>((x & 0x0F) << 12);
         }
     }
-    s16 last_raw = rs(V_AFC_NEWER), last = last_raw, before = rs(V_AFC_OLDER);
+    // The sum stays inside 34 bits, so the 40-bit accumulator never wraps: its saturated
+    // middle word after << 5 is sum >> 11 clamped, and the middle word sum >> 11 truncated.
+    s64 last_raw = rs(V_AFC_NEWER), last = last_raw, before = rs(V_AFC_OLDER);
+    u16 out[16];
     for (int k = 0; k < 16; ++k) {
-        s64 acc = (s64(residual[k]) << 16) >> shift;
-        acc = wrap40((acc + s64(c1) * last_raw + s64(c2) * before) << 5);
-        s16 out = mid_sat(acc);
-        ws(dst + k, out);
+        const s64 sum = ((s64(residual[k]) << 16) >> shift) + c1 * last_raw + c2 * before;
+        const s64 v = sum >> 11;
+        const s16 sample = static_cast<s16>(std::clamp<s64>(v, -0x8000, 0x7FFF));
+        out[k] = static_cast<u16>(sample);
         before = last;
-        last = out;
-        last_raw = mid(acc);
+        last = sample;
+        last_raw = static_cast<s16>(v);
     }
+    if (u16* to = words(static_cast<u16>(dst), 16)) std::memcpy(to, out, sizeof out);
+    else
+        for (int k = 0; k < 16; ++k) m_[(dst + k) & 0xFFF] = out[k];
 }
 
 // General AFC reader (5-byte sources, and 9-byte ones with unaligned loops): the
@@ -1046,18 +1109,33 @@ JaudioDsp::s16 JaudioDsp::interpolate(const s16* coefs, const s16* raw, u16 phas
         }
         return last;
     }
-    for (int n = from; n < to; ++n) {
+    int n = from;
 #if defined(__aarch64__)
-        // A 4-lane product summed in 64 bits: the same value as the scalar sum.
-        const int32x4_t products = vmull_s16(vld1_s16(coefs + ((pos >> 10) & 63) * 4), vld1_s16(raw + (pos >> 16)));
-        const s64 acc = round_mid(2 * vaddvq_s64(vpaddlq_s32(products)));
-#else
+    // Four samples at a time: each one's four products summed in 64 bits, doubled, rounded to
+    // the high part and saturated to 16 bits, as the scalar loop below does.
+    const int64x2_t round_base = vdupq_n_s64(0x7FFF), bit = vdupq_n_s64(1);
+    const auto taps = [&] {
+        const int32x4_t p = vmull_s16(vld1_s16(coefs + ((pos >> 10) & 63) * 4), vld1_s16(raw + (pos >> 16)));
+        pos += step;
+        return vpaddlq_s32(p);
+    };
+    const auto high = [&](int64x2_t sum) {
+        const int64x2_t p = vshlq_n_s64(sum, 1);
+        return vmovn_s64(vshrq_n_s64(vaddq_s64(p, vaddq_s64(round_base, vandq_s64(vshrq_n_s64(p, 16), bit))), 16));
+    };
+    for (; n + 4 <= to; n += 4) {
+        const int64x2_t s0 = taps(), s1 = taps(), s2 = taps(), s3 = taps();
+        const int32x4_t words = vcombine_s32(high(vpaddq_s64(s0, s1)), high(vpaddq_s64(s2, s3)));
+        vst1_s16(out + n, vqmovn_s32(words));
+        last = static_cast<s16>(vgetq_lane_s32(words, 3));
+    }
+#endif
+    for (; n < to; ++n) {
         const s16* c = coefs + ((pos >> 10) & 63) * 4;
         const s16* x = raw + (pos >> 16);
         s64 p = 0;
         for (int t = 0; t < 4; ++t) p += 2 * s64(c[t]) * x[t];
         const s64 acc = round_mid(p);
-#endif
         out[n] = mid_sat(acc);
         last = mid(acc);
         pos += step;
