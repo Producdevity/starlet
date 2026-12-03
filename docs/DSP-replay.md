@@ -21,6 +21,11 @@ the ranges the model touched and the bytes it changed. Recordings hold game data
 gc-recomp records with `GCRT_DSP_RECORD=FILE`; while recording, its JAudio model renders on the CPU
 thread so each step's work falls between the CPU events that bound it.
 
+Source ports record in their DSP host (The Wind Waker `TWW_DSP_RECORD=FILE`, Pikmin 2
+`P2_DSP_RECORD=FILE`). Their game memory is not console memory, so the host keeps a big-endian
+shadow of what the model reads and writes at physical addresses, and records the boot ROM's
+upload itself: the control writes, the mails and the IRAM image.
+
 ## Replaying
 
 ```sh
@@ -35,8 +40,14 @@ The ROM is Dolphin's free DSP ROM (`Data/Sys/GC`, source in `docs/DSP/free_dsp_r
 replayer builds Dolphin's interpreter (GPL-2.0-or-later) with `tools/dsp_replay/shim`, which
 stands in for Dolphin's logging, memory and timing services.
 
+Main memory covers physical addresses below 256 MiB (addresses masked with 0x3FFFFFFF): a
+console's 24 MiB, or a port's larger game memory. A DMA of odd byte length
+copies length / 2 words, as Dolphin's does.
+
 Per step the replayer loads the recorded main memory, gives the DSP the CPU's input, runs it until
-the step's mails and interrupts are out and the DSP polls an empty mailbox, then compares:
+the step's mails and interrupts are out and the DSP waits: it polls an empty mailbox, or it stays
+in a loop of at most 16 addresses for 65,536 cycles (the later JASystem microcode waits for an
+interrupt-driven flag without polling). It then compares:
 
 - mails, in order, and the interrupt count,
 - every byte in the ranges the model touched, against the model's result,

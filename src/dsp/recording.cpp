@@ -84,7 +84,7 @@ void Recorder::microcode(std::uint32_t hash, std::uint32_t address, std::uint32_
 // Bytes already touched in this step are the model's own: only the others are inputs.
 void Recorder::main_access(std::uint32_t address, const std::uint8_t* data, std::uint32_t size) {
     if (!file_ || !data || !size) return;
-    address &= 0x01FFFFFF;
+    address &= 0x3FFFFFFF;
     if (address >= mask_) return;
     size = std::min(size, mask_ - address);
     for (const Touch& t : touched_)

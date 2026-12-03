@@ -31,7 +31,7 @@ enum class Event : std::uint8_t {
 
 class Recorder {
 public:
-    // Physical main memory size; addresses are masked to it.
+    // Main memory size: physical addresses (masked with 0x3FFFFFFF) at or above it are not recorded.
     explicit Recorder(std::uint32_t main_size = 0x01800000);
     ~Recorder();
     bool open(const char* path);

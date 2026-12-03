@@ -30,7 +30,9 @@ namespace {
 
 using starlet::dsp::Event;
 
-constexpr u32 kMainSize = 0x01800000;
+// Physical addresses: a console's 24 MiB, or a port's game memory, up to 256 MiB.
+constexpr u32 kMainSize = 0x10000000;
+constexpr u32 kPhysicalMask = 0x3FFFFFFF;
 constexpr u32 kAramSize = 0x01000000;
 
 std::vector<u8> mram(kMainSize), known(kMainSize), aram(kAramSize);
@@ -102,22 +104,28 @@ void WriteHostMemory(u8 value, u32 addr) {
     ++stats.aram_writes;
     aram[addr & (kAramSize - 1)] = value;
 }
+// Dolphin's CopyFromEmuSwapped and CopyToEmuSwapped copy size / 2 words: an odd last byte is dropped.
 void DMAToDSP(u16* dst, u32 addr, u32 size) {
-    addr &= 0x01FFFFFF;
-    for (u32 i = 0; i < size; i += 2) {
+    addr &= kPhysicalMask;
+    bool reported = false;
+    for (u32 i = 0; i + 1 < size; i += 2) {
         u32 a = addr + i;
         if (a + 1 >= kMainSize) {
             dst[i / 2] = 0;
             continue;
         }
         if ((!known[a] || !known[a + 1]) && first_unknown_read == ~0u) first_unknown_read = a;
-        if (!known[a] || !known[a + 1]) ++stats.unknown_reads;
+        if (!known[a] || !known[a + 1]) {
+            ++stats.unknown_reads;
+            if (verbose > 2 && !reported) std::printf("  unknown read at %08x in DMA %08x+%x\n", a, addr, size);
+            reported = true;
+        }
         dst[i / 2] = u16((mram[a] << 8) | mram[a + 1]);
     }
 }
 void DMAFromDSP(const u16* src, u32 addr, u32 size) {
-    addr &= 0x01FFFFFF;
-    for (u32 i = 0; i < size; i += 2) {
+    addr &= kPhysicalMask;
+    for (u32 i = 0; i + 1 < size; i += 2) {
         u32 a = addr + i;
         if (a + 1 >= kMainSize) continue;
         mram[a] = u8(src[i / 2] >> 8);
@@ -132,7 +140,7 @@ bool IsWiiHost() { return false; }
 void InterruptRequest() { ++step_irqs; }
 // The analyzer marks loop ends in the new IRAM; without it every bloop runs once.
 void CodeLoaded(DSPCore& dsp, u32 addr, size_t size) {
-    addr &= 0x01FFFFFF;
+    addr &= kPhysicalMask;
     if (addr + size <= kMainSize)
         std::printf("LLE: microcode loaded from %08x, %zu bytes, hash %08x\n", addr, size,
                     fnv(&mram[addr], u32(size)));
@@ -251,10 +259,16 @@ int main(int argc, char** argv) {
 
     constexpr int kChunk = 64;
     constexpr u64 kStepBudget = 40'000'000;
+    // An external interrupt the DSP has masked stays pending in the control register until it
+    // unmasks it.
     auto run = [&](int cycles) {
         interp.RunCycles(cycles);
         DSPReplay::time_base += cycles;
         stats.cycles += cycles;
+        if (core.DSPState().control_reg & DSP::CR_EXTERNAL_INT) {
+            core.CheckExternalInterrupt();
+            core.CheckExceptions();
+        }
     };
     std::vector<u32> produced;
     auto drain_mail = [&] {
@@ -340,11 +354,15 @@ int main(int argc, char** argv) {
         }
         // Run until the step's mails and interrupts are out and the DSP waits for the CPU: it
         // polls an empty mailbox from a loop of a few words for kIdleWindow cycles. Microcode
-        // also peeks at the mailbox while it works, so a poll alone is not enough.
-        constexpr u64 kIdleWindow = 8192;
+        // also peeks at the mailbox while it works, so a poll alone is not enough. Microcode
+        // that waits for an interrupt-driven flag polls no mailbox: kQuietWindow cycles in at
+        // most kQuietPcs sampled addresses count as waiting too.
+        constexpr u64 kIdleWindow = 8192, kQuietWindow = 65536;
         constexpr u16 kLoopSpan = 16;
-        u64 window = 0;
+        constexpr size_t kQuietPcs = 16;
+        u64 window = 0, quiet = 0;
         u16 lo_pc = 0xFFFF, hi_pc = 0;
+        std::vector<u16> pcs;
         size_t mails_before = produced.size();
         u64 irqs_before = step_irqs, writes_before = lle_writes.size();
         idle->empty_polls = 0;
@@ -357,8 +375,17 @@ int main(int argc, char** argv) {
             mails_before = produced.size();
             irqs_before = step_irqs;
             writes_before = lle_writes.size();
+            if (activity) pcs.clear(), quiet = 0;
+            if (std::find(pcs.begin(), pcs.end(), pc) == pcs.end()) pcs.push_back(pc);
+            if (pcs.size() > kQuietPcs) {
+                pcs.assign(1, pc);
+                quiet = 0;
+            }
+            quiet += kChunk;
             lo_pc = std::min(lo_pc, pc);
             hi_pc = std::max(hi_pc, pc);
+            bool outputs = produced.size() >= expected.size() && step_irqs >= expected_irqs;
+            if (outputs && quiet >= kQuietWindow) break;
             if (activity || hi_pc - lo_pc > kLoopSpan) {
                 window = 0;
                 lo_pc = hi_pc = pc;
@@ -366,7 +393,6 @@ int main(int argc, char** argv) {
                 continue;
             }
             window += kChunk;
-            bool outputs = produced.size() >= expected.size() && step_irqs >= expected_irqs;
             if (outputs && (halted() || (window >= kIdleWindow && idle->empty_polls))) break;
         }
         if (spent >= kStepBudget) {
@@ -395,8 +421,14 @@ int main(int argc, char** argv) {
         for (size_t c = 0; c < checks.size(); ++c) {
             const Range& rg = checks[c];
             stats.checked += rg.size;
+            int shown = 0;
             for (u32 k = 0; k < rg.size; ++k) {
                 if (mram[rg.address + k] == want[c][k]) continue;
+                if (verbose > 2 && shown < 24 && !(k & 1) && k + 1 < rg.size) {
+                    if (!shown++) std::printf("  range %08x+%x:\n", rg.address, rg.size);
+                    std::printf("    +%03x lle %04x model %04x\n", k, (mram[rg.address + k] << 8) | mram[rg.address + k + 1],
+                                (want[c][k] << 8) | want[c][k + 1]);
+                }
                 ++step_mismatch;
                 if (first_mismatch == ~0u) first_mismatch = rg.address + k;
                 u32 even = k & ~1u;
