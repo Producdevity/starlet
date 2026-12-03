@@ -24,7 +24,7 @@ void check(bool ok, const char* what) {
     }
 }
 
-struct FakeHost final : Host {
+struct FakeHost : Host {
     std::vector<std::uint8_t> main = std::vector<std::uint8_t>(jaudio_fixture::kMainBytes);
     std::vector<std::uint8_t> aram_bytes = std::vector<std::uint8_t>(kAramBytes);
     std::vector<std::pair<std::uint32_t, bool>> mails;
@@ -154,6 +154,48 @@ void fixture(std::uint32_t hash, bool early, bool render_inline) {
     check(got == expected && host.lines.empty(), what.c_str());
 }
 
+// Each DMA names what it moves, at the address the microcode programs.
+void dma_kinds() {
+    struct KindHost final : FakeHost {
+        struct Dma {
+            std::uint32_t address, count;
+            DmaData data;
+            bool write;
+        };
+        std::vector<Dma> dmas;
+        bool read_main(std::uint32_t address, std::uint16_t* words, std::uint32_t count, DmaData data) override {
+            dmas.push_back({address, count, data, false});
+            return Host::read_main(address, words, count, data);
+        }
+        bool write_main(std::uint32_t address, const std::uint16_t* words, std::uint32_t count,
+                        DmaData data) override {
+            dmas.push_back({address, count, data, true});
+            return Host::write_main(address, words, count, data);
+        }
+    } host;
+    using namespace jaudio_fixture;
+    build(host.main.data(), host.aram_bytes.data(), false);
+    Options options;
+    options.render_inline = true;
+    auto m = create_microcode(kJasystemHash, host, options);
+    m->start();
+    for (std::uint32_t mail : mails(false)) m->mail(mail);
+    m.reset();
+    bool ok = true;
+    int voices = 0, samples = 0;
+    for (const auto& d : host.dmas) {
+        const bool voice = d.address >= kVoiceTable && d.address < kVoiceTable + kVoices * 0x180;
+        voices += voice;
+        samples += d.data == DmaData::samples;
+        if (voice) ok &= d.data == DmaData::voice && (d.address - kVoiceTable) % 0x180 == 0;
+        else if (d.address == kTables || d.address == kAdpcm) ok &= d.data == DmaData::table && !d.write;
+        else if (d.address == kEffects) ok &= d.data == DmaData::effects && !d.write;
+        else ok &= d.data == DmaData::samples;
+    }
+    ok &= voices > 0 && samples > 0 && hash(host.main.data(), kMainBytes) == 0xBD794E04u;
+    check(ok, "jasystem: DMAs name voice blocks, tables, effects and samples");
+}
+
 } // namespace
 
 int main() {
@@ -161,6 +203,7 @@ int main() {
     early_protocol();
     early_threaded();
     jasystem_protocol();
+    dma_kinds();
     for (bool render_inline : {true, false}) {
         fixture(kJaudioEarlyHash, true, render_inline);
         fixture(kJasystemHash, false, render_inline);

@@ -20,8 +20,13 @@ Each model holds its own mail protocol. Both share the JAudio signal path in
 - `send_mail` and `raise_interrupt` come on the thread that delivers mails (the CPU's).
 - `post_interrupt` comes from the model's render thread: the host raises the DSP interrupt on
   the CPU side, for example through an event the guest thread runs.
+- Every DMA with main memory goes through `read_main` and `write_main`, also on the render
+  thread. They get the address the microcode programs and what the words hold (`DmaData`:
+  samples, a voice block, the effect-line table or a table of 32-bit values). The defaults take
+  `address & 0x01FFFFFF` as a physical address, read big-endian bytes from `main_memory` and write
+  through `dma_from_dsp`. A port whose game keeps these structures in host byte order overrides
+  both and converts each field.
 - `main_memory` takes physical addresses and returns big-endian bytes, or nullptr outside RAM.
-  It is also called on the render thread.
 - `aram` returns `kAramBytes` (16 MiB) that stay valid for the model's lifetime.
 - `log` may come from any thread.
 
@@ -39,7 +44,9 @@ render thread.
 The models follow the console microcode as Dolphin's DSP LLE runs it. Luigi's Mansion's model is
 bit-exact in gc-recomp's closed loop (`GCRT_DSP_LLE` with `GCRT_DSP_COMPARE`, docs/DSP-replay.md):
 mails, interrupts, output and every DMA word match over 45 s from boot to the title. Sunshine's
-model has not yet been compared in a closed loop.
+model is bit-exact the same way over 120 s from boot with Start and A pressed, sound from 6 s on:
+102,604 mails, 54,722 interrupts, 7.66 million output words and 58 million voice and other DMA
+words.
 
 `tests/dsp` checks the protocols (greetings, command lengths, acks) and a synthetic workload whose
 main memory must match a fixed hash in both render modes.

@@ -14,6 +14,11 @@ constexpr std::uint32_t kAramBytes = 0x1000000;
 constexpr std::uint32_t kJaudioEarlyHash = 0x64d75375;   // Luigi's Mansion (GLME01)
 constexpr std::uint32_t kJasystemHash = 0x9a483303;      // Super Mario Sunshine (GMSE01)
 
+// What a DSP DMA moves, for a host whose main memory holds it in another byte order: 16-bit
+// samples, one voice block from its start or the effect-line table (both in the microcode's
+// layout), or a table of 32-bit values.
+enum class DmaData { samples, voice, effects, table };
+
 // The console around a model. Calls come on the thread that delivers mails unless noted.
 class Host {
 public:
@@ -30,6 +35,11 @@ public:
     // DSP data memory words to main memory; false outside RAM. The default writes them
     // big-endian through main_memory.
     virtual bool dma_from_dsp(std::uint32_t address, const std::uint16_t* words, std::uint32_t count);
+    // The model's DMA at the main-memory address the microcode programs; false outside RAM.
+    // Called on the render thread too. The defaults take address & 0x01FFFFFF as the physical
+    // address: main_memory read big-endian, and dma_from_dsp.
+    virtual bool read_main(std::uint32_t address, std::uint16_t* words, std::uint32_t count, DmaData data);
+    virtual bool write_main(std::uint32_t address, const std::uint16_t* words, std::uint32_t count, DmaData data);
     // kAramBytes of ARAM, valid for the model's lifetime.
     virtual const std::uint8_t* aram() = 0;
     // Luigi's Mansion's model: its 4K-word data memory at block setup, after each voice and at

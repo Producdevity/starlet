@@ -17,6 +17,17 @@ bool Host::dma_from_dsp(std::uint32_t address, const std::uint16_t* words, std::
     return true;
 }
 
+bool Host::read_main(std::uint32_t address, std::uint16_t* words, std::uint32_t count, DmaData) {
+    const std::uint8_t* p = main_memory(address & 0x01FFFFFFu, count * 2);
+    if (!p) return false;
+    for (std::uint32_t i = 0; i < count; ++i) words[i] = static_cast<std::uint16_t>((p[i * 2] << 8) | p[i * 2 + 1]);
+    return true;
+}
+
+bool Host::write_main(std::uint32_t address, const std::uint16_t* words, std::uint32_t count, DmaData) {
+    return dma_from_dsp(address & 0x01FFFFFFu, words, count);
+}
+
 std::uint32_t microcode_hash(const std::uint8_t* iram, std::uint32_t size) {
     std::uint32_t h = 2166136261u;
     for (std::uint32_t i = 0; i < size; ++i) {

@@ -95,8 +95,8 @@ private:
         m_[a & 0xFFF] = static_cast<u16>(v >> 16);
         m_[(a + 1) & 0xFFF] = static_cast<u16>(v);
     }
-    void dma_in(u32 mram, u32 dram, u32 words);
-    void dma_out(u32 mram, u32 dram, u32 words);
+    void dma_in(u32 mram, u32 dram, u32 words, DmaData data);
+    void dma_out(u32 mram, u32 dram, u32 words, DmaData data);
     void copy_words(u32 from, u32 to, u32 count);
     void report(const char* what, u32 value) const;
     u8 accel8();

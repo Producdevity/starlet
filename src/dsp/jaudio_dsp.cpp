@@ -108,12 +108,20 @@ void JaudioDsp::reset() {
 }
 
 // ---- Data memory and DMA ----------------------------------------------------------------
-void JaudioDsp::dma_in(u32 mram, u32 dram, u32 words) {
-    const u8* p = host_.main_memory(mram & 0x01FFFFFFu, words * 2);
-    for (u32 i = 0; i < words; ++i) m_[(dram + i) & 0xFFF] = p ? static_cast<u16>((p[i * 2] << 8) | p[i * 2 + 1]) : 0;
-    if (!p) report("DMA from %08x outside RAM", mram);
+void JaudioDsp::dma_in(u32 mram, u32 dram, u32 words, DmaData data) {
+    dram &= 0xFFF;
+    u16 wrapped[0x1000];
+    const bool wraps = dram + words > 0x1000;
+    if (words > 0x1000) return report("DMA of %u words", words);
+    u16* to = wraps ? wrapped : &m_[dram];
+    if (!host_.read_main(mram, to, words, data)) {
+        std::fill(to, to + words, u16(0));
+        report("DMA from %08x outside RAM", mram);
+    }
+    if (wraps)
+        for (u32 i = 0; i < words; ++i) m_[(dram + i) & 0xFFF] = wrapped[i];
 }
-void JaudioDsp::dma_out(u32 mram, u32 dram, u32 words) {
+void JaudioDsp::dma_out(u32 mram, u32 dram, u32 words, DmaData data) {
     dram &= 0xFFF;
     const u16* from = &m_[dram];
     u16 wrapped[0x100];
@@ -122,7 +130,7 @@ void JaudioDsp::dma_out(u32 mram, u32 dram, u32 words) {
         for (u32 i = 0; i < words; ++i) wrapped[i] = m_[(dram + i) & 0xFFF];
         from = wrapped;
     }
-    if (!host_.dma_from_dsp(mram & 0x01FFFFFFu, from, words)) report("DMA to %08x outside RAM", mram);
+    if (!host_.write_main(mram, from, words, data)) report("DMA to %08x outside RAM", mram);
 }
 void JaudioDsp::copy_words(u32 from, u32 to, u32 count) {
     for (u32 i = 0; i < count; ++i) m_[(to + i) & 0xFFF] = m_[(from + i) & 0xFFF];
@@ -151,8 +159,8 @@ void JaudioDsp::setup(u16 voices, u32 voice_table, u32 tables, u32 adpcm, u32 ef
     materialize();
     voice_table_ = voice_table;
     fx_table_ = effects;
-    dma_in(tables, RESAMPLE_COEFS, early() ? 0x200 : 0x280);
-    dma_in(adpcm, AFC_COEFS, 0x20);
+    dma_in(tables, RESAMPLE_COEFS, early() ? 0x200 : 0x280, DmaData::table);
+    dma_in(adpcm, AFC_COEFS, 0x20, DmaData::table);
     voice_count_ = voices;
     init_modulated_delay();
 }
@@ -163,15 +171,15 @@ void JaudioDsp::begin_frame(u32 left, u32 right, u16 level, Synthesis* job) {
         // The parameters as the CPU left them now; an effect send outside the buses keeps
         // the frame unsplit.
         Synthesis& s = *job;
-        const u8* p = host_.main_memory(fx_table_ & 0x01FFFFFFu, 0x80);
-        for (u32 i = 0; i < 0x40; ++i) s.fx[i] = p ? static_cast<u16>((p[i * 2] << 8) | p[i * 2 + 1]) : 0;
+        const bool read = host_.read_main(fx_table_, s.fx, 0x40, DmaData::effects);
+        if (!read) std::fill(s.fx, s.fx + 0x40, u16(0));
         frame_split_ = true;
         for (int line = 0; line < 4; ++line) {
             const u16* q = &s.fx[line * 16];
             if (q[0] && ((q[4] && !separable_bus(q[4])) || (q[6] && !separable_bus(q[6])))) frame_split_ = false;
         }
         if (frame_split_) {
-            if (!p) report("DMA from %08x outside RAM", fx_table_);
+            if (!read) report("DMA from %08x outside RAM", fx_table_);
             defer(job);
             s.frame = true;
             s.left = left;
@@ -185,7 +193,7 @@ void JaudioDsp::begin_frame(u32 left, u32 right, u16 level, Synthesis* job) {
         out_left_ = left;
         out_right_ = right;
         master_gain_ = static_cast<s16>(level);
-        dma_in(fx_table_, FX_PARAMS, 0x40);
+        dma_in(fx_table_, FX_PARAMS, 0x40, DmaData::effects);
     }
     if (verbosity_ > 2)
         for (int line = 0; line < 4; ++line) {
@@ -264,10 +272,10 @@ void JaudioDsp::finish_buses() {
         add_scaled(BUS_REAR_RIGHT, BUS_FRONT_RIGHT + 40, 40, kUnity);
     }
     master_gain(BUS_FRONT_LEFT);
-    dma_out(out_left_, BUS_FRONT_LEFT, kBlock);
+    dma_out(out_left_, BUS_FRONT_LEFT, kBlock, DmaData::samples);
     add_scaled(BUS_AUX_RIGHT_SUBTRACT, BUS_FRONT_RIGHT, kBlock, static_cast<s16>(0x8000));
     master_gain(BUS_FRONT_RIGHT);
-    dma_out(out_right_, BUS_FRONT_RIGHT, kBlock);
+    dma_out(out_right_, BUS_FRONT_RIGHT, kBlock, DmaData::samples);
     out_left_ += 0xA0;
     out_right_ += 0xA0;
     finish_effects();
@@ -480,7 +488,7 @@ void JaudioDsp::prepare_effects() {
         u16 flags = m_[FX_LINE];
         if (!flags) continue;
         copy_words(work + kBlock, work, 8);
-        dma_in(fx_ring_address(line), work + 8, kBlock);
+        dma_in(fx_ring_address(line), work + 8, kBlock, DmaData::samples);
         if (flags & 1) fir(FX_LINE + 8, work, 8);
         if (u16 bus = m_[FX_LINE + 4]) add_scaled(work, bus, kBlock, rs(FX_LINE + 5));
         if (u16 bus = m_[FX_LINE + 6]) add_scaled(work, bus, kBlock, rs(FX_LINE + 7));
@@ -507,7 +515,7 @@ void JaudioDsp::finish_effects() {
         u16 next = static_cast<u16>(m_[FX_RING_INDEX + line] + 1);
         if (s32(next) >= s32(rs(FX_LINE + 1))) next = 0;
         m_[FX_RING_INDEX + line] = next;
-        dma_out(address, work, kBlock);
+        dma_out(address, work, kBlock, DmaData::samples);
     }
 }
 
@@ -603,7 +611,7 @@ void JaudioDsp::modulated_delay() {
 
 // ---- Voices --------------------------------------------------------------------------------
 void JaudioDsp::render_voice(u32 address) {
-    dma_in(address, VOICE, 0xC0);
+    dma_in(address, VOICE, 0xC0, DmaData::voice);
     if (!m_[V_ENABLED] || m_[V_DONE]) return;
     voice_out_ = kNone;
     if (job_ && !separable_voice()) undefer();
@@ -655,7 +663,7 @@ void JaudioDsp::render_voice(u32 address) {
         else mix_sends();
     }
     if (!m_[V_PAUSED]) m_[V_RESET] = 0;
-    dma_out(address, VOICE, 0x80);
+    dma_out(address, VOICE, 0x80, DmaData::voice);
 }
 
 void JaudioDsp::zero_fill(int count) {
@@ -916,7 +924,7 @@ void JaudioDsp::mram_samples(u16 count) {
     u16 scratch = early() ? SCRATCH_A00 : SCRATCH_B00;
     u16 index = m_[V_POSITION];
     u16 odd = index & 1;
-    dma_in(r32(V_BASE) + u32(index) * 2 - 2u * odd, scratch, u32(count) + 2);
+    dma_in(r32(V_BASE) + u32(index) * 2 - 2u * odd, scratch, u32(count) + 2, DmaData::samples);
     m_[V_POSITION] = static_cast<u16>(index + count);
     copy_run(scratch + odd, count);
 }
