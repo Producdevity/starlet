@@ -41,6 +41,8 @@ std::unique_ptr<Microcode> create_microcode(std::uint32_t hash, Host& host, cons
     switch (hash) {
     case kJaudioEarlyHash: return create_jaudio_early(host, options);
     case kJasystemHash: return create_jasystem(host, options);
+    case kWindWakerHash:
+    case kPikmin2Hash: return create_jasystem_later(host, hash, options);
     default: return nullptr;
     }
 }

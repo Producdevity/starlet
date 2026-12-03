@@ -56,6 +56,10 @@ void selection() {
     auto jasystem = create_microcode(kJasystemHash, host);
     check(early && std::strcmp(early->name(), "Jaudio (early)") == 0, "Luigi's Mansion's hash selects the early model");
     check(jasystem && std::strcmp(jasystem->name(), "JASystem") == 0, "Sunshine's hash selects JASystem");
+    auto ww = create_microcode(kWindWakerHash, host);
+    auto pk2 = create_microcode(kPikmin2Hash, host);
+    check(ww && std::strcmp(ww->name(), "JASystem (The Wind Waker)") == 0, "The Wind Waker's hash selects its model");
+    check(pk2 && std::strcmp(pk2->name(), "JASystem (Pikmin 2)") == 0, "Pikmin 2's hash selects its model");
 }
 
 void send(Microcode& m, std::initializer_list<std::uint32_t> words) {
@@ -136,6 +140,38 @@ void jasystem_protocol() {
     check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "jasystem: CDD10003 runs the queue");
 }
 
+// Voice blocks of 0x180 bytes, enabled, each a constant source (type 6) with no sends.
+void later_protocol(std::uint32_t hash) {
+    FakeHost host;
+    constexpr std::uint32_t kTable = 0x100000, voices = 20;
+    for (std::uint32_t v = 0; v < voices; ++v) {
+        std::uint8_t* b = &host.main[kTable + v * 0x180];
+        b[1] = 1;      // 0x400 enabled
+        b[0x101] = 6;  // 0x480 type
+    }
+    auto m = create_microcode(hash, host);
+    m->start();
+    check(host.take() == Mails{{0xDCD10000u, true}, {0xF3551111u, false}}, "later: boots with DCD10000, F3551111");
+    send(*m, {5, 0x81000000u | voices, kTable, 0x110000, 0x112000, 0x113000});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558100u, false}}, "later: setup acked F3558100");
+    send(*m, {2, 0x8D00000Au, 0x120000});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558D00u, false}}, "later: the Dolby delay is acked");
+    send(*m, {3, 0x82024000u, 0x200000, 0x210000});
+    check(host.take().empty(), "later: a render waits for the voices' releases");
+    send(*m, {0, 0x0000FFFFu});
+    check(host.take().empty(), "later: the first group's release renders voices 0-15 only");
+    send(*m, {0, 0x0001F000u});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF355FF01u, false}}, "later: a block reports F355FF01");
+    send(*m, {0, 0x00030000u});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF355FF02u, false}, {0xDCD10005u, true}},
+          "later: a release of a later group lets every voice before it through");
+    send(*m, {1, 0x80000000u});
+    check(host.take().empty(), "later: commands wait for the task action after a frame");
+    send(*m, {0xCDD10003u});
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "later: CDD10003 runs the queue");
+    check(host.lines.empty(), "later: voices render without reports");
+}
+
 // Main memory after the fixture, as gc-recomp's model left it before the move (dsp-record 3eb9c02).
 void fixture(std::uint32_t hash, bool early, bool render_inline) {
     FakeHost host;
@@ -190,10 +226,11 @@ void dma_kinds() {
         if (voice) ok &= d.data == DmaData::voice && (d.address - kVoiceTable) % 0x180 == 0;
         else if (d.address == kTables || d.address == kAdpcm) ok &= d.data == DmaData::table && !d.write;
         else if (d.address == kEffects) ok &= d.data == DmaData::effects && !d.write;
+        else if (d.address >= kLeft && d.address < kRing) ok &= d.data == DmaData::output && d.write;
         else ok &= d.data == DmaData::samples;
     }
     ok &= voices > 0 && samples > 0 && hash(host.main.data(), kMainBytes) == 0xBD794E04u;
-    check(ok, "jasystem: DMAs name voice blocks, tables, effects and samples");
+    check(ok, "jasystem: DMAs name voice blocks, tables, effects, samples and outputs");
 }
 
 } // namespace
@@ -203,6 +240,8 @@ int main() {
     early_protocol();
     early_threaded();
     jasystem_protocol();
+    later_protocol(kWindWakerHash);
+    later_protocol(kPikmin2Hash);
     dma_kinds();
     for (bool render_inline : {true, false}) {
         fixture(kJaudioEarlyHash, true, render_inline);

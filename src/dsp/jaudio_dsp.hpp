@@ -1,5 +1,5 @@
 // Signal path of the JAudio DSP microcode family. The microcode front ends
-// (jaudio_early.cpp, jasystem.cpp) drive it block by block.
+// (jaudio_early.cpp, jasystem.cpp, jasystem_later.cpp) drive it block by block.
 #pragma once
 
 #include "starlet/dsp/microcode.hpp"
@@ -13,8 +13,9 @@ namespace starlet::dsp {
 
 class JaudioDsp {
 public:
-    // Early: Luigi's Mansion's microcode. Jasystem: Super Mario Sunshine's.
-    enum class Variant { Early, Jasystem };
+    // Early: Luigi's Mansion's microcode. Jasystem: Super Mario Sunshine's. WindWaker and
+    // Pikmin2: the later JASystem microcode as those games upload it.
+    enum class Variant { Early, Jasystem, WindWaker, Pikmin2 };
 
     // Jasystem's split of a block between two threads (jasystem.cpp). The voice side runs
     // where the block runs: voice fetch, decoding, filters, send gains and the voice
@@ -67,6 +68,11 @@ public:
     void finish_block();
     // Jasystem: the 64-voice mask sent with each release (voice 0 in bit 63).
     void set_active_mask(std::uint32_t high, std::uint32_t low);
+    // Later variants: the active map of the 16 voices from group * 16 (voice 0 in bit 15),
+    // and one voice of the table, rendered when its group's map selects it.
+    void set_group_map(std::uint16_t group, std::uint16_t map);
+    void render_voice_at(std::uint32_t index);
+    std::uint32_t voice_count() const { return voice_count_; }
 
     // Waits until the other thread has run every job handed to it.
     void set_drain(std::function<void()>);
@@ -88,6 +94,7 @@ private:
     using s32 = std::int32_t;
 
     bool early() const { return variant_ == Variant::Early; }
+    bool later() const { return variant_ == Variant::WindWaker || variant_ == Variant::Pikmin2; }
     s16 rs(u32 a) const { return static_cast<s16>(m_[a & 0xFFF]); }
     void ws(u32 a, s32 v) { m_[a & 0xFFF] = static_cast<u16>(v); }
     u32 r32(u32 a) const { return (u32(m_[a & 0xFFF]) << 16) | m_[(a + 1) & 0xFFF]; }
@@ -117,6 +124,7 @@ private:
     s16 record(u32 samples, u16 dst, s16 gain, s32 delta);
     void master_gain(u16 bus);
     void fir(u16 coefs, u16 data, int taps, bool scratch = true);
+    void biquad(u16 coefs, u16 state, u16 data);
 
     void prepare_buses();
     void finish_buses();
@@ -143,6 +151,9 @@ private:
     void afc_buffered(int n);
     void compute_afc_hq_position();
     void afc_aligned(int n);
+    void decode_afc_blocks(u16 count);
+    void copy_afc_buffered();
+    void afc_later(u16 n);
     void compute_pcm_position(bool wide);
     void read_pcm(int count, bool wide);
     void pcm_aram(int n, bool wide);
@@ -166,7 +177,7 @@ private:
     bool skip_voices_;
     u16 m_[0x1000] = {};
     u32 voice_table_ = 0, fx_table_ = 0, out_left_ = 0, out_right_ = 0, voice_count_ = 0;
-    s16 master_gain_ = 0;
+    s32 master_gain_ = 0;
     u32 accel_ = 0;
     const u8* aram_ = nullptr;   // ARAM, allocated once at startup
     u16 ar3_ = 0, filtered_ = 0;

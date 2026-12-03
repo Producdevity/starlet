@@ -13,11 +13,13 @@ constexpr std::uint32_t kAramBytes = 0x1000000;
 // IRAM hashes of the modelled microcode (microcode_hash).
 constexpr std::uint32_t kJaudioEarlyHash = 0x64d75375;   // Luigi's Mansion (GLME01)
 constexpr std::uint32_t kJasystemHash = 0x9a483303;      // Super Mario Sunshine (GMSE01)
+constexpr std::uint32_t kWindWakerHash = 0xb7f560f5;     // The Wind Waker (GZLE01)
+constexpr std::uint32_t kPikmin2Hash = 0x7d3da25c;       // Pikmin 2 (GPVE01)
 
 // What a DSP DMA moves, for a host whose main memory holds it in another byte order: 16-bit
 // samples, one voice block from its start or the effect-line table (both in the microcode's
-// layout), or a table of 32-bit values.
-enum class DmaData { samples, voice, effects, table };
+// layout), a table of 32-bit values, or the mixed 16-bit output the CPU plays.
+enum class DmaData { samples, voice, effects, table, output };
 
 // The console around a model. Calls come on the thread that delivers mails unless noted.
 class Host {

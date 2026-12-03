@@ -21,6 +21,15 @@
 // reads bus 0x0B00 (ring 0x0B60) and main-memory PCM goes through scratch 0x0A00; setup
 // reads 0x200 table words (no sine table); sources 0x05 and 0x10 generate nothing; the
 // general AFC reader always loops; every voice is fetched (no active mask).
+//
+// The later JASystem microcode (Variant::WindWaker, IRAM hash 0xb7f560f5, and
+// Variant::Pikmin2, 0x7d3da25c, from the uploads in those games) was read from its own
+// words and checked against Dolphin's DSP LLE. It differs from Sunshine's: the fronts start
+// cleared and take the previous block's rear buses, each scaled by 0x6784 and (Wind Waker
+// only) high-pass filtered, through the fold-down; no rear-right fold at block end; the
+// master level is unsigned; both AFC formats go through one reader that decodes whole
+// blocks into the raw buffer; no automatic-mixer copy word; Pikmin 2's positional gains
+// are doubled once more; a pan word with bit 15 set silences the positional fronts.
 #include "jaudio_dsp.hpp"
 
 #include "jaudio.hpp"
@@ -66,6 +75,8 @@ enum : u16 {
     // Sunshine: modulated-delay bus, its ring, and positional gains / main-memory PCM scratch.
     // Early: the modulated delay uses 0x0B00 and main-memory PCM 0x0A00.
     SCRATCH_A00 = 0xA00, SCRATCH_B00 = 0xB00,
+    // Later variants: the fold-down's biquad coefficients and each rear bus's filter state.
+    BIQUAD_COEFS = 0x4E8, BIQUAD_LEFT = 0x4EC, BIQUAD_RIGHT = 0x4F4, AFC_RESETS = 0x4FB,
     // Early: the resampler's coefficient offsets, written on the voice side.
     INDEX_SCRATCH = 0xC00,
 };
@@ -103,6 +114,12 @@ JaudioDsp::JaudioDsp(Host& host, Variant variant, const Options& options)
 
 void JaudioDsp::reset() {
     for (auto& w : m_) w = 0;
+    if (later()) {
+        // The boot's two coefficient sets; the fold-down uses only the first.
+        static constexpr u16 kFirst[4] = {0x8240, 0x7FFF, 0x7DBF, 0x843F}, kSecond[4] = {0xB23B, 0x7FFF, 0x4DC4, 0xD808};
+        std::copy(kFirst, kFirst + 4, &m_[BIQUAD_COEFS]);
+        std::copy(kSecond, kSecond + 4, &m_[BIQUAD_COEFS + 8]);
+    }
     job_ = nullptr;
     frame_split_ = true;
     pending_ = false;
@@ -193,7 +210,7 @@ void JaudioDsp::begin_frame(u32 left, u32 right, u16 level, Synthesis* job) {
         materialize();
         out_left_ = left;
         out_right_ = right;
-        master_gain_ = static_cast<s16>(level);
+        master_gain_ = later() ? s32(level) : s32(s16(level));
         dma_in(fx_table_, FX_PARAMS, 0x40, DmaData::effects);
     }
     if (verbosity_ > 2)
@@ -216,6 +233,8 @@ void JaudioDsp::set_active_mask(u32 high, u32 low) {
     m_[ACTIVE_MASK + 3] = static_cast<u16>(low);
 }
 
+void JaudioDsp::set_group_map(u16 group, u16 map) { m_[(ACTIVE_MASK + group) & 0xFFF] = map; }
+
 void JaudioDsp::prepare_block() {
     if (job_) job_->prepared = true;
     else prepare_buses();
@@ -233,6 +252,21 @@ void JaudioDsp::prepare_buses() {
         }
         for (u16 bus : {BUS_REAR_RIGHT, BUS_REAR_LEFT, BUS_AUX_RIGHT_SUBTRACT, SCRATCH_B00, BUS_AUX_CENTER})
             for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
+    } else if (later()) {
+        // Fronts start cleared and take the previous block's rear left and rear right through
+        // the fold-down.
+        for (u16 bus : {BUS_FRONT_LEFT, BUS_FRONT_RIGHT})
+            for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
+        copy_scaled(BUS_REAR_LEFT, SCRATCH_B00, kBlock, 0x6784);
+        if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_LEFT, SCRATCH_B00);
+        add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, kUnity);
+        add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, kRearCross);
+        copy_scaled(BUS_REAR_RIGHT, SCRATCH_B00, kBlock, 0x6784);
+        if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_RIGHT, SCRATCH_B00);
+        add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, 0x47E0);
+        add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, static_cast<s16>(0x8001));
+        for (u16 bus : {BUS_REAR_RIGHT, BUS_REAR_LEFT, BUS_AUX_RIGHT_SUBTRACT, SCRATCH_A00, BUS_AUX_CENTER})
+            for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
     } else {
         // Fronts start as the previous block's rear left (delayed 80 samples) and the
         // second half of its rear right (delayed 40), matrixed.
@@ -249,13 +283,19 @@ void JaudioDsp::prepare_buses() {
 void JaudioDsp::render_voices() {
     if (skip_voices_) return;
     for (u32 i = 0; i < voice_count_; ++i) {
-        if (!early()) {
-            u16 mask = m_[(ACTIVE_MASK + (i >> 4)) & 0xFFF];
-            if (!((mask << (i & 15)) & 0x8000)) continue;
+        if (early()) {
+            render_voice(voice_table_ + i * 0x180);
+            host_.checkpoint(m_);
+        } else {
+            render_voice_at(i);
         }
-        render_voice(voice_table_ + i * 0x180);
-        if (early()) host_.checkpoint(m_);
     }
+}
+
+void JaudioDsp::render_voice_at(u32 index) {
+    if (skip_voices_) return;
+    const u16 mask = m_[(ACTIVE_MASK + (index >> 4)) & 0xFFF];
+    if ((mask << (index & 15)) & 0x8000) render_voice(voice_table_ + index * 0x180);
 }
 
 void JaudioDsp::finish_block() {
@@ -268,15 +308,15 @@ void JaudioDsp::finish_buses() {
     modulated_delay();
     add_scaled(BUS_AUX_CENTER, BUS_FRONT_LEFT, kBlock, 0x5A82);
     add_scaled(BUS_AUX_CENTER, BUS_FRONT_RIGHT, kBlock, 0x5A82);
-    if (!early()) {
+    if (variant_ == Variant::Jasystem) {
         add_scaled(BUS_REAR_RIGHT, BUS_FRONT_LEFT + 40, 40, kRearCross);
         add_scaled(BUS_REAR_RIGHT, BUS_FRONT_RIGHT + 40, 40, kUnity);
     }
     master_gain(BUS_FRONT_LEFT);
-    dma_out(out_left_, BUS_FRONT_LEFT, kBlock, DmaData::samples);
+    dma_out(out_left_, BUS_FRONT_LEFT, kBlock, DmaData::output);
     add_scaled(BUS_AUX_RIGHT_SUBTRACT, BUS_FRONT_RIGHT, kBlock, static_cast<s16>(0x8000));
     master_gain(BUS_FRONT_RIGHT);
-    dma_out(out_right_, BUS_FRONT_RIGHT, kBlock, DmaData::samples);
+    dma_out(out_right_, BUS_FRONT_RIGHT, kBlock, DmaData::output);
     out_left_ += 0xA0;
     out_right_ += 0xA0;
     finish_effects();
@@ -483,7 +523,8 @@ JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delt
     return mid_sat(g);
 }
 // Q4.12 master level with saturation: mid_sat((x * level) << 4) is (x * level) >> 12
-// clamped to 16 bits.
+// clamped to 16 bits. The level is signed, unsigned in the later variants; either way
+// the product fits 32 bits.
 void JaudioDsp::master_gain(u16 bus) {
     u16* out = words(bus, kBlock);
     if (!out) {
@@ -526,6 +567,29 @@ void JaudioDsp::fir(u16 coefs, u16 data, int taps, bool scratch) {
         return;
     }
     for (int i = 0; i < kBlock; ++i) m_[(data + i) & 0xFFF] = add_rounded(0, p[i] << 1);
+}
+
+// Biquad in place (later variants' fold-down): y[n] = 2 * (2 c0 x[n-1] + c1 x[n-2] +
+// 2 c2 y[n-1] + c3 y[n-2] - c3 x[n]) / 65536, rounded, saturated; state {x1, x2, y1, y2}.
+// The coefficients go through the FIR's scratch words.
+void JaudioDsp::biquad(u16 coefs, u16 state, u16 data) {
+    copy_words(coefs, COEF_SCRATCH, 4);
+    const s64 c0 = rs(coefs), c1 = rs(coefs + 1), c2 = rs(coefs + 2), c3 = rs(coefs + 3);
+    s64 x1 = rs(state), x2 = rs(state + 1), y1 = rs(state + 2), y2 = rs(state + 3);
+    for (int n = 0; n < kBlock; ++n) {
+        const s64 x = rs(data + n);
+        const s64 p = 4 * c0 * x1 + 2 * c1 * x2 + 4 * c2 * y1 + 2 * c3 * y2 - 2 * c3 * x;
+        const s16 y = mid_sat(round_mid(wrap40(p)));
+        ws(data + n, y);
+        x2 = x1;
+        x1 = x;
+        y2 = y1;
+        y1 = y;
+    }
+    ws(state, s32(x1));
+    ws(state + 1, s32(x2));
+    ws(state + 2, s32(y1));
+    ws(state + 3, s32(y2));
 }
 
 // ---- Effect lines --------------------------------------------------------------------------
@@ -691,7 +755,10 @@ void JaudioDsp::render_voice(u32 address) {
         ar3_ = RAW;
         bool afc = type == SOURCE_AFC_HQ || (!early() && type == SOURCE_AFC_LQ);
         bool pcm = type == SOURCE_PCM8_ARAM || (!early() && type == SOURCE_PCM16_ARAM);
-        if (afc) {
+        if (afc && later()) {
+            afc_later(needed);
+            resample_voice();
+        } else if (afc) {
             if (type == SOURCE_AFC_LQ || (m_[V_LOOP] && ((m_[V_LOOP_START + 1] | m_[V_END + 1]) & 0xF)))
                 afc_buffered(needed);
             else
@@ -715,7 +782,7 @@ void JaudioDsp::render_voice(u32 address) {
     if (early()) {
         mix_sends();
     } else {
-        m_[V_AUTO_MIXER_COPY] = m_[V_AUTO_MIXER];
+        if (!later()) m_[V_AUTO_MIXER_COPY] = m_[V_AUTO_MIXER];
         if (m_[V_AUTO_MIXER]) mix_positional();
         else mix_sends();
     }
@@ -933,6 +1000,101 @@ void JaudioDsp::afc_aligned(int n) {
     report("AFC reader made no progress", 0);
 }
 
+// Later variants' AFC reader, both formats: whole blocks decode straight into the raw
+// buffer; the samples of a block's tail not yet used wait in the voice's 16-sample buffer
+// (count at 0x432). The remaining length (0x43A) counts samples to the end; a loop restarts
+// at its block, decoded into the buffer, from the loop's history.
+void JaudioDsp::decode_afc_blocks(u16 count) {
+    accel_ = r32(V_ARAM);
+    w32(V_ARAM, r32(V_ARAM) + u32(s32(s16(count)) * rs(V_TYPE)));
+    for (u32 b = 0; b < count; ++b) {
+        decode_afc(ar3_);
+        m_[V_AFC_NEWER] = m_[(ar3_ + 15) & 0xFFF];
+        m_[V_AFC_OLDER] = m_[(ar3_ + 14) & 0xFFF];
+        ar3_ += 16;
+    }
+}
+void JaudioDsp::copy_afc_buffered() {
+    const s16 buffered = rs(V_AFC_COUNT);
+    if (!buffered) return;
+    const u16 count = u16(buffered) < 2 ? 1 : u16(buffered);
+    copy_run(V_AFC_DECODED + 16 - buffered, count);
+}
+void JaudioDsp::afc_later(u16 n) {
+    s64 want = s64(n) << 16;
+    if (m_[V_RESET]) {
+        ++m_[AFC_RESETS];
+        m_[V_AFC_COUNT] = m_[V_AFC_OLDER] = m_[V_AFC_NEWER] = 0;
+        w32(V_REMAINING, r32(V_END));
+        w32(V_ARAM, r32(V_BASE));
+    }
+    const auto silence = [&] {
+        for (u16 i = 0, c = u16(mid(want)); i < c; ++i) ws(ar3_++, 0);
+    };
+    if (m_[V_DONE]) return silence();
+    for (int guard = 0; guard < 4096; ++guard) {
+        const s16 buffered = rs(V_AFC_COUNT);
+        if (want <= (s64(buffered) << 16)) {
+            copy_afc_buffered();
+            ws(V_AFC_COUNT, mid((s64(u16(buffered)) << 16) - want));
+            return;
+        }
+        want = wrap40(want - (s64(buffered) << 16));
+        copy_afc_buffered();
+        if (m_[V_REMAINING] == 0 && (s64(m_[V_REMAINING + 1]) << 16) < want) {
+            // The rest of the sound, then the loop or silence.
+            const s64 rest = s64(m_[V_REMAINING + 1]) << 16;
+            if (rest) {
+                want = wrap40(want - rest);
+                const u16 count = u16((u64(wrap40(rest + (s64(15) << 16))) & 0xFFFFFFFFFFull) >> 20);
+                const u16 at = ar3_;
+                decode_afc_blocks(count);
+                ar3_ = u16(at + rs(V_REMAINING + 1));
+            }
+            if (!m_[V_LOOP]) {
+                m_[V_DONE] = 1;
+                return silence();
+            }
+            const s64 block = s64(s32(r32(V_LOOP_START))) >> 4;
+            const s64 type = rs(V_TYPE);
+            s64 address = wrap40(s64(s16(u16(u64(block) >> 16))) * type * 65536);
+            address = wrap40(address + s64(u16(block)) * type);
+            address = wrap40(address + s32(r32(V_BASE)));
+            w32(V_ARAM, u32(address));
+            m_[V_AFC_NEWER] = m_[V_LOOP_NEWER];
+            m_[V_AFC_OLDER] = m_[V_LOOP_OLDER];
+            const u16 at = ar3_;
+            ar3_ = V_AFC_DECODED;
+            decode_afc_blocks(1);
+            ar3_ = at;
+            m_[V_AFC_COUNT] = u16(16 - (m_[V_LOOP_START + 1] & 15));
+            w32(V_REMAINING, u32(s64(s32(r32(V_END))) - s32(r32(V_LOOP_START)) - m_[V_AFC_COUNT]));
+            continue;
+        }
+        const u16 blocks = u16((u64(wrap40((s64(u16(mid(want))) << 16) + (s64(15) << 16))) & 0xFFFFFFFFFFull) >> 20);
+        const u16 samples = u16(blocks << 4);
+        const s64 remaining = s64(r32(V_REMAINING)) - samples;
+        if (remaining >= 0) {
+            w32(V_REMAINING, u32(remaining));
+            ws(V_AFC_COUNT, mid((s64(samples) << 16) - want));
+        } else {
+            ws(V_AFC_COUNT, mid((s64(m_[V_REMAINING + 1]) << 16) - want));
+            w32(V_REMAINING, 0);
+        }
+        decode_afc_blocks(blocks);
+        if (const u16 left = m_[V_AFC_COUNT]) {
+            copy_words(ar3_ - 16, V_AFC_DECODED, 16);
+            // At the end the history is the samples before the ones kept.
+            if (r32(V_REMAINING) == 0 && rs(V_END + 1) != 0) {
+                u16 from = u16(V_AFC_DECODED + ((m_[V_END + 1] + 15) & 15)), to = V_AFC_NEWER;
+                for (u16 i = 0; i < left; ++i) ws(to--, rs(from--));
+            }
+        }
+        return;
+    }
+    report("AFC reader made no progress", 0);
+}
+
 // PCM8 and PCM16 in ARAM: remaining length and ARAM address advance; the position only
 // moves on reset and loop.
 void JaudioDsp::compute_pcm_position(bool wide) {
@@ -1005,7 +1167,7 @@ void JaudioDsp::pcm_mram(int n) {
     w32(V_REMAINING, remaining - u32(n));
     s32 to_wrap = s32(m_[V_END]) - s32(m_[V_POSITION]);
     m_[V_BLOCK] = static_cast<u16>(to_wrap);
-    if (to_wrap - n >= 0) return mram_samples(static_cast<u16>(n));
+    if (later() ? to_wrap - n > 0 : to_wrap - n >= 0) return mram_samples(static_cast<u16>(n));
     mram_samples(static_cast<u16>(to_wrap));
     u16 rest = static_cast<u16>(n - rs(V_BLOCK));
     m_[V_POSITION] = 0;
@@ -1309,7 +1471,11 @@ void JaudioDsp::mix_positional() {
     u16 rear = word & 0x7F;
     auto sine = [&](u16 i) { return rs(SINE_TABLE + i); };
     s64 left = sine(pan ^ 0x7F), right = sine(pan), front = sine(rear ^ 0x7F), back = sine(rear);
-    s16 g[4] = {mid_sat(left * front), mid_sat(right * front), mid_sat(back * left), mid_sat(right * back)};
+    // The later microcode saturates the pan into a table index past the sine table.
+    if (later() && (word & 0x8000)) left = right = 0;
+    const s64 k = variant_ == Variant::Pikmin2 ? 2 : 1;
+    s16 g[4] = {mid_sat(k * left * front), mid_sat(k * right * front), mid_sat(k * back * left),
+                mid_sat(k * right * back)};
     for (int i = 0; i < 4; ++i) ws(SCRATCH_B00 + i, g[i]);
     s16 current = rs(V_AM_CURRENT), fx = rs(V_FX);
     s16 fx_current = mid_sat(2 * s64(fx) * current);
@@ -1318,10 +1484,10 @@ void JaudioDsp::mix_positional() {
     s16 delta = mid_sat((s64(target) - current) << 16);
     s16 gain[8], step[8];
     for (int i = 0; i < 4; ++i) {
-        gain[i] = mid_sat(s64(g[i]) * current);
-        gain[4 + i] = mid_sat(s64(gain[i]) * fx_current);
-        step[i] = mid_sat(s64(u16(g[i])) * delta);
-        step[4 + i] = mid_sat(s64(step[i]) * fx);
+        gain[i] = mid_sat(k * g[i] * current);
+        gain[4 + i] = mid_sat(k * (k == 2 ? g[i] : gain[i]) * fx_current);
+        step[i] = mid_sat(k * u16(g[i]) * delta);
+        step[4 + i] = mid_sat(k * step[i] * fx);
     }
     for (int i = 0; i < 8; ++i) {
         ws(SCRATCH_B00 + 4 + i, gain[i]);
