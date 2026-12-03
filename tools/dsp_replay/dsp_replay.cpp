@@ -130,14 +130,17 @@ void OSD_AddMessage(std::string, u32) {}
 bool OnThread() { return false; }
 bool IsWiiHost() { return false; }
 void InterruptRequest() { ++step_irqs; }
-void CodeLoaded(DSPCore&, u32 addr, size_t size) {
+// The analyzer marks loop ends in the new IRAM; without it every bloop runs once.
+void CodeLoaded(DSPCore& dsp, u32 addr, size_t size) {
     addr &= 0x01FFFFFF;
     if (addr + size <= kMainSize)
         std::printf("LLE: microcode loaded from %08x, %zu bytes, hash %08x\n", addr, size,
                     fnv(&mram[addr], u32(size)));
+    dsp.DSPState().GetAnalyzer().Analyze(dsp.DSPState());
 }
-void CodeLoaded(DSPCore&, const u8* ptr, size_t size) {
+void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size) {
     std::printf("LLE: microcode loaded, %zu bytes, hash %08x\n", size, fnv(ptr, u32(size)));
+    dsp.DSPState().GetAnalyzer().Analyze(dsp.DSPState());
 }
 } // namespace DSP::Host
 

@@ -57,15 +57,22 @@ not spread. `MATCH` means bit-exact on all of these; `--dump-steps FILE` writes 
   points), the game would have sent the console other input, and memory differences after that
   step are not meaningful until the model's protocol matches.
 
+## Closed loop
+
+gc-recomp can run the game against the LLE instead of its model (`GCRT_DSP_LLE=ROM_DIR`, built
+with `GC_DSP_LLE=ON`), so the CPU answers the microcode itself. `GCRT_DSP_COMPARE=FILE` also runs
+the model on the same CPU input and writes one line per render command: mails, interrupts and
+output words that differ. This avoids the open-loop limit above.
+
 ## Results
 
-Luigi's Mansion (GLME01, microcode 64d75375), gc-recomp's JAudio model, 30 s from boot:
+Luigi's Mansion (GLME01, microcode 64d75375):
 
 - The LLE loads the same microcode (same hash) through the free ROM's boot handshake.
-- The model's mails differ: the microcode answers 0x88881111 at start (model 0x88880000), commands
-  0x80 and 0x81 with 0x80000062 and 0x80000064 (model 0x88880080, 0x88880081), and the 0x82
-  render command with 0x80000007 (model 0x88880082). Dolphin's Zelda HLE (`LIGHT_PROTOCOL`)
-  documents the same values.
-- After the 0x82 command the first sync mail (0) gives one interrupt, as in the model, but the
-  microcode writes no output in that step and answers the next sync mail as command 0x00
-  (0x80000062, no interrupt). The model renders one 80-sample block per sync mail. Open.
+- Protocol: the microcode greets with 0x88881111 and acks each command with 0x80000000 | its
+  handler's address (0x62 + 2 * command), the 0x82 render command with its sub-frame count
+  (0x80000007). Inside a render command each mail starts one 80-sample sub-frame, which raises
+  the interrupt after its voices and before its output DMA. Dolphin's Zelda HLE
+  (`LIGHT_PROTOCOL`) documents the same acks.
+- The replayer must run Dolphin's analyzer on each microcode upload (as Dolphin's own host does):
+  without it every `bloop` runs once and the microcode renders one sub-frame per command.

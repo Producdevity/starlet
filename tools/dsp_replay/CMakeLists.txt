@@ -15,7 +15,7 @@ add_library(dolphin_dsp_lle STATIC
     ${dsp}/Interpreter/DSPIntMultiplier.cpp ${dsp}/Interpreter/DSPIntTables.cpp
 )
 # The shims come first: they replace Dolphin's logging, memory and system services.
-target_include_directories(dolphin_dsp_lle PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/shim" "${DOLPHIN_DIR}/Source/Core")
+target_include_directories(dolphin_dsp_lle SYSTEM PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/shim" "${DOLPHIN_DIR}/Source/Core")
 target_compile_features(dolphin_dsp_lle PUBLIC cxx_std_20)
 target_compile_options(dolphin_dsp_lle PRIVATE -w)
 target_link_libraries(dolphin_dsp_lle PUBLIC fmt::fmt)
