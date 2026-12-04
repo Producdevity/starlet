@@ -14,9 +14,12 @@ it builds on every host.
 | Later JASystem, The Wind Waker (GZLE01, 7456 bytes) | `b7f560f5` | `src/dsp/jasystem_later.cpp` |
 | Later JASystem, Pikmin 2 (GPVE01, 7456 bytes) | `7d3da25c` | `src/dsp/jasystem_later.cpp` |
 | Later JASystem, Super Mario Galaxy (RMGE01, 7936 bytes) | `3591f8b3` | `src/dsp/jasystem_later.cpp` |
+| The SDK's AX library, Resident Evil 4 (GRBE08, 7936 bytes) | `3ea5d488` | `src/dsp/ax.cpp` |
 
-Each model holds its own mail protocol. All share the JAudio signal path in
+Each model holds its own mail protocol. The JAudio models share the signal path in
 `src/dsp/jaudio_dsp.cpp`, which keeps the microcode's 4K-word data memory and its arithmetic.
+The AX model runs the command lists the AX library builds, with its own data-memory mirror and
+the free DSP ROM's mixing routines and coefficient tables (`include/starlet/dsp/coef_rom.hpp`).
 
 ## Host contract
 
@@ -42,7 +45,8 @@ By default the models render on their own thread, in parallel with the CPU as on
   a blocked thread only for commands and for the release that completes a block. On Linux it
   is `SCHED_BATCH`, so a wake on the guest CPU's core does not preempt the guest.
 
-`Options::render_inline` keeps all work on the mail thread. Recording (docs/DSP-replay.md), a
+The AX model renders a list on the mail thread when its address arrives, as the list's 5 ms
+of work is short. `Options::render_inline` keeps all work on the mail thread. Recording (docs/DSP-replay.md), a
 comparison with Dolphin's LLE and deterministic runs need it. Destroying a model waits for its
 render thread.
 
@@ -63,6 +67,11 @@ memory, all equal. Pikmin 2, 200 s from boot through the file select into play: 
 88,826 interrupts and 144 MB of compared memory, all equal. Super Mario Galaxy, 185 s from boot
 through the file select into Peach's Castle Garden: 179,974 mails, 95,985 interrupts and 306 MB of
 compared memory, all equal.
+
+The AX model was matched against the microcode in Dolphin's LLE with random command lists:
+every command, voice chains with all sample formats, resamplers, filters, ITD, mixer modes and
+parameter updates; 10,000 lists with every mail, the 24 MiB of main memory and the data memory
+equal after each list.
 
 `tests/dsp` checks the protocols (greetings, command lengths, acks) and a synthetic workload whose
 main memory must match a fixed hash in both render modes.

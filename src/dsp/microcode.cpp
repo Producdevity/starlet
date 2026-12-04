@@ -44,6 +44,7 @@ std::unique_ptr<Microcode> create_microcode(std::uint32_t hash, Host& host, cons
     case kWindWakerHash:
     case kPikmin2Hash:
     case kGalaxyHash: return create_jasystem_later(host, hash, options);
+    case kAxHash: return create_ax(host, options);
     default: return nullptr;
     }
 }

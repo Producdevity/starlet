@@ -16,6 +16,7 @@ constexpr std::uint32_t kJasystemHash = 0x9a483303;      // Super Mario Sunshine
 constexpr std::uint32_t kWindWakerHash = 0xb7f560f5;     // The Wind Waker (GZLE01)
 constexpr std::uint32_t kPikmin2Hash = 0x7d3da25c;       // Pikmin 2 (GPVE01)
 constexpr std::uint32_t kGalaxyHash = 0x3591f8b3;        // Super Mario Galaxy (RMGE01)
+constexpr std::uint32_t kAxHash = 0x3ea5d488;           // the SDK's AX library (Resident Evil 4, GRBE08)
 
 // What a DSP DMA moves, for a host whose main memory holds it in another byte order: 16-bit
 // samples, one voice block from its start or the effect-line table (both in the microcode's
