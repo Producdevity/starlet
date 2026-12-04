@@ -416,9 +416,11 @@ struct GlesDirect::Impl {
     // from vertex arrays the CPU rewrites at another address every frame, are streamed.
     struct SourceUse { std::uint64_t inserted = 0, hit = 0; std::uint8_t unreused = 0; };
     std::unordered_map<const void*, SourceUse> source_uses;
-    // Payloads without a source, such as vertices a port writes each frame, by content hash and
-    // the frame first seen: they are cached once their content repeats in a later frame.
+    // Payloads without a source identity, by content hash and the frame last seen. They are
+    // cached once their content shows up again; vertices a port rewrites with new content for
+    // each draw, such as Dusklight's grass, stream instead of being inserted every frame.
     std::unordered_map<std::uint64_t, std::uint64_t> sourceless_seen;
+    std::uint64_t sourceless_pruned = 0;
     MemoryReader::SourceIdentity source; // The current draw's payload source (find_geometry_by_pointer).
     std::vector<std::uint32_t> geometry_key;
     std::uint64_t geometry_key_hash = 0, geometry_key_hash2 = 0, draw_hash2 = 0;
@@ -2119,9 +2121,14 @@ struct GlesDirect::Impl {
     }
     bool sourceless_repeat(std::uint64_t hash) {
         if (source.generation) return true;
-        if (sourceless_seen.size() > 4096) sourceless_seen.clear();
+        if (sourceless_pruned != frame) {
+            sourceless_pruned = frame;
+            for (auto it = sourceless_seen.begin(); it != sourceless_seen.end();)
+                it = frame - it->second > 8 ? sourceless_seen.erase(it) : std::next(it);
+        }
         const auto [found, added] = sourceless_seen.try_emplace(hash, frame);
-        return !added && found->second < frame;
+        found->second = frame;
+        return !added;
     }
     void source_hit() {
         if (!source.generation) return;

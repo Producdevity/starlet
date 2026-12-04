@@ -2472,12 +2472,10 @@ void direct_geometry_cache() {
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
     // The payload has no source, as vertices a port writes itself: it is cached once its
-    // content repeats in a later frame.
-    renderer.draw_direct(f.decoder.state(), draw, memory);
+    // content shows up again.
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     auto s = renderer.stats().direct;
-    check(s.geometry_misses == 0 && s.geometries == 0 && s.vertex_bytes > 0, "sourceless geometry streams in the frame it first appears");
-    renderer.end_frame();
+    check(s.geometry_misses == 0 && s.geometries == 0 && s.vertex_bytes > 0, "sourceless geometry streams when first seen");
     const auto streamed = s.vertex_bytes;
     renderer.draw_direct(f.decoder.state(), draw, memory);
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
@@ -2513,7 +2511,7 @@ void direct_geometry_cache() {
     renderer.end_frame();
     draw_all();
     const auto misses = renderer.stats().direct.geometry_misses, hits = renderer.stats().direct.geometry_hits;
-    check(misses == 72, "repeated sourceless variants are cached in the next frame");
+    check(misses == 72, "repeated sourceless variants are cached");
     renderer.present(640, 480); renderer.present(640, 480);
     draw_all();
     s = renderer.stats().direct;
@@ -2613,6 +2611,8 @@ void direct_range_generations() {
         std::uint64_t range_generation(const MemoryArrayView&, std::uint32_t address, std::size_t size) override {
             return address >= 0x9000 && address + size <= 0x9000 + positions.size() ? generation : 0;
         }
+        // A display-list payload: resident from its first draw.
+        SourceIdentity source_identity(const void* bytes, std::size_t) override { return {bytes, 1}; }
     };
     Fixture f; Tracked memory; memory.bytes = f.memory.bytes;
     for (unsigned i = 0; i < 8; ++i) for (float c : {100.0f + 25 * i, 100.0f + 10 * i, -0.5f}) append_float(memory.positions, c);
@@ -2627,8 +2627,6 @@ void direct_range_generations() {
     std::string error; check(f.decoder.state().vertex_layout(0, draw.layout, error), error.c_str());
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
-    // Sourceless vertices are cached once they repeat in a later frame.
-    renderer.draw_direct(f.decoder.state(), draw, memory); renderer.present(640, 480);
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     const auto validated = renderer.stats().direct.geometry_validated_bytes;
     for (unsigned frame = 0; frame < 8; ++frame) {
@@ -2679,7 +2677,7 @@ void direct_write_epoch() {
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
     auto draw_frame = [&] { renderer.present(640, 480); renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle(); };
-    // The first frame streams the sourceless vertices; the second caches them.
+    // The first frame streams the sourceless vertices, the second caches them.
     draw_frame(); draw_frame(); draw_frame();
     memory.generation_calls = 0;
     for (unsigned i = 0; i < 4; ++i) { renderer.draw_direct(f.decoder.state(), draw, memory); }
