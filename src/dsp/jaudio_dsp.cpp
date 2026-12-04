@@ -1123,7 +1123,10 @@ void JaudioDsp::pcm_aram(int n, bool wide) {
         accel_ = r32(V_ARAM);
         if (wide) accel_ &= ~1u;
         u32 remaining = r32(V_REMAINING);
-        if ((remaining >> 16) == 0 && s32(remaining & 0xFFFF) - n < 0) {
+        // Sunshine's microcode compares with $ac1.l still holding the accelerator setup's $ar0,
+        // so a block that takes exactly the remaining samples also takes the end path.
+        const s32 left = s32(remaining & 0xFFFF) - n;
+        if ((remaining >> 16) == 0 && (variant_ == Variant::Jasystem ? left <= 0 : left < 0)) {
             int k = remaining & 0xFFFF;
             read_pcm(k, wide);
             n -= k;
