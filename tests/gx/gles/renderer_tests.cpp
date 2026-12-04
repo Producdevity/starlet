@@ -2471,18 +2471,37 @@ void direct_geometry_cache() {
     std::string error; check(f.decoder.state().vertex_layout(0, draw.layout, error), error.c_str());
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
+    // The payload has no source, as vertices a port writes itself: it is cached once its
+    // content repeats in a later frame.
     renderer.draw_direct(f.decoder.state(), draw, memory);
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     auto s = renderer.stats().direct;
+    check(s.geometry_misses == 0 && s.geometries == 0 && s.vertex_bytes > 0, "sourceless geometry streams in the frame it first appears");
+    renderer.end_frame();
+    const auto streamed = s.vertex_bytes;
+    renderer.draw_direct(f.decoder.state(), draw, memory);
+    renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
+    s = renderer.stats().direct;
     check(s.geometry_misses == 1 && s.geometry_hits == 1 && s.geometries == 1, "unchanged indexed geometry is reused");
-    check(s.vertex_bytes == 0, "cached geometry draws from resident buffers without streaming");
+    check(s.vertex_bytes == streamed, "cached geometry draws from resident buffers without streaming");
     memory.positions[0] ^= 1;
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.geometry_misses == 2 && s.geometry_hits == 1, "a changed consumed array span forces reconversion");
     fifo[0] = 1;
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
-    check(renderer.stats().direct.geometry_misses == 3, "changed FIFO bytes never hit");
+    s = renderer.stats().direct;
+    check(s.geometry_misses == 2 && s.geometry_hits == 1 && s.vertex_bytes > streamed, "changed FIFO bytes never hit and stream first");
+    // Content that differs every frame, such as animated vertices, is never cached.
+    const auto original = fifo[5];
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        renderer.end_frame();
+        fifo[5] = static_cast<std::uint8_t>(frame);
+        renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
+    }
+    s = renderer.stats().direct;
+    check(s.geometry_misses == 2 && s.geometry_hits == 1, "sourceless content that changes every frame is streamed");
+    fifo[5] = original;
     // Enough settled entries to be packed into an arena at a frame boundary.
     std::vector<std::vector<std::uint8_t>> variants;
     for (unsigned v = 0; v < 70; ++v) { variants.push_back(fifo); append_float(variants.back(), 0); std::memcpy(variants.back().data() + 5, &v, 4); variants.back().pop_back(); variants.back().pop_back(); variants.back().pop_back(); variants.back().pop_back(); }
@@ -2491,7 +2510,10 @@ void direct_geometry_cache() {
         renderer.wait_until_idle();
     };
     draw_all();
+    renderer.end_frame();
+    draw_all();
     const auto misses = renderer.stats().direct.geometry_misses, hits = renderer.stats().direct.geometry_hits;
+    check(misses == 72, "repeated sourceless variants are cached in the next frame");
     renderer.present(640, 480); renderer.present(640, 480);
     draw_all();
     s = renderer.stats().direct;
@@ -2506,6 +2528,8 @@ void direct_instancing() {
             if (address != 0x9000) return {};
             return {{positions.data(), positions.size()}, 0};
         }
+        // A display-list payload: resident from its first draw.
+        SourceIdentity source_identity(const void* bytes, std::size_t) override { return {bytes, 1}; }
     };
     Fixture f; Indexed memory; memory.bytes = f.memory.bytes;
     for (unsigned i = 0; i < 8; ++i) for (float c : {100.0f + 25 * i, 100.0f + 10 * i, -0.5f}) append_float(memory.positions, c);
@@ -2603,6 +2627,8 @@ void direct_range_generations() {
     std::string error; check(f.decoder.state().vertex_layout(0, draw.layout, error), error.c_str());
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
+    // Sourceless vertices are cached once they repeat in a later frame.
+    renderer.draw_direct(f.decoder.state(), draw, memory); renderer.present(640, 480);
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     const auto validated = renderer.stats().direct.geometry_validated_bytes;
     for (unsigned frame = 0; frame < 8; ++frame) {
@@ -2653,7 +2679,8 @@ void direct_write_epoch() {
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
     auto draw_frame = [&] { renderer.present(640, 480); renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle(); };
-    draw_frame(); draw_frame();
+    // The first frame streams the sourceless vertices; the second caches them.
+    draw_frame(); draw_frame(); draw_frame();
     memory.generation_calls = 0;
     for (unsigned i = 0; i < 4; ++i) { renderer.draw_direct(f.decoder.state(), draw, memory); }
     renderer.wait_until_idle();
@@ -2677,9 +2704,9 @@ void direct_write_epoch() {
     draw_frame();
     check(renderer.stats().direct.geometry_misses == 3, "a reader without an epoch sees a rewritten array");
     fifo[0] = 1; ++memory.epoch;
-    const auto misses = renderer.stats().direct.geometry_misses;
+    const auto hits = renderer.stats().direct.geometry_hits;
     draw_frame();
-    check(renderer.stats().direct.geometry_misses == misses + 1, "a rewritten FIFO payload never hits a resident entry");
+    check(renderer.stats().direct.geometry_hits == hits, "a rewritten FIFO payload never hits a resident entry");
 }
 // A display list rewritten in place under the same pointer: a reported write is seen at once, an
 // unreported one by the comparison each entry makes once every 64 frames.

@@ -416,6 +416,9 @@ struct GlesDirect::Impl {
     // from vertex arrays the CPU rewrites at another address every frame, are streamed.
     struct SourceUse { std::uint64_t inserted = 0, hit = 0; std::uint8_t unreused = 0; };
     std::unordered_map<const void*, SourceUse> source_uses;
+    // Payloads without a source, such as vertices a port writes each frame, by content hash and
+    // the frame first seen: they are cached once their content repeats in a later frame.
+    std::unordered_map<std::uint64_t, std::uint64_t> sourceless_seen;
     MemoryReader::SourceIdentity source; // The current draw's payload source (find_geometry_by_pointer).
     std::vector<std::uint32_t> geometry_key;
     std::uint64_t geometry_key_hash = 0, geometry_key_hash2 = 0, draw_hash2 = 0;
@@ -2114,6 +2117,12 @@ struct GlesDirect::Impl {
         const auto found = source_uses.find(source.key);
         return found != source_uses.end() && found->second.unreused >= 2 && frame - found->second.inserted < 64;
     }
+    bool sourceless_repeat(std::uint64_t hash) {
+        if (source.generation) return true;
+        if (sourceless_seen.size() > 4096) sourceless_seen.clear();
+        const auto [found, added] = sourceless_seen.try_emplace(hash, frame);
+        return !added && found->second < frame;
+    }
     void source_hit() {
         if (!source.generation) return;
         const auto found = source_uses.find(source.key);
@@ -2826,6 +2835,7 @@ struct GlesDirect::Impl {
             cached = find_geometry_by_pointer(draw, memory);
             cache = cached || (!unreused_source() && !unstable(hash = geometry_hash(draw)));
             if (cache && !cached) cached = find_geometry(draw, memory, hash);
+            if (cache && !cached && !sourceless_repeat(hash)) cache = false;
             if (cached) source_hit();
             if (cached && cached->boxed && outside_clip(state, state.matrix_index(0), cached->box)) { ++stats.culled_draws; warm(p); return; }
         }
