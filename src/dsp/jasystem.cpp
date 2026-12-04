@@ -110,7 +110,9 @@ private:
     void apply(Unit unit) {
         switch (unit) {
         case Unit::Mask:
-            dsp_.set_active_mask(words_[0], words_[1]);
+            // The DSP reads a CPU mail with the mailbox's full flag in bit 31, so the mask
+            // always selects voices 0 and 32; their own enable and done words decide.
+            dsp_.set_active_mask(words_[0] | 0x80000000u, words_[1] | 0x80000000u);
             gate_ = false;
             break;
         case Unit::Command:
