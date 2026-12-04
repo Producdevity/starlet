@@ -164,6 +164,10 @@ Always on (`starlet/ax/diagnostics.hpp`). Every line goes to stderr with the pre
   clips per run; the `exit` reason always writes `audio-clip-exit.*`. `request_audio_clip` does the
   same on a worker thread; a request while one runs is dropped.
 - `AXQuit` then `AXInit` between scenes keeps the clip window and the directory.
+- They are their own library, `starlet::ax_diagnostics`. A port that runs the game's AX on the
+  AX microcode model (`starlet::dsp`) feeds them from its DSP host through
+  `starlet/ax/diagnostics_feed.hpp`. The DSP's output shows clamping only as samples at full
+  scale, and it has no past-end count.
 
 ## DVD
 
