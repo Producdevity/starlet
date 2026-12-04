@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,12 +31,19 @@ namespace {
 
 using starlet::dsp::Event;
 
-// Physical addresses: a console's 24 MiB, or a port's game memory, up to 256 MiB.
-constexpr u32 kMainSize = 0x10000000;
+// Physical addresses: a console's 24 MiB, or a port's game memory and executable image, up to
+// 512 MiB.
+constexpr u32 kMainSize = 0x20000000;
 constexpr u32 kPhysicalMask = 0x3FFFFFFF;
 constexpr u32 kAramSize = 0x01000000;
 
-std::vector<u8> mram(kMainSize), known(kMainSize), aram(kAramSize);
+// calloc leaves the pages untouched until a record reaches them.
+struct Free {
+    void operator()(u8* p) const { std::free(p); }
+};
+std::unique_ptr<u8[], Free> zeroed(u32 size) { return std::unique_ptr<u8[], Free>(static_cast<u8*>(std::calloc(size, 1))); }
+std::unique_ptr<u8[], Free> mram = zeroed(kMainSize), known = zeroed(kMainSize);
+std::vector<u8> aram(kAramSize);
 
 struct Range {
     u32 address, size;
@@ -312,7 +320,7 @@ int main(int argc, char** argv) {
             }
         }
         std::vector<std::vector<u8>> want;
-        for (const Range& c : checks) want.emplace_back(mram.begin() + c.address, mram.begin() + c.address + c.size);
+        for (const Range& c : checks) want.emplace_back(&mram[c.address], &mram[c.address] + c.size);
         for (size_t k = begin; k < end; ++k) {
             const Ev& e = events[k];
             if (e.type != Event::Result) continue;

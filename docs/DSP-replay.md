@@ -41,8 +41,10 @@ The ROM is Dolphin's free DSP ROM (`Data/Sys/GC`, source in `docs/DSP/free_dsp_r
 replayer builds Dolphin's interpreter (GPL-2.0-or-later) with `tools/dsp_replay/shim`, which
 stands in for Dolphin's logging, memory and timing services.
 
-Main memory covers physical addresses below 256 MiB (addresses masked with 0x3FFFFFFF): a
-console's 24 MiB, or a port's larger game memory. A DMA of odd byte length
+Main memory covers physical addresses below 512 MiB (addresses masked with 0x3FFFFFFF): a
+console's 24 MiB, or a port's larger game memory and an executable image linked above it, such
+as Resident Evil 4's at 0x90000000 (physical 0x10000000). The `Recorder` takes the main size a
+port needs. Both zero their memory lazily, so only touched pages cost. A DMA of odd byte length
 copies length / 2 words, as Dolphin's does.
 
 Per step the replayer loads the recorded main memory, gives the DSP the CPU's input, runs it until

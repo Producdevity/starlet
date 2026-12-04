@@ -63,8 +63,12 @@ private:
 
     std::FILE* file_ = nullptr;
     std::uint32_t mask_;
-    // Main memory as a replay holds it: every byte a Main or Result event set.
-    std::vector<std::uint8_t> image_, known_;
+    struct Free {
+        void operator()(std::uint8_t* p) const;
+    };
+    // Main memory as a replay holds it: every byte a Main or Result event set. Zeroed by calloc,
+    // so a large main size costs only the pages the model touches.
+    std::unique_ptr<std::uint8_t[], Free> image_, known_;
     std::vector<Touch> touched_;
 };
 

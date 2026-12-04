@@ -1,6 +1,7 @@
 #include "starlet/dsp/recording.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace starlet::dsp {
@@ -9,12 +10,19 @@ Recorder::Recorder(std::uint32_t main_size) : mask_(main_size) {}
 
 Recorder::~Recorder() { close(); }
 
+void Recorder::Free::operator()(std::uint8_t* p) const { std::free(p); }
+
 bool Recorder::open(const char* path) {
     close();
     file_ = std::fopen(path, "wb");
     if (!file_) return false;
-    image_.assign(mask_, 0);
-    known_.assign(mask_, 0);
+    image_.reset(static_cast<std::uint8_t*>(std::calloc(mask_, 1)));
+    known_.reset(static_cast<std::uint8_t*>(std::calloc(mask_, 1)));
+    if (!image_ || !known_) {
+        std::fclose(file_);
+        file_ = nullptr;
+        return false;
+    }
     touched_.clear();
     put("SDSPREC1", 8);
     return true;
