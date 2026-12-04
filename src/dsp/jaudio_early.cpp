@@ -9,6 +9,8 @@
 // sub-frame count instead, and 0x83 is not acked.
 // Inside a frame, each mail renders the next 80-sample sub-frame and raises the DSP
 // interrupt without a mail; the CPU answers with the next 0 after updating its voices.
+// The microcode prepares each sub-frame, effect-ring reads included, before it waits for
+// that sub-frame's mail: after the frame's ack, then after each sub-frame but the last.
 // The render runs on a DSP thread, in parallel with the CPU as on the console, and the
 // interrupt follows its end; Options::render_inline runs it on the mail thread. Each side
 // wakes the other only when it is blocked: a futex wake per sub-frame costs the CPU thread
@@ -80,6 +82,7 @@ private:
             next_ = 0;
             dsp_.begin_frame(words_[1], words_[2], words_[0] & 0xFFFF);
             host_.send_mail(0x80000000u | subframes_, false);
+            prepare_next();
             return;
         case 0x03: return;
         case 0x00:
@@ -93,15 +96,18 @@ private:
         host_.send_mail(0x80000062u + 2 * command, false);
     }
     void render() {
-        dsp_.prepare_block();
         dsp_.render_voices();
         dsp_.finish_block();
+    }
+    void prepare_next() {
+        if (next_ < subframes_) dsp_.prepare_block();
     }
     void subframe() {
         ++next_;
         if (inline_) {
             render();
             host_.raise_interrupt();
+            prepare_next();
             return;
         }
         if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
@@ -128,6 +134,7 @@ private:
             frame_end = next_ >= subframes_;
             render();
             host_.post_interrupt();
+            prepare_next();
             job_.store(false);
             if (cpu_blocked_.load()) {
                 std::lock_guard<std::mutex> lock(mutex_);
