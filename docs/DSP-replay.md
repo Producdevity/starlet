@@ -22,7 +22,7 @@ gc-recomp records with `GCRT_DSP_RECORD=FILE`; while recording, its JAudio model
 thread so each step's work falls between the CPU events that bound it.
 
 Source ports record in their DSP host (The Wind Waker `TWW_DSP_RECORD=FILE`, Pikmin 2
-`P2_DSP_RECORD=FILE`). Their game memory is not console memory, so the host keeps a big-endian
+`P2_DSP_RECORD=FILE`, Super Mario Sunshine `SMS_DSP_RECORD=FILE`). Their game memory is not console memory, so the host keeps a big-endian
 shadow of what the model reads and writes at physical addresses, and records the boot ROM's
 upload itself: the control writes, the mails and the IRAM image.
 
@@ -61,7 +61,8 @@ not spread. `MATCH` means bit-exact on all of these; `--dump-steps FILE` writes 
 - The free ROM's coefficient table (`dsp_coef.bin`) is a reproduction; microcode that reads it
   (the accelerator's polyphase resampling does not, JAudio's interpolation tables may) can differ
   from a console.
-- The replay checks what the model touched. Main memory the DSP writes but the model does not is
+- The replay checks what the model touched. With `--verbose 3` it prints each differing word,
+  unrecorded read and outside write. Main memory the DSP writes but the model does not is
   reported as "writes outside the recorded ranges".
 - The replay is open loop: the CPU input is what the game sent in answer to the recorded model.
   Where the model's protocol differs from the microcode's (other mail values, interrupts at other
@@ -87,6 +88,25 @@ Luigi's Mansion (GLME01, microcode 64d75375):
   (`LIGHT_PROTOCOL`) documents the same acks.
 - The replayer must run Dolphin's analyzer on each microcode upload (as Dolphin's own host does):
   without it every `bloop` runs once and the microcode renders one sub-frame per command.
-- Closed loop, 45 s from boot to the title: `starlet::dsp`'s model matches the LLE in all
-  2570 mails, all 17969 interrupts, 2,875,040 output words and 15,104,896 words of voice
-  write-back and other DMA.
+- The microcode prepares each sub-frame (effect-ring reads included) before it waits for that
+  sub-frame's mail, so the model reads the ring in the step before the render.
+- Boot: Dolphin's DSP starts with the init bit set, and the OS's audio init code
+  (`__OSInitAudioSystem`) mails 0x80544348 before the boot ROM's 0x8071FEED; gc-recomp records both.
+- Open loop, 45 s from boot to the title (`GCRT_DSP_RECORD`): `MATCH`, 2572 mails, 17,969
+  interrupts, 491,589,428 bytes checked.
+- Closed loop, 45 s: 0 differ in 2569 mails, 17,962 interrupts, 2,873,920 output words and
+  13,848,000 words of voice write-back and other DMA.
+
+Super Mario Sunshine (GMSE01, microcode 9a483303), source port `SMS_DSP_RECORD`:
+
+- The DSP reads each CPU mail with the mailbox's full flag in bit 31, so the 64-voice mask
+  always selects voices 0 and 32; their own enable and done words decide.
+- The PCM ARAM readers compare with `$ac1.l` still holding the accelerator setup's `$ar0`, so a
+  block that takes exactly the remaining samples takes the end path.
+- Open loop, 360 s through the title, file select and a stage load into Bianco Hills: `MATCH`,
+  305,480 mails, 162,922 interrupts, 1,143,393,120 bytes checked.
+- gc-recomp closed loop, 120 s: 0 differ in 102,499 mails, 54,666 interrupts and 7,652,960
+  output words.
+
+The Wind Waker (`TWW_DSP_RECORD`, 150 s) and Pikmin 2 (`P2_DSP_RECORD`, 200 s), later JASystem
+microcode: `MATCH`, 121,432 and 165,545 mails, 235,726,064 and 142,994,144 bytes checked.
