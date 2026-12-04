@@ -66,7 +66,7 @@ void GlesBackend::print_stats(const GpuCounters& gpu) {
                 "presentations %llu, programs %llu, decoded %llu bytes; direct draws %llu zero-area %llu culled %llu unready %llu "
                 "submissions %llu batched %llu instanced %llu skipped %u; program waits %llu/%llu/%llu/%llu/%llu "
                 "(33/67/133/267 ms/longer) max %llu ms, GL-thread links %llu max %llu ms; resident copies %llu hits %llu "
-                "crops %llu materialized %llu written back %llu dropped %llu waited %llu (GL %llu + %llu ms) known %llu overwritten by DMA %llu settled DMA %llu; batched with zero alpha %llu, vertex fog %llu; uniform blocks %llu shared %llu bytes %llu; "
+                "crops %llu palettes %llu materialized %llu written back %llu dropped %llu waited %llu (GL %llu + %llu ms) known %llu overwritten by DMA %llu settled DMA %llu; batched with zero alpha %llu, vertex fog %llu; uniform blocks %llu shared %llu bytes %llu; "
                 "peeks %llu live %llu waited %llu snapshots refused %llu region misses %llu late %llu; stream reused %llu updated %llu verified %llu; state hits %llu misses %llu; state reused %llu raster hits %llu texture plan hits %llu; state snapshots %llu/%llu bytes %llu; program hits %llu misses %llu; vertex bytes %llu\n",
                 gpu.retraces, gpu.presented, gpu.frame_buffer, gpu.known_frame_buffer, (unsigned long long)s.draws,
                 (unsigned long long)s.display_copies, (unsigned long long)s.texture_copies, (unsigned long long)s.merged_copies,
@@ -80,7 +80,8 @@ void GlesBackend::print_stats(const GpuCounters& gpu) {
                 (unsigned long long)s.direct.program_waits[4], (unsigned long long)s.direct.program_wait_max_ms,
                 (unsigned long long)s.direct.fallback_links, (unsigned long long)s.direct.fallback_link_max_ms,
                 (unsigned long long)s.direct.resident_copies, (unsigned long long)s.direct.resident_hits,
-                (unsigned long long)s.direct.resident_crops, (unsigned long long)s.direct.materialized,
+                (unsigned long long)s.direct.resident_crops, (unsigned long long)s.direct.resident_palettes,
+                (unsigned long long)s.direct.materialized,
                 (unsigned long long)s.write_backs, (unsigned long long)s.write_backs_dropped, (unsigned long long)s.write_back_waits,
                 (unsigned long long)(s.write_back_issue_us / 1000), (unsigned long long)(s.write_back_copy_us / 1000), (unsigned long long)s.known_copies,
                 (unsigned long long)s.direct.dma_overwritten, (unsigned long long)s.direct.dma_settled,

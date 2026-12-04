@@ -229,6 +229,9 @@ TextureResult describe_texture(const State& state, std::uint8_t map, TextureCmpr
     return {};
 }
 
+std::array<std::uint8_t, 4> decode_palette_entry(TexturePaletteFormat format, const std::uint8_t* entry) {
+    return palette_color(format, entry);
+}
 std::size_t texture_source_bytes(const TextureDescriptor& d, unsigned levels) {
     Tile tile{};
     if (!tile_for(d.format, tile)) return 0;

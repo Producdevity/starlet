@@ -122,6 +122,7 @@ Lookups at an address a resident copy covers:
 | Same address, format, size, one level, natural tile stride | Samples the copy directly. |
 | Smaller, natural stride equals the copy's | Reads the copy's top-left texels from a texture of its own size, filled by a framebuffer blit on the GPU and kept until the copy is replaced; it wraps and clamps at the lookup's edges. |
 | Taller I8 lookup of the copy's width (Super Mario Sunshine: 512x512 over a 512x448 copy) | The copy's rows on the GPU, the rows below from memory, uploaded first and decoded as the materialize path would (`decode_texture_copy_tail`). The tail is hashed on every lookup; a change rebuilds the texture. |
+| CI8 over an I8-sampled copy or CI4 over an I4-sampled copy, no larger, stride equal to the copy's | The copy's values are the indices: a GPU pass looks each up in the palette, decoded on the CPU from TMEM, and writes a texture of the lookup's size. It is kept per palette (the latest four) until the copy is replaced. An unloaded TLUT line reads as zero bytes, where the CPU decoder rejects the lookup. |
 | Any other overlap | Materializes first: a readback with a fence wait, so the GPU thread waits for all queued GL work, then `store_texture_copy` reproduces the CPU encoder's bytes. |
 
 Crops use a framebuffer blit, not `glCopyTexSubImage2D`: on Mali's vendor driver (r20p0) that waits for the GPU to

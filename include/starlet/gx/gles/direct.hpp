@@ -107,6 +107,8 @@ struct GlesDirectStats {
     std::uint64_t dma_settled = 0;
     // GPU copies of a resident copy's top-left part made for smaller lookups (counted in resident_hits too).
     std::uint64_t resident_crops = 0;
+    // CI4/CI8 lookups over a resident I4/I8 copy whose palette was applied on the GPU (counted in resident_hits too).
+    std::uint64_t resident_palettes = 0;
     std::uint64_t geometry_hits = 0, geometry_misses = 0, geometry_validated_bytes = 0;
     std::uint64_t static_stream_bytes = 0;
     std::uint64_t stream_reuses = 0, stream_updates = 0, stream_verified = 0;

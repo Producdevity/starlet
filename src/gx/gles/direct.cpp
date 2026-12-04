@@ -601,8 +601,14 @@ struct GlesDirect::Impl {
     // rendering into a texture that pending draws still sample makes the driver wait.
     struct SpareTarget { int width, height; GLuint texture, framebuffer; std::uint64_t frame; };
     std::vector<SpareTarget> spare_targets;
-    // GPU copies of a resident copy's top-left part, for lookups smaller than the copy.
-    struct Crop { std::uint32_t token; unsigned width, height; GLuint texture, framebuffer; std::uint64_t tail_hash = 0; };
+    // Textures made on the GPU from a resident copy, for lookups the copy cannot serve itself:
+    // its top-left part (crop), its rows plus memory rows below (extend), or its I4/I8 values
+    // through a CI palette (palette, with key the palette's hash and the palette texture).
+    enum class CropKind : std::uint8_t { crop, extend, palette };
+    struct Crop {
+        std::uint32_t token; unsigned width, height; GLuint texture, framebuffer;
+        std::uint64_t key = 0; CropKind kind = CropKind::crop; GLuint palette = 0;
+    };
     std::vector<Crop> crops;
     std::vector<std::uint8_t> vertices, scratch;
     UniformBytes uniforms;
@@ -968,7 +974,8 @@ struct GlesDirect::Impl {
                 for (const auto& c : copies) { glDeleteFramebuffers(1, &c.second.framebuffer); glDeleteTextures(1, &c.second.texture); }
                 for (const auto& c : shadowed) { glDeleteFramebuffers(1, &c.framebuffer); glDeleteTextures(1, &c.texture); }
                 for (const auto& s : spare_targets) { glDeleteFramebuffers(1, &s.framebuffer); glDeleteTextures(1, &s.texture); }
-                for (const auto& c : crops) { glDeleteFramebuffers(1, &c.framebuffer); glDeleteTextures(1, &c.texture); }
+                for (const auto& c : crops) { glDeleteFramebuffers(1, &c.framebuffer); glDeleteTextures(1, &c.texture); if (c.palette) glDeleteTextures(1, &c.palette); }
+                if (palette_program) glDeleteProgram(palette_program);
                 for (const auto& a : arenas) if (a.buffer) glDeleteBuffers(1, &a.buffer);
                 for (const auto& v : geometry_vaos) glDeleteVertexArrays(1, &v.second);
                 glDeleteTextures(GLsizei(names.textures.size()), names.textures.data());
@@ -1400,7 +1407,7 @@ struct GlesDirect::Impl {
             key.palette_hash = hash_bytes(scratch.data(), scratch.size());
         }
         if (d.format == TextureFormat::cmpr) key.model = cmpr;
-        if (!copies.empty() || !shadowed.empty()) if (const auto name = resident(d, key.levels, memory)) return name;
+        if (!copies.empty() || !shadowed.empty()) if (const auto name = resident(state, d, key.levels, memory, key.palette_hash)) return name;
         const std::uint64_t fields[] = {key.address, key.image, key.levels, key.palette, key.palette_hash,
                                         static_cast<std::uint64_t>(key.model)};
         const auto key_hash = hash_bytes(reinterpret_cast<const std::uint8_t*>(fields), sizeof fields);
@@ -1488,7 +1495,9 @@ struct GlesDirect::Impl {
         for (auto it : found) {
             const auto& c = it->second;
             const auto& p = c.plan;
-            const unsigned tile_width = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
+            const bool eight_wide = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ||
+                                    d.format == TextureFormat::ci8 || d.format == TextureFormat::ci4;
+            const unsigned tile_width = eight_wide ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
             std::string why;
             if (found.size() != 1) why += "several-copies ";
             if (it->first != d.address) why += "address ";
@@ -1518,7 +1527,7 @@ struct GlesDirect::Impl {
         c.verified = frame;
         return true;
     }
-    GLuint resident(const TextureDescriptor& d, unsigned levels, MemoryReader& memory) {
+    GLuint resident(const State& state, const TextureDescriptor& d, unsigned levels, MemoryReader& memory, std::uint64_t palette_hash) {
         const auto bytes = texture_source_bytes(d, levels);
         auto found = overlapping(d.address, bytes);
         bool older = false;
@@ -1545,6 +1554,16 @@ struct GlesDirect::Impl {
                 texture_copy_extends(p, d, levels) && intact(c)) {
                 ++stats.resident_hits;
                 return extend(found[0]->first, c, d, memory);
+            }
+            // CI4 and CI8 tile like I4 and I8, so over a copy with the lookup's stride the copy's
+            // value at texel (x, y) is the index there.
+            const auto sample = texture_copy_sample_format(p);
+            const bool indices = (d.format == TextureFormat::ci8 && sample == unsigned(TextureFormat::i8)) ||
+                                 (d.format == TextureFormat::ci4 && sample == unsigned(TextureFormat::i4));
+            if (indices && found[0]->first == d.address && levels == 1 && d.width <= width && d.height <= height &&
+                p.stride == std::size_t{(d.width + 7u) / 8u} * 32u && intact(c)) {
+                ++stats.resident_hits;
+                return palette_lookup(state, found[0]->first, c, d, palette_hash);
             }
         }
         sync_stats::Context ctx("materialize: texture not a plain copy match");
@@ -1683,7 +1702,7 @@ struct GlesDirect::Impl {
     // Copies the resident copy's rows and columns below width and height into a texture of
     // that size, on the GPU after the copy's pass; kept until the copy is replaced or dropped.
     GLuint crop(std::uint32_t token, const GlesResidentCopy& c, unsigned width, unsigned height) {
-        for (const auto& k : crops) if (k.token == token && k.width == width && k.height == height) return k.texture;
+        for (const auto& k : crops) if (k.token == token && k.kind == CropKind::crop && k.width == width && k.height == height) return k.texture;
         const auto t = target_of(int(width), int(height));
         crops.push_back({token, width, height, t.texture, t.framebuffer});
         pending.push_back([source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
@@ -1708,14 +1727,13 @@ struct GlesDirect::Impl {
         }
         const auto hash = hash_bytes(view.data, view.size);
         for (auto it = crops.begin(); it != crops.end(); ++it) {
-            if (it->token != token || it->width != d.width || it->height != d.height) continue;
-            if (it->tail_hash == hash) return it->texture;
-            retire_target(int(it->width), int(it->height), it->texture, it->framebuffer);
-            crops.erase(it);
+            if (it->token != token || it->kind != CropKind::extend || it->width != d.width || it->height != d.height) continue;
+            if (it->key == hash) return it->texture;
+            retire_crop(it);
             break;
         }
         const auto t = target_of(int(d.width), int(d.height));
-        crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, hash});
+        crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, hash, CropKind::extend});
         auto rows = std::make_shared<std::vector<std::uint8_t>>(decode_texture_copy_tail(c.plan, d, view));
         const unsigned first = unsigned(c.plan.destination_height()), width = d.width;
         pending.push_back([source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
@@ -1733,12 +1751,106 @@ struct GlesDirect::Impl {
         ++stats.resident_crops;
         return t.texture;
     }
+    // A CI lookup over a resident copy's index values: the palette, decoded here, applied to the
+    // copy's texels on the GPU. Kept per palette until the copy is replaced or dropped.
+    GLuint palette_lookup(const State& state, std::uint32_t token, const GlesResidentCopy& c, const TextureDescriptor& d,
+                          std::uint64_t palette_hash) {
+        const std::uint64_t fields[] = {palette_hash, d.bp_words[6], static_cast<std::uint64_t>(d.format)};
+        const auto key = hash_bytes(reinterpret_cast<const std::uint8_t*>(fields), sizeof fields);
+        const auto same = [&](const Crop& k) {
+            return k.token == token && k.kind == CropKind::palette && k.width == d.width && k.height == d.height;
+        };
+        unsigned held = 0;
+        for (const auto& k : crops) if (same(k)) { if (k.key == key) return k.texture; ++held; }
+        // A copy looked up with ever new palettes (palette animation) keeps the latest few.
+        if (held >= 4) retire_crop(std::find_if(crops.begin(), crops.end(), same));
+        const unsigned entries = d.format == TextureFormat::ci4 ? 16 : 256;
+        auto colors = std::make_shared<std::vector<std::uint8_t>>(std::size_t{entries} * 4);
+        std::array<std::uint8_t, 32> line{};
+        for (unsigned i = 0; i < entries / 16; ++i) {
+            // An unloaded TLUT line reads as zero bytes; the CPU path rejects lookups that reach one.
+            if (!state.read_palette(d.palette_offset + i * 32, line.data(), line.size())) line.fill(0);
+            for (unsigned e = 0; e < 16; ++e) {
+                const auto rgba = decode_palette_entry(d.palette_format, line.data() + e * 2);
+                std::copy(rgba.begin(), rgba.end(), colors->data() + (std::size_t{i} * 16 + e) * 4);
+            }
+        }
+        const auto t = target_of(int(d.width), int(d.height));
+        const GLuint palette = take(Kind::texture);
+        crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, key, CropKind::palette, palette});
+        // I4 copies hold their value times 17, I8 copies the value itself.
+        const float scale = d.format == TextureFormat::ci4 ? 15.0f : 255.0f;
+        pending.push_back([this, from = GLuint(c.texture), texture = t.texture, framebuffer = t.framebuffer, palette, entries,
+                           colors, scale, width = GLsizei(d.width), height = GLsizei(d.height)] {
+            sync_stats::Task timed("seg: palette lookup");
+            if (!palette_program) {
+                // Internal like the renderer's copy programs: not cached, listed or counted as a GX program.
+                GlesProgramCache uncached{""};
+                palette_program = gx::link_program(palette_vertex, palette_fragment, uncached);
+                glUseProgram(palette_program);
+                glUniform1i(glGetUniformLocation(palette_program, "uIndices"), 0);
+                glUniform1i(glGetUniformLocation(palette_program, "uPalette"), 1);
+                palette_scale = glGetUniformLocation(palette_program, "uScale");
+            }
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, palette);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(entries), 1);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(entries), 1, GL_RGBA, GL_UNSIGNED_BYTE, colors->data());
+            glBindSampler(1, 0);
+            glActiveTexture(GL_TEXTURE0);
+            // Spare targets keep the swizzle of their last use.
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, from);
+            glBindSampler(0, 0);
+            GLint read = 0, draw = 0;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+            // The segment that follows sets all of its own raster state.
+            glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
+            glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+            glViewport(0, 0, width, height);
+            const GLenum output = GL_COLOR_ATTACHMENT0;
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
+            glUseProgram(palette_program);
+            glUniform1f(palette_scale, scale);
+            glBindVertexArray(0);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+            gl_check("resident copy palette lookup");
+        });
+        ++stats.resident_palettes;
+        return t.texture;
+    }
+    static constexpr const char* palette_vertex =
+        "#version 300 es\n"
+        "void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}\n";
+    static constexpr const char* palette_fragment =
+        "#version 300 es\nprecision highp float;\n"
+        "uniform highp sampler2D uIndices;\nuniform highp sampler2D uPalette;\nuniform float uScale;\n"
+        "layout(location=0) out vec4 color;\n"
+        "void main(){\n"
+        " int i=int(texelFetch(uIndices,ivec2(gl_FragCoord.xy),0).r*uScale+0.5);\n"
+        " color=texelFetch(uPalette,ivec2(i,0),0);\n}\n";
+    GLuint palette_program = 0;
+    GLint palette_scale = -1;
     void drop_crops(std::uint32_t token) {
         for (auto it = crops.begin(); it != crops.end();) {
             if (it->token != token) { ++it; continue; }
-            retire_target(int(it->width), int(it->height), it->texture, it->framebuffer);
-            it = crops.erase(it);
+            it = retire_crop(it);
         }
+    }
+    std::vector<Crop>::iterator retire_crop(std::vector<Crop>::iterator it) {
+        retire_target(int(it->width), int(it->height), it->texture, it->framebuffer);
+        retire_texture(it->palette);
+        return crops.erase(it);
     }
     void retire_target(const GlesResidentCopy& c) {
         drop_crops(c.token);

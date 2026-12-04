@@ -130,6 +130,8 @@ private:
 // each supplied level and sampler field or explicitly reject unsupported ones.
 // capture_texture's register decoding and rejection rules, without reading texels.
 TextureResult describe_texture(const State&, std::uint8_t map, TextureCmprModel, TextureLimits, TextureDescriptor&);
+// RGBA8 of one big-endian TLUT entry, as capture_texture decodes indexed texels.
+std::array<std::uint8_t, 4> decode_palette_entry(TexturePaletteFormat, const std::uint8_t* entry);
 // Tiled source bytes of the first levels mip levels, as capture_texture reads them.
 std::size_t texture_source_bytes(const TextureDescriptor&, unsigned levels);
 TextureResult capture_texture(const State&, std::uint8_t map, MemoryReader&,

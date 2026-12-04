@@ -813,6 +813,48 @@ void resident_copy_crops() {
     s=renderer.stats().direct;
     check(s.materialized==1 && s.resident_crops==2 && fake::read_pixels==reads+1,"a lookup with another stride still materializes");
 }
+// A CI lookup of a copy's index values (Twilight Princess draws its map into an offscreen target,
+// copies it as R8 and samples it as C8): the palette applies on the GPU and nothing is read back.
+void resident_copy_palettes() {
+    GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    std::array<std::uint8_t,512> palette{};
+    for(std::size_t i=0;i<palette.size();++i) palette[i]=std::uint8_t(i);
+    check(bool(f.decoder.load_tlut((16u<<10)|1u,{palette.data(),palette.size()})),"TLUT load");
+    TextureCopy p; p.width=16; p.height=8; p.format=8; p.stride=64;
+    alignas(32) std::array<std::uint8_t,128> bytes{};
+    renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
+    renderer.wait_until_idle();
+    const auto copy_texture=fake::color_attachments[fake::array_framebuffer];
+    const auto reads=fake::read_pixels, uploads=fake::uploads;
+    f.bp(0x9b,1u|(2u<<10)); f.bp(0x8b,15u|(7u<<10)|(9u<<20)); // CI8 16x8, RGB5A3 palette at TMEM +512
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    auto s=renderer.stats().direct;
+    check(s.resident_hits==1 && s.resident_palettes==1 && s.materialized==0 && fake::read_pixels==reads &&
+          bytes==std::array<std::uint8_t,128>{},"a CI8 lookup of an R8 copy neither materializes nor reads back");
+    const auto looked_up=fake::draw_texture;
+    check(fake::uploads==uploads+1 && looked_up!=copy_texture && looked_up==fake::color_attachments[fake::array_framebuffer],
+          "the lookup samples the target of a GPU pass that reads the uploaded palette");
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    s=renderer.stats().direct;
+    check(s.resident_hits==2 && s.resident_palettes==1 && fake::uploads==uploads+1 && fake::draw_texture==looked_up,
+          "the texture is reused while the copy and the palette stand");
+    palette[3]^=0xff;
+    check(bool(f.decoder.load_tlut((16u<<10)|1u,{palette.data(),palette.size()})),"TLUT reload");
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    s=renderer.stats().direct;
+    check(s.resident_palettes==2 && s.materialized==0 && fake::uploads==uploads+2,"another palette is applied anew");
+    TextureCopy q; q.width=16; q.height=8; q.format=0; q.luminance=true; q.stride=64;
+    renderer.copy_texture_resident(q,bytes.data(),bytes.size(),0x8000);
+    f.bp(0x8b,15u|(7u<<10)|(8u<<20)); // CI4 16x8 over the I4 copy
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    s=renderer.stats().direct;
+    check(s.resident_palettes==3 && s.materialized==0 && fake::read_pixels==reads,"a CI4 lookup of an I4 copy uses the palette pass");
+    f.bp(0x8b,7u|(7u<<10)|(8u<<20)); // CI4 8x8: a narrower tile row than the copy's stride
+    renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
+    s=renderer.stats().direct;
+    check(s.materialized==1 && fake::read_pixels==reads+1,"a CI lookup with another stride still materializes");
+}
 // A lookup taller than the copy at its address (Sirena's 512x512 I8 over a 512x448 copy): the copy's
 // rows come from the GPU copy, the rows below from memory, and nothing is read back.
 void resident_copy_extension() {
@@ -2746,7 +2788,7 @@ int main() {
         rejected_program_skips_draws();
         unready_program_policy();
         program_reuse_across_tev_colours();
-        resident_copies(); resident_copy_crops(); resident_copy_extension(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
+        resident_copies(); resident_copy_crops(); resident_copy_palettes(); resident_copy_extension(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
         z_texture_clear();
         direct_geometry_cache();
         direct_instancing();
