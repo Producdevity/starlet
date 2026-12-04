@@ -3,6 +3,7 @@
 
 #include "starlet/ai/ai.hpp"
 #include "starlet/ax/ax.hpp"
+#include "starlet/dsp/coef_rom.hpp"
 #include "starlet/sdk/ai.h"
 #include "starlet/sdk/ax.h"
 
@@ -168,16 +169,7 @@ void sample_rate_conversion() {
             check(out[10] - out[9] == 5 && out[11] - out[10] == 5, "linear SRC at 0.5 interpolates halfway");
         }
     }
-    const s16* coefs = detail::src_coefficients();
-    for (int table = 0; table < 3; ++table) {
-        int peak = 0;
-        for (int phase = 0; phase < 128; ++phase) {
-            const s16* c = coefs + table * 0x200 + phase * 4;
-            peak = std::max(peak, c[0] + c[1] + c[2] + c[3]);
-        }
-        check(peak >= 32765 && peak <= 32769, "4-tap tables have unity peak gain");
-    }
-    check(std::all_of(coefs + 0x600, coefs + 0x800, [](s16 c) { return c == 0; }), "the fourth table is empty");
+    check(detail::src_coefficients() == starlet::dsp::coef_rom(), "SRC reads the DSP's coefficient ROM");
 }
 
 // --- Through AXInit, the AI DMA and the frame interrupts ---

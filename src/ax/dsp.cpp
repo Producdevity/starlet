@@ -1,10 +1,10 @@
 // Follows Dolphin's AX HLE (Source/Core/Core/HW/DSPHLE/UCodes/AX.cpp, AXVoice.h) and its accelerator
 // (Source/Core/Core/DSP/DSPAccelerator.cpp); docs/SDK-services.md lists the differences.
 #include "ax_internal.hpp"
+#include "starlet/dsp/coef_rom.hpp"
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -310,53 +310,9 @@ void compress(Dsp& dsp, const u16* table) {
     }
 }
 
-double bessel_i0(double x) {
-    double sum = 1, term = 1;
-    for (int k = 1; k < 64; ++k) {
-        term *= (x / (2 * k)) * (x / (2 * k));
-        sum += term;
-        if (term < sum * 1e-17) break;
-    }
-    return sum;
 }
 
-// Windowed-sinc polyphase tables after Dolphin's free DSP ROM (docs/DSP/free_dsp_rom/generate_coefs.py):
-// cutoffs 0.5, 0.75 and 1.0 of 16 kHz, 512 taps split into 128 phases of 4.
-struct CoefficientTables {
-    s16 data[0x800] = {};
-
-    CoefficientTables() {
-        constexpr int taps = 512;
-        constexpr double pi = 3.14159265358979323846;
-        const double beta = pi * 9 / 4;
-        double hamming[taps], kaiser[taps], x[taps];
-        for (int n = 0; n < taps; ++n) {
-            x[n] = -2 + 4.0 * n / (taps - 1);
-            hamming[n] = 0.54 - 0.46 * std::cos(2 * pi * n / (taps - 1));
-            const double r = (n - (taps - 1) / 2.0) / ((taps - 1) / 2.0);
-            kaiser[n] = bessel_i0(beta * std::sqrt(std::max(0.0, 1 - r * r))) / bessel_i0(beta);
-        }
-        const auto sinc = [&](double t) { return t == 0 ? 1.0 : std::sin(pi * t) / (pi * t); };
-        double table[taps];
-        const double cutoffs[3] = {0.5, 0.75, 1.0};
-        for (int t = 0; t < 3; ++t) {
-            for (int n = 0; n < taps; ++n) table[n] = sinc(x[n] * cutoffs[t]) * (t == 1 ? kaiser[n] : hamming[n]);
-            double peak = -1e300;
-            for (int k = 0; k < 128; ++k)
-                peak = std::max(peak, table[127 - k] + table[255 - k] + table[383 - k] + table[511 - k]);
-            for (int k = 0; k < 128; ++k)
-                for (int j = 0; j < 4; ++j)
-                    data[t * 0x200 + k * 4 + j] = s16(u16(long(std::nearbyint(table[j * 128 + 127 - k] / peak * 32767)) & 0xFFFF));
-        }
-    }
-};
-
-}
-
-const s16* src_coefficients() {
-    static const CoefficientTables tables;
-    return tables.data;
-}
+const s16* src_coefficients() { return starlet::dsp::coef_rom(); }
 
 void read_samples(AXPB& pb, const Memory& memory, s16* out, u32 count) {
     Accelerator accelerator(pb, memory);

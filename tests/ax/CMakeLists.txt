@@ -12,7 +12,7 @@ add_executable(starlet_ax_tests
 target_include_directories(starlet_ax_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_compile_features(starlet_ax_tests PRIVATE cxx_std_17)
 find_package(Threads REQUIRED)
-target_link_libraries(starlet_ax_tests PRIVATE Threads::Threads)
+target_link_libraries(starlet_ax_tests PRIVATE Threads::Threads starlet::dsp)
 add_test(NAME starlet_ax COMMAND starlet_ax_tests)
 set_tests_properties(starlet_ax PROPERTIES TIMEOUT 60)
 

@@ -124,8 +124,8 @@ reference; behaviour is not verified against hardware.
 - Dolphin assigns the previous S bus to the main buses in stereo and surround mode, which discards
   the main buses' depop ramps. Starlet adds it and keeps them.
 - The SRC coefficient tables (`coefSelect` 0-2 for 8, 12 and 16 kHz, 128 phases of 4 taps) are
-  computed on first use with the windowed-sinc formula of Dolphin's free DSP ROM
-  (`docs/DSP/free_dsp_rom/generate_coefs.py`). The console's ROM tables differ slightly.
+  those of Dolphin's free DSP ROM (`starlet::dsp::coef_rom`). The console's ROM tables differ
+  slightly.
 
 ### Not modelled
 
