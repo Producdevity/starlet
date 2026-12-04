@@ -13,9 +13,10 @@ namespace starlet::dsp {
 
 class JaudioDsp {
 public:
-    // Early: Luigi's Mansion's microcode. Jasystem: Super Mario Sunshine's. WindWaker and
-    // Pikmin2: the later JASystem microcode as those games upload it.
-    enum class Variant { Early, Jasystem, WindWaker, Pikmin2 };
+    // Early: Luigi's Mansion's microcode. Jasystem: Super Mario Sunshine's. WindWaker,
+    // Pikmin2 and Galaxy (Super Mario Galaxy): the later JASystem microcode as those games
+    // upload it.
+    enum class Variant { Early, Jasystem, WindWaker, Pikmin2, Galaxy };
 
     // Jasystem's split of a block between two threads (jasystem.cpp). The voice side runs
     // where the block runs: voice fetch, decoding, filters, send gains and the voice
@@ -71,6 +72,10 @@ public:
     // Later variants: the active map of the 16 voices from group * 16 (voice 0 in bit 15),
     // and one voice of the table, rendered when its group's map selects it.
     void set_group_map(std::uint16_t group, std::uint16_t map);
+    // Galaxy: the main-memory address that sample addresses are relative to (command 14),
+    // and the render command's four-channel output words (zero for stereo).
+    void set_sample_base(std::uint32_t address);
+    void set_four_channel(std::uint32_t front, std::uint32_t rear);
     void render_voice_at(std::uint32_t index);
     std::uint32_t voice_count() const { return voice_count_; }
 
@@ -94,7 +99,11 @@ private:
     using s32 = std::int32_t;
 
     bool early() const { return variant_ == Variant::Early; }
-    bool later() const { return variant_ == Variant::WindWaker || variant_ == Variant::Pikmin2; }
+    bool later() const {
+        return variant_ == Variant::WindWaker || variant_ == Variant::Pikmin2 || variant_ == Variant::Galaxy;
+    }
+    bool galaxy() const { return variant_ == Variant::Galaxy; }
+    bool four_channel() const;
     s16 rs(u32 a) const { return static_cast<s16>(m_[a & 0xFFF]); }
     void ws(u32 a, s32 v) { m_[a & 0xFFF] = static_cast<u16>(v); }
     u32 r32(u32 a) const { return (u32(m_[a & 0xFFF]) << 16) | m_[(a + 1) & 0xFFF]; }
@@ -127,6 +136,7 @@ private:
     void biquad(u16 coefs, u16 state, u16 data);
 
     void prepare_buses();
+    void fold_rears();
     void finish_buses();
     bool separable_voice() const;
     bool separable_bus(u16 bus) const;
@@ -156,6 +166,7 @@ private:
     void afc_later(u16 n);
     void compute_pcm_position(bool wide);
     void read_pcm(int count, bool wide);
+    void read_pcm_main(int count, bool wide);
     void pcm_aram(int n, bool wide);
     void mram_samples(u16 count);
     void pcm_mram(int n);
@@ -180,6 +191,9 @@ private:
     s32 master_gain_ = 0;
     u32 accel_ = 0;
     const u8* aram_ = nullptr;   // ARAM, allocated once at startup
+    // Galaxy: the main-memory bytes of the AFC blocks being decoded, from window_start_ on.
+    const u8* window_ = nullptr;
+    u32 window_start_ = 0, window_size_ = 0;
     u16 ar3_ = 0, filtered_ = 0;
     bool configured_ = false;
     mutable std::atomic<int> reports_{0};

@@ -1,5 +1,6 @@
 // Mailbox protocol of the later JASystem DSP microcode, as The Wind Waker (GZLE01, IRAM hash
-// 0xb7f560f5) and Pikmin 2 (GPVE01, 0x7d3da25c) upload it; the signal path is jaudio_dsp.cpp.
+// 0xb7f560f5), Pikmin 2 (GPVE01, 0x7d3da25c) and Super Mario Galaxy (RMGE01, 0x3591f8b3)
+// upload it; the signal path is jaudio_dsp.cpp.
 // Behaviour follows the uploaded words, checked against Dolphin's DSP LLE, and the games'
 // CPU side (dspproc.c, dsptask.c, osdsp_task.c).
 //
@@ -12,7 +13,9 @@
 // Commands, by bits 8-13 of the first word's high half: 1 setup, 2 render (sub-frames in
 // the low byte of the high half, unsigned Q4.12 mixer level in the low half). Every other
 // command, Dolby delay included (its words are not read again), is acknowledged with
-// DCD10004 and F355 plus the command's high half.
+// DCD10004 and F355 plus the command's high half. Galaxy's microcode reads two more render
+// words (four-channel output addresses, zero for stereo) and adds command 14, the main-memory
+// base of sample addresses; its command 13 (four-channel setup) is not modelled.
 // Render, per 80-sample block: prepare buses and effect lines, render the voices as
 // releases allow, report DCD10004 / F355FF<block>, then mix and write the block. After the
 // last block: DCD10005, then wait for the task action (CDD10003: continue).
@@ -64,7 +67,11 @@ public:
         worker_.join();
     }
     const char* name() const override {
-        return variant_ == JaudioDsp::Variant::WindWaker ? "JASystem (The Wind Waker)" : "JASystem (Pikmin 2)";
+        switch (variant_) {
+        case JaudioDsp::Variant::WindWaker: return "JASystem (The Wind Waker)";
+        case JaudioDsp::Variant::Galaxy: return "JASystem (Super Mario Galaxy)";
+        default: return "JASystem (Pikmin 2)";
+        }
     }
 
     void start() override {
@@ -189,6 +196,7 @@ private:
         if (verbosity_ >= 1 && unit.kind != Unit::Task) report_cost(thread_cpu_ns() - cpu);
     }
 
+    bool galaxy() const { return variant_ == JaudioDsp::Variant::Galaxy; }
     void send_task(std::uint16_t low) { host_.send_mail(0xDCD10000u | low, true); }
     void send_audio(std::uint16_t low) { host_.send_mail(0xF3550000u | low, false); }
 
@@ -223,10 +231,21 @@ private:
             ++frames_;
             blocks_left_ = high & 0xFF;
             block_index_ = 0;
+            if (galaxy()) {
+                if (((arg(3) | arg(4)) & 0x7FFF0000u) && reported_++ < 8)
+                    logf(host_, "DSP: JASystem four-channel output %08x %08x not modelled", arg(3), arg(4));
+                dsp_.set_four_channel(arg(3), arg(4));
+            }
             dsp_.begin_frame(arg(1), arg(2), extra);
             begin_block();
             return;
-        case 0: case 10: case 11: case 12: case 13: case 14: case 15:
+        case 13:
+            if (galaxy() && reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
+            break;
+        case 14:
+            if (galaxy()) dsp_.set_sample_base(arg(1));
+            break;
+        case 0: case 10: case 11: case 12: case 15:
             break;
         default:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
@@ -306,7 +325,9 @@ private:
 } // namespace
 
 std::unique_ptr<Microcode> create_jasystem_later(Host& host, std::uint32_t hash, const Options& options) {
-    const auto variant = hash == kPikmin2Hash ? JaudioDsp::Variant::Pikmin2 : JaudioDsp::Variant::WindWaker;
+    const auto variant = hash == kPikmin2Hash  ? JaudioDsp::Variant::Pikmin2
+                         : hash == kGalaxyHash ? JaudioDsp::Variant::Galaxy
+                                               : JaudioDsp::Variant::WindWaker;
     return std::make_unique<JasystemLater>(host, variant, options);
 }
 

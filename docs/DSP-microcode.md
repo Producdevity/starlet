@@ -13,6 +13,7 @@ it builds on every host.
 | JASystem, Super Mario Sunshine (GMSE01, 7392 bytes) | `9a483303` | `src/dsp/jasystem.cpp` |
 | Later JASystem, The Wind Waker (GZLE01, 7456 bytes) | `b7f560f5` | `src/dsp/jasystem_later.cpp` |
 | Later JASystem, Pikmin 2 (GPVE01, 7456 bytes) | `7d3da25c` | `src/dsp/jasystem_later.cpp` |
+| Later JASystem, Super Mario Galaxy (RMGE01, 7936 bytes) | `3591f8b3` | `src/dsp/jasystem_later.cpp` |
 
 Each model holds its own mail protocol. All share the JAudio signal path in
 `src/dsp/jaudio_dsp.cpp`, which keeps the microcode's 4K-word data memory and its arithmetic.
@@ -54,12 +55,14 @@ model is bit-exact the same way over 120 s from boot with Start and A pressed, s
 102,604 mails, 54,722 interrupts, 7.66 million output words and 58 million voice and other DMA
 words.
 
-The Wind Waker's and Pikmin 2's models are checked with recordings from their source ports
-(`dsp-replay`, docs/DSP-replay.md). Every mail and interrupt matches, so the CPU input is what the
-microcode itself would have received. The Wind Waker, 330 s from boot through a new file's opening
-and the Outset load: 266,092 mails, 141,915 interrupts and 2.29 GB of compared memory, all equal.
-Pikmin 2, 200 s from boot through the file select into play: 166,550 mails, 88,826 interrupts and
-144 MB of compared memory, all equal.
+The Wind Waker's, Pikmin 2's and Super Mario Galaxy's models are checked with recordings from their
+source ports (`dsp-replay`, docs/DSP-replay.md). Every mail and interrupt matches, so the CPU input
+is what the microcode itself would have received. The Wind Waker, 330 s from boot through a new
+file's opening and the Outset load: 266,092 mails, 141,915 interrupts and 2.29 GB of compared
+memory, all equal. Pikmin 2, 200 s from boot through the file select into play: 166,550 mails,
+88,826 interrupts and 144 MB of compared memory, all equal. Super Mario Galaxy, 185 s from boot
+through the file select into Peach's Castle Garden: 179,974 mails, 95,985 interrupts and 306 MB of
+compared memory, all equal.
 
 `tests/dsp` checks the protocols (greetings, command lengths, acks) and a synthetic workload whose
 main memory must match a fixed hash in both render modes.

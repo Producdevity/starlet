@@ -22,7 +22,8 @@ gc-recomp records with `GCRT_DSP_RECORD=FILE`; while recording, its JAudio model
 thread so each step's work falls between the CPU events that bound it.
 
 Source ports record in their DSP host (The Wind Waker `TWW_DSP_RECORD=FILE`, Pikmin 2
-`P2_DSP_RECORD=FILE`, Super Mario Sunshine `SMS_DSP_RECORD=FILE`). Their game memory is not console memory, so the host keeps a big-endian
+`P2_DSP_RECORD=FILE`, Super Mario Sunshine `SMS_DSP_RECORD=FILE`, Super Mario Galaxy
+`GALAXY_DSP_RECORD=FILE`). Their game memory is not console memory, so the host keeps a big-endian
 shadow of what the model reads and writes at physical addresses, and records the boot ROM's
 upload itself: the control writes, the mails and the IRAM image.
 

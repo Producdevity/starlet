@@ -30,6 +30,14 @@
 // master level is unsigned; both AFC formats go through one reader that decodes whole
 // blocks into the raw buffer; no automatic-mixer copy word; Pikmin 2's positional gains
 // are doubled once more; a pan word with bit 15 set silences the positional fronts.
+//
+// Variant::Galaxy (Super Mario Galaxy, IRAM hash 0x3591f8b3) is Pikmin 2's with these changes:
+// no distortion filter; sample data is in main memory, addressed from a base the CPU sets
+// (command 14), and each reader DMAs it into data memory (AFC 0x40 bytes per block into 0x0B20,
+// PCM8 into 0x0780, PCM16 just past the raw buffer's write point); every block moves each effect
+// line's last 8 samples to its head and clears the rest; an effect line adds its ring block at
+// 0x7FFF through scratch 0x0580; the rear effect buses are 0x0BE0 and 0x0C40. The render command
+// also carries four-channel output addresses, which Galaxy leaves zero (the only mode modelled).
 #include "jaudio_dsp.hpp"
 
 #include "jaudio.hpp"
@@ -79,6 +87,10 @@ enum : u16 {
     BIQUAD_COEFS = 0x4E8, BIQUAD_LEFT = 0x4EC, BIQUAD_RIGHT = 0x4F4, AFC_RESETS = 0x4FB,
     // Early: the resampler's coefficient offsets, written on the voice side.
     INDEX_SCRATCH = 0xC00,
+    // Galaxy: four-channel output words, the sample base, the effect ring and PCM8 DMA buffers,
+    // the rear effect buses.
+    FOUR_CHANNEL = 0x374, SAMPLE_BASE = 0x37D, FX_SCRATCH = 0x580, PCM8_SCRATCH = 0x780,
+    BUS_REAR_LEFT_FX_GALAXY = 0xBE0, BUS_REAR_RIGHT_FX_GALAXY = 0xC40,
 };
 
 enum : u16 {
@@ -91,6 +103,10 @@ constexpr s16 kUnity = 0x7FFF, kRearCross = static_cast<s16>(0xB820);   // Dolby
 constexpr u16 kPositionalDestinations[8] = {
     BUS_FRONT_LEFT, BUS_FRONT_RIGHT, BUS_REAR_LEFT, BUS_REAR_RIGHT,
     BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX, BUS_REAR_RIGHT_FX,
+};
+constexpr u16 kGalaxyPositionalDestinations[8] = {
+    BUS_FRONT_LEFT, BUS_FRONT_RIGHT, BUS_REAR_LEFT, BUS_REAR_RIGHT,
+    BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX_GALAXY, BUS_REAR_RIGHT_FX_GALAXY,
 };
 
 // 40-bit accumulator values are kept sign-extended in an int64.
@@ -162,6 +178,10 @@ void JaudioDsp::report(const char* what, u32 value) const {
 }
 // Sample accelerator reading ARAM sequentially from a byte address.
 JaudioDsp::u8 JaudioDsp::accel8() {
+    if (galaxy()) {
+        const u32 at = accel_++ - window_start_;
+        return at < window_size_ ? window_[at] : 0;
+    }
     if (!aram_) aram_ = host_.aram();
     return aram_[accel_++ & (kAramBytes - 1)];
 }
@@ -235,6 +255,13 @@ void JaudioDsp::set_active_mask(u32 high, u32 low) {
 
 void JaudioDsp::set_group_map(u16 group, u16 map) { m_[(ACTIVE_MASK + group) & 0xFFF] = map; }
 
+void JaudioDsp::set_sample_base(u32 address) { w32(SAMPLE_BASE, address & 0x7FFFFFFF); }
+void JaudioDsp::set_four_channel(u32 front, u32 rear) {
+    w32(FOUR_CHANNEL, front & 0x7FFFFFFF);
+    w32(FOUR_CHANNEL + 2, rear & 0x7FFFFFFF);
+}
+bool JaudioDsp::four_channel() const { return galaxy() && m_[FOUR_CHANNEL]; }
+
 void JaudioDsp::prepare_block() {
     if (job_) job_->prepared = true;
     else prepare_buses();
@@ -257,16 +284,15 @@ void JaudioDsp::prepare_buses() {
         // the fold-down.
         for (u16 bus : {BUS_FRONT_LEFT, BUS_FRONT_RIGHT})
             for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
-        copy_scaled(BUS_REAR_LEFT, SCRATCH_B00, kBlock, 0x6784);
-        if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_LEFT, SCRATCH_B00);
-        add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, kUnity);
-        add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, kRearCross);
-        copy_scaled(BUS_REAR_RIGHT, SCRATCH_B00, kBlock, 0x6784);
-        if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_RIGHT, SCRATCH_B00);
-        add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, 0x47E0);
-        add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, static_cast<s16>(0x8001));
+        if (!four_channel()) fold_rears();
         for (u16 bus : {BUS_REAR_RIGHT, BUS_REAR_LEFT, BUS_AUX_RIGHT_SUBTRACT, SCRATCH_A00, BUS_AUX_CENTER})
             for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
+        if (galaxy())
+            for (int line = 0; line < 4; ++line) {
+                const u16 work = static_cast<u16>(BUS_FX_0 + line * 0x60);
+                copy_words(work + kBlock, work, 8);
+                std::fill(&m_[work + 8], &m_[work + 8 + kBlock], u16(0));
+            }
     } else {
         // Fronts start as the previous block's rear left (delayed 80 samples) and the
         // second half of its rear right (delayed 40), matrixed.
@@ -278,6 +304,19 @@ void JaudioDsp::prepare_buses() {
             for (int n = 0; n < kBlock; ++n) m_[bus + n] = 0;
     }
     prepare_effects();
+}
+
+// Later variants: the previous block's rear left and rear right, each scaled by 0x6784 and
+// (Wind Waker only) high-pass filtered, into the fronts.
+void JaudioDsp::fold_rears() {
+    copy_scaled(BUS_REAR_LEFT, SCRATCH_B00, kBlock, 0x6784);
+    if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_LEFT, SCRATCH_B00);
+    add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, kUnity);
+    add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, kRearCross);
+    copy_scaled(BUS_REAR_RIGHT, SCRATCH_B00, kBlock, 0x6784);
+    if (variant_ == Variant::WindWaker) biquad(BIQUAD_COEFS, BIQUAD_RIGHT, SCRATCH_B00);
+    add_scaled(SCRATCH_B00, BUS_FRONT_LEFT, kBlock, 0x47E0);
+    add_scaled(SCRATCH_B00, BUS_FRONT_RIGHT, kBlock, static_cast<s16>(0x8001));
 }
 
 void JaudioDsp::render_voices() {
@@ -608,25 +647,35 @@ void JaudioDsp::prepare_effects() {
         load_fx_line(line);
         u16 flags = m_[FX_LINE];
         if (!flags) continue;
-        copy_words(work + kBlock, work, 8);
-        dma_in(fx_ring_address(line), work + 8, kBlock, DmaData::samples);
+        if (galaxy()) {
+            dma_in(fx_ring_address(line), FX_SCRATCH, kBlock, DmaData::samples);
+            add_scaled(FX_SCRATCH, work + 8, kBlock, kUnity);
+        } else {
+            copy_words(work + kBlock, work, 8);
+            dma_in(fx_ring_address(line), work + 8, kBlock, DmaData::samples);
+        }
         if (flags & 1) fir(FX_LINE + 8, work, 8);
         if (u16 bus = m_[FX_LINE + 4]) add_scaled(work, bus, kBlock, rs(FX_LINE + 5));
         if (u16 bus = m_[FX_LINE + 6]) add_scaled(work, bus, kBlock, rs(FX_LINE + 7));
         if (flags & 2) fir(FX_LINE + 8, work, 8);
     }
     if (early()) return;
-    add_scaled(BUS_REAR_LEFT_FX, BUS_FRONT_LEFT_FX, kBlock, kUnity);
-    add_scaled(BUS_REAR_LEFT_FX, BUS_FRONT_RIGHT_FX, kBlock, kRearCross);
-    add_scaled(BUS_REAR_RIGHT_FX + 40, BUS_FRONT_LEFT_FX, 40, kRearCross);
-    add_scaled(BUS_REAR_RIGHT_FX + 40, BUS_FRONT_RIGHT_FX, 40, kUnity);
-    for (int n = 0; n < kBlock; ++n) m_[BUS_REAR_LEFT_FX + n] = m_[BUS_REAR_RIGHT_FX + n] = 0;
+    const u16 rear_left = galaxy() ? BUS_REAR_LEFT_FX_GALAXY : BUS_REAR_LEFT_FX;
+    const u16 rear_right = galaxy() ? BUS_REAR_RIGHT_FX_GALAXY : BUS_REAR_RIGHT_FX;
+    if (!four_channel()) {
+        add_scaled(rear_left, BUS_FRONT_LEFT_FX, kBlock, kUnity);
+        add_scaled(rear_left, BUS_FRONT_RIGHT_FX, kBlock, kRearCross);
+        add_scaled(rear_right + 40, BUS_FRONT_LEFT_FX, 40, kRearCross);
+        add_scaled(rear_right + 40, BUS_FRONT_RIGHT_FX, 40, kUnity);
+    }
+    for (int n = 0; n < kBlock; ++n) m_[rear_left + n] = m_[rear_right + n] = 0;
 }
 
 void JaudioDsp::finish_effects() {
-    if (!early()) {
-        add_scaled(BUS_REAR_RIGHT_FX, BUS_FRONT_LEFT_FX + 40, 40, kRearCross);
-        add_scaled(BUS_REAR_RIGHT_FX, BUS_FRONT_RIGHT_FX + 40, 40, kUnity);
+    if (!early() && !four_channel()) {
+        const u16 rear_right = galaxy() ? BUS_REAR_RIGHT_FX_GALAXY : BUS_REAR_RIGHT_FX;
+        add_scaled(rear_right, BUS_FRONT_LEFT_FX + 40, 40, kRearCross);
+        add_scaled(rear_right, BUS_FRONT_RIGHT_FX + 40, 40, kUnity);
     }
     for (int line = 0; line < 4; ++line) {
         u16 work = static_cast<u16>(BUS_FX_0 + line * 0x60);
@@ -1006,6 +1055,24 @@ void JaudioDsp::afc_aligned(int n) {
 // at its block, decoded into the buffer, from the loop's history.
 void JaudioDsp::decode_afc_blocks(u16 count) {
     accel_ = r32(V_ARAM);
+    if (galaxy() && count) {
+        // The microcode DMAs each block's 32-byte-aligned 0x40 bytes from the sample base and
+        // unpacks them to 0x0B00 (dead scratch); one access covers those DMAs. The blocks'
+        // own bytes suffice where the DMAs would leave RAM.
+        const u32 base = r32(SAMPLE_BASE), last = accel_ + u32(count - 1) * m_[V_TYPE];
+        window_start_ = accel_ & ~0x1Fu;
+        window_size_ = (last & ~0x1Fu) + 0x40 - window_start_;
+        window_ = host_.main_memory(base + window_start_, window_size_);
+        if (!window_) {
+            window_start_ = accel_;
+            window_size_ = last + m_[V_TYPE] - accel_;
+            window_ = host_.main_memory(base + window_start_, window_size_);
+        }
+        if (!window_) {
+            report("sample DMA from %08x outside RAM", base + window_start_);
+            window_size_ = 0;
+        }
+    }
     w32(V_ARAM, r32(V_ARAM) + u32(s32(s16(count)) * rs(V_TYPE)));
     for (u32 b = 0; b < count; ++b) {
         decode_afc(ar3_);
@@ -1104,12 +1171,38 @@ void JaudioDsp::compute_pcm_position(bool wide) {
     m_[V_END_REACHED] = 0;
 }
 void JaudioDsp::read_pcm(int count, bool wide) {
+    if (galaxy()) return read_pcm_main(count, wide);
     for (int k = 0; k < count; ++k) ws(ar3_++, wide ? accel16() : static_cast<s16>(accel8() << 8));
+}
+// Galaxy: the DMAs and unpacking as the microcode does them, so their data memory writes land
+// where the microcode's do (a long PCM16 read reaches the buses above the raw buffer).
+void JaudioDsp::read_pcm_main(int count, bool wide) {
+    const u32 address = r32(V_ARAM), source = r32(SAMPLE_BASE) + (address & ~0x1Fu);
+    const u16 offset = address & 0x1F;
+    if (wide) {
+        const u16 buffer = (ar3_ + 0x3F) & 0xFFF0;
+        dma_in(source, buffer, (u32(count) + 0x1F) & 0xFFF0, DmaData::samples);
+        copy_run(buffer + (offset >> 1), count);
+        return;
+    }
+    if (!count) return;
+    dma_in(source, PCM8_SCRATCH, ((u32(count) + 0x3F) & ~0x1Fu) / 2, DmaData::samples);
+    u16 at = PCM8_SCRATCH + (offset >> 1);
+    if (offset & 1) {
+        ws(ar3_++, m_[at++ & 0xFFF] << 8);
+        --count;
+    }
+    for (int k = 0; k < count / 2; ++k) {
+        ws(ar3_++, m_[at & 0xFFF] & 0xFF00);
+        ws(ar3_++, m_[at++ & 0xFFF] << 8);
+    }
+    if (count & 1) ws(ar3_++, m_[at & 0xFFF] & 0xFF00);
 }
 void JaudioDsp::pcm_aram(int n, bool wide) {
     if (m_[V_DONE]) return zero_fill(n);
     if (m_[V_RESET]) {
-        w32(V_POSITION, 0);
+        // The later microcode keeps the start position the CPU set.
+        if (!later()) w32(V_POSITION, 0);
         compute_pcm_position(wide);
     }
     bool at_end = m_[V_END_REACHED] != 0;
@@ -1385,7 +1478,7 @@ void JaudioDsp::materialize() {
 
 // ---- Voice filters ---------------------------------------------------------------------------
 void JaudioDsp::filter_voice() {
-    if (s16 k = rs(V_DIST_COEF)) {
+    if (s16 k = galaxy() ? 0 : rs(V_DIST_COEF)) {
         // y[n] = y[n-1] + k * (x[n] - x[n-1]) / 128
         if (m_[V_RESET]) m_[V_DIST_Y] = m_[V_DIST_X] = 0;
         s16 x_prev = rs(V_DIST_X), y = rs(V_DIST_Y);
@@ -1477,7 +1570,7 @@ void JaudioDsp::mix_positional() {
     s64 left = sine(pan ^ 0x7F), right = sine(pan), front = sine(rear ^ 0x7F), back = sine(rear);
     // The later microcode saturates the pan into a table index past the sine table.
     if (later() && (word & 0x8000)) left = right = 0;
-    const s64 k = variant_ == Variant::Pikmin2 ? 2 : 1;
+    const s64 k = variant_ == Variant::Pikmin2 || galaxy() ? 2 : 1;
     s16 g[4] = {mid_sat(k * left * front), mid_sat(k * right * front), mid_sat(k * back * left),
                 mid_sat(k * right * back)};
     for (int i = 0; i < 4; ++i) ws(SCRATCH_B00 + i, g[i]);
@@ -1498,10 +1591,11 @@ void JaudioDsp::mix_positional() {
         ws(SCRATCH_B00 + 12 + i, step[i]);
     }
     const u32 samples = job_ ? capture(filtered_) : 0;
+    const u16* destinations = galaxy() ? kGalaxyPositionalDestinations : kPositionalDestinations;
     for (int i = 0; i < 8; ++i) {
         const s32 delta = static_cast<s32>((s64(step[i]) << 16) >> 5);
-        if (job_) record(samples, kPositionalDestinations[i], gain[i], delta);
-        else mix_ramp(filtered_, kPositionalDestinations[i], gain[i], delta);
+        if (job_) record(samples, destinations[i], gain[i], delta);
+        else mix_ramp(filtered_, destinations[i], gain[i], delta);
     }
 }
 
