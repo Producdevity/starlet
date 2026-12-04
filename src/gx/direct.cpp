@@ -336,23 +336,15 @@ DrawStatus plan_direct_textures(const State& state, const DirectProgram& program
         out.sampler_lod[map] = {{sampler.lod_bias_thirtyseconds / 32.0f, sampler.min_lod_sixteenths / 16.0f,
                                  sampler.max_lod_sixteenths / 16.0f, sampler.edge_lod ? 1.0f : 0.0f}};
     }
-    auto check_scale = [&](unsigned map, unsigned coordinate) -> const char* {
+    auto check_scale = [&](unsigned coordinate) -> const char* {
         const auto scale = coordinate_scale(coordinate);
-        const auto& d = out.textures[map];
         if ((scale.words[0] | scale.words[1]) & 0x20000) return "GX cylindrical coordinate wrapping is not implemented";
-        const auto automatic_repeat = [](std::uint32_t word, TextureWrap wrap, unsigned s, unsigned size) {
-            return !(word & 0x10000) || (wrap == TextureWrap::repeat && s == size && (size & (size - 1)) == 0);
-        };
-        const auto image = d.bp_words[2];
-        if (!automatic_repeat(scale.words[0], d.sampler.wrap_s, scale.s, (image & 1023) + 1) ||
-            !automatic_repeat(scale.words[1], d.sampler.wrap_t, scale.t, ((image >> 10) & 1023) + 1))
-            return "GX range bias requires the SDK automatic power-of-two repeat mapping";
         return nullptr;
     };
     for (unsigned i = 0; i < program.tev.stage_count; ++i) {
         const auto& stage = program.tev.stages[i];
         if (!tev_stage_samples(program.tev, i)) continue;
-        if (const auto error = check_scale(stage.texture_map, stage.texture_coord)) return reject(DrawError::unsupported_state, error);
+        if (const auto error = check_scale(stage.texture_coord)) return reject(DrawError::unsupported_state, error);
         const auto& d = out.textures[stage.texture_map];
         const auto scale = coordinate_scale(stage.texture_coord);
         // Texture coordinates scale against the size the image register holds; a host extent
@@ -367,7 +359,7 @@ DrawStatus plan_direct_textures(const State& state, const DirectProgram& program
         for (unsigned i = 0; i < 6; ++i) out.indirect_rows[i] = indirect.snapshot->matrices[i / 2].rows[i % 2];
         for (unsigned i = 0; i < 4; ++i) if (program.indirect.lookup_mask & (1u << i)) {
             const auto& lookup = program.indirect.lookups[i];
-            if (const auto error = check_scale(lookup.map, lookup.coordinate)) return reject(DrawError::unsupported_state, error);
+            if (const auto error = check_scale(lookup.coordinate)) return reject(DrawError::unsupported_state, error);
             const auto scale = coordinate_scale(lookup.coordinate);
             const auto& d = out.textures[lookup.map];
             out.indirect_scale[i] = {{float(scale.s) * 128, float(scale.t) * 128, 1.0f / (128 * d.width), 1.0f / (128 * d.height)}};

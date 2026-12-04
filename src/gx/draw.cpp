@@ -281,13 +281,6 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
         const auto& scale = packet.raster->coordinates[coordinate];
         if ((scale.words[0] | scale.words[1]) & 0x20000)
             return "GX cylindrical coordinate wrapping is not implemented";
-        const auto automatic_repeat = [](std::uint32_t word, TextureWrap wrap, unsigned scale, unsigned size) {
-            return !(word & 0x10000) ||
-                (wrap == TextureWrap::repeat && scale == size && (size & (size - 1)) == 0);
-        };
-        if (!automatic_repeat(scale.words[0], sampler.wrap_s, scale.s, desc.width) ||
-            !automatic_repeat(scale.words[1], sampler.wrap_t, scale.t, desc.height))
-            return "GX range bias requires the SDK automatic power-of-two repeat mapping";
         maps |= 1u << map;
         return {};
     };

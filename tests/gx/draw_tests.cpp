@@ -421,7 +421,14 @@ void automatic_repeat_coordinates() {
     check(pipeline(plan).coordinate_scale[0] == std::array<float,2>{{1,1}},
           "automatic repeat bias keeps normalized coordinates");
     f.bp(0x32, 0x1000f);
-    check(!plan_gles_draw(packet(f.capture())), "manually scaled biased coordinates remain rejected");
+    const auto manual = f.capture();
+    const auto scaled = plan_gles_draw(packet(manual));
+    check(scaled && pipeline(scaled).coordinate_scale[0] == std::array<float,2>{{2,1}},
+          "range bias leaves manual scales unchanged");
+    f.bp(0x83, 0);
+    const auto clamped = f.capture();
+    check(bool(plan_gles_draw(packet(clamped))), "range bias on clamped maps is accepted");
+    f.bp(0x83, 1u | (1u << 2));
     f.bp(0x32, 0x30007);
     check(!plan_gles_draw(packet(f.capture())), "cylindrical wrap is distinct from repeat");
 }
@@ -459,7 +466,7 @@ void rejection_and_limits() {
     f.xf(0x1009, 1);
     const std::pair<unsigned,unsigned> unsupported[] = {
         {0x83,4u<<5},{0x83,1u<<19},{0x83,1u<<21},
-        {0x87,1},{0x32,0x10007},{0x33,0x20003}
+        {0x87,1},{0x33,0x20003}
     };
     for (auto [reg,value] : unsupported) {
         Fixture t; t.bp(reg,value); const auto c = t.capture();
