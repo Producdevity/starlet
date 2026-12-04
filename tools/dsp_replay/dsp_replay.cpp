@@ -132,7 +132,7 @@ void DMAFromDSP(const u16* src, u32 addr, u32 size) {
         mram[a + 1] = u8(src[i / 2]);
         known[a] = known[a + 1] = 1;
     }
-    lle_writes.push_back({addr, size});
+    lle_writes.push_back({addr, size & ~1u});
 }
 void OSD_AddMessage(std::string, u32) {}
 bool OnThread() { return false; }
@@ -424,10 +424,11 @@ int main(int argc, char** argv) {
             int shown = 0;
             for (u32 k = 0; k < rg.size; ++k) {
                 if (mram[rg.address + k] == want[c][k]) continue;
-                if (verbose > 2 && shown < 24 && !(k & 1) && k + 1 < rg.size) {
+                const u32 word = k & ~1u;
+                if (verbose > 2 && shown < 24 && word + 1 < rg.size && (k == word || mram[rg.address + word] == want[c][word])) {
                     if (!shown++) std::printf("  range %08x+%x:\n", rg.address, rg.size);
-                    std::printf("    +%03x lle %04x model %04x\n", k, (mram[rg.address + k] << 8) | mram[rg.address + k + 1],
-                                (want[c][k] << 8) | want[c][k + 1]);
+                    std::printf("    +%03x lle %04x model %04x\n", word, (mram[rg.address + word] << 8) | mram[rg.address + word + 1],
+                                (want[c][word] << 8) | want[c][word + 1]);
                 }
                 ++step_mismatch;
                 if (first_mismatch == ~0u) first_mismatch = rg.address + k;
@@ -449,7 +450,10 @@ int main(int argc, char** argv) {
                         inside = true;
                         break;
                     }
-                if (!inside) ++unchecked;
+                if (!inside) {
+                    if (verbose > 2) std::printf("  write outside the checked ranges at %08x in DMA %08x+%x\n", a, w.address, w.size);
+                    ++unchecked;
+                }
             }
         stats.unchecked_writes += unchecked;
         if (step_mismatch) {
