@@ -72,6 +72,9 @@ The AX model was matched against the microcode in Dolphin's LLE with random comm
 every command, voice chains with all sample formats, resamplers, filters, ITD, mixer modes and
 parameter updates; 10,000 lists with every mail, the 24 MiB of main memory and the data memory
 equal after each list.
+Resident Evil 4's source port records the game's own lists (`RE4_DSP_RECORD`): 170 s of play in
+the village, and 150 s through a door load and a game over, matched 34,793 and 30,893 mails and
+915 MB and 749 MB of memory, all equal.
 
 `tests/dsp` checks the protocols (greetings, command lengths, acks) and a synthetic workload whose
 main memory must match a fixed hash in both render modes.
