@@ -19,7 +19,9 @@ the ranges the model touched and the bytes it changed. Recordings hold game data
 `.agents/`, never in git.
 
 gc-recomp records with `GCRT_DSP_RECORD=FILE`; while recording, its JAudio model renders on the CPU
-thread so each step's work falls between the CPU events that bound it.
+thread so each step's work falls between the CPU events that bound it. A recording host sets
+`Options::full_reads`, so the record holds every word the microcode reads: Luigi's Mansion's model
+otherwise reads only the first two words of a voice block the microcode skips.
 
 Source ports record in their DSP host (The Wind Waker `TWW_DSP_RECORD=FILE`, Pikmin 2
 `P2_DSP_RECORD=FILE`, Super Mario Sunshine `SMS_DSP_RECORD=FILE`, Super Mario Galaxy

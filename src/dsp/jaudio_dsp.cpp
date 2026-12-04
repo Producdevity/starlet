@@ -20,7 +20,9 @@
 // left and its complement (no rear-right or rear-effect folds); the modulated delay
 // reads bus 0x0B00 (ring 0x0B60) and main-memory PCM goes through scratch 0x0A00; setup
 // reads 0x200 table words (no sine table); sources 0x05 and 0x10 generate nothing; the
-// general AFC reader always loops; every voice is fetched (no active mask).
+// general AFC reader always loops; every voice is fetched (no active mask). The microcode reads
+// only the first two words, enabled and done, of a voice it skips, and the next voice's fetch
+// overwrites the rest, so the model reads just those two, except from the table's last block.
 //
 // The later JASystem microcode (Variant::WindWaker, IRAM hash 0xb7f560f5, and
 // Variant::Pikmin2, 0x7d3da25c, from the uploads in those games) was read from its own
@@ -126,7 +128,8 @@ inline s64 round_mid(s64 p) { return (p + ((p & 0x10000) ? 0x8000 : 0x7FFF)) & ~
 } // namespace
 
 JaudioDsp::JaudioDsp(Host& host, Variant variant, const Options& options)
-    : host_(host), variant_(variant), verbosity_(options.verbosity), skip_voices_(options.skip_voices) {}
+    : host_(host), variant_(variant), verbosity_(options.verbosity), skip_voices_(options.skip_voices),
+      full_reads_(options.full_reads) {}
 
 void JaudioDsp::reset() {
     for (auto& w : m_) w = 0;
@@ -323,7 +326,7 @@ void JaudioDsp::render_voices() {
     if (skip_voices_) return;
     for (u32 i = 0; i < voice_count_; ++i) {
         if (early()) {
-            render_voice(voice_table_ + i * 0x180);
+            render_voice(voice_table_ + i * 0x180, full_reads_ || i + 1 == voice_count_);
             host_.checkpoint(m_);
         } else {
             render_voice_at(i);
@@ -780,7 +783,11 @@ void JaudioDsp::modulated_delay() {
 }
 
 // ---- Voices --------------------------------------------------------------------------------
-void JaudioDsp::render_voice(u32 address) {
+void JaudioDsp::render_voice(u32 address, bool whole) {
+    if (!whole) {
+        dma_in(address, VOICE, 2, DmaData::voice);
+        if (!m_[V_ENABLED] || m_[V_DONE]) return;
+    }
     dma_in(address, VOICE, 0xC0, DmaData::voice);
     if (!m_[V_ENABLED] || m_[V_DONE]) return;
     voice_out_ = kNone;

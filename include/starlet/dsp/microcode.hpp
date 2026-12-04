@@ -19,8 +19,8 @@ constexpr std::uint32_t kGalaxyHash = 0x3591f8b3;        // Super Mario Galaxy (
 constexpr std::uint32_t kAxHash = 0x3ea5d488;           // the SDK's AX library (Resident Evil 4, GRBE08)
 
 // What a DSP DMA moves, for a host whose main memory holds it in another byte order: 16-bit
-// samples, one voice block from its start or the effect-line table (both in the microcode's
-// layout), a table of 32-bit values, or the mixed 16-bit output the CPU plays.
+// samples, one voice block or its first words from its start, or the effect-line table (both in
+// the microcode's layout), a table of 32-bit values, or the mixed 16-bit output the CPU plays.
 enum class DmaData { samples, voice, effects, table, output };
 
 // The console around a model. Calls come on the thread that delivers mails unless noted.
@@ -62,6 +62,9 @@ struct Options {
     bool render_inline = false;
     // Diagnostics: render no voices; buses and effect lines still run.
     bool skip_voices = false;
+    // Read every word the microcode's DMA reads, also of voice blocks it then ignores, for a
+    // recorder or a checkpoint that observes them.
+    bool full_reads = false;
 };
 
 class Microcode {

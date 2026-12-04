@@ -206,6 +206,59 @@ void later_threaded(std::uint32_t hash) {
           "later threaded: same mails and memory as inline");
 }
 
+// Luigi's Mansion's model reads only the enabled and done words of a voice the microcode skips,
+// except the table's last block, which stays in data memory; with full_reads it reads every
+// block whole. Main memory and data memory outside the voice loop come out the same.
+void early_skipped_voices() {
+    struct ReadHost final : FakeHost {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> voice_reads;
+        std::vector<std::vector<std::uint16_t>> checkpoints;
+        bool read_main(std::uint32_t address, std::uint16_t* words, std::uint32_t count, DmaData data) override {
+            if (data == DmaData::voice) voice_reads.emplace_back(address, count);
+            return Host::read_main(address, words, count, data);
+        }
+        void checkpoint(std::uint16_t* dram) override { checkpoints.emplace_back(dram, dram + 0x1000); }
+    };
+    using namespace jaudio_fixture;
+    auto run = [](bool full_reads, ReadHost& host) {
+        build(host.main.data(), host.aram_bytes.data(), true);
+        for (std::uint32_t v : {1u, 4u, 5u, kVoices - 1}) put16(host.main.data(), kVoiceTable + v * 0x180, 0);
+        Options options;
+        options.render_inline = true;
+        options.full_reads = full_reads;
+        auto m = create_microcode(kJaudioEarlyHash, host, options);
+        m->start();
+        for (std::uint32_t mail : mails(true)) m->mail(mail);
+    };
+    ReadHost lazy, full;
+    run(false, lazy);
+    run(true, full);
+    bool reads_ok = !lazy.voice_reads.empty();
+    int short_reads = 0;
+    for (std::size_t i = 0; i < lazy.voice_reads.size(); ++i) {
+        const auto [address, count] = lazy.voice_reads[i];
+        const std::uint32_t v = (address - kVoiceTable) / 0x180;
+        const bool off = v == 1 || v == 4 || v == 5;
+        if (v == kVoices - 1) reads_ok &= count == 0xC0;
+        else if (count == 0xC0) reads_ok &= !off && i > 0 && lazy.voice_reads[i - 1] == std::make_pair(address, 2u);
+        else {
+            reads_ok &= count == 2;
+            short_reads += off;
+        }
+    }
+    reads_ok &= short_reads == 3 * int(kFrames * kBlocks);
+    for (const auto& read : full.voice_reads) reads_ok &= read.second == 0xC0;
+    check(reads_ok, "early: an off voice's block is read two words at a time, except the last");
+    bool same = lazy.main == full.main && !lazy.checkpoints.empty() &&
+                lazy.checkpoints.size() == full.checkpoints.size();
+    const std::size_t per_block = kVoices + 2;
+    for (std::size_t i = 0; same && i < lazy.checkpoints.size(); ++i) {
+        const std::size_t at = i % per_block;
+        if (at == 0 || at >= kVoices) same &= lazy.checkpoints[i] == full.checkpoints[i];
+    }
+    check(same, "early: skipped reads leave main memory and block data memory unchanged");
+}
+
 // Main memory after the fixture, as gc-recomp's model left it before the move (dsp-record 3eb9c02).
 void fixture(std::uint32_t hash, bool early, bool render_inline) {
     FakeHost host;
@@ -273,6 +326,7 @@ int main() {
     selection();
     early_protocol();
     early_threaded();
+    early_skipped_voices();
     jasystem_protocol();
     later_protocol(kWindWakerHash);
     later_protocol(kPikmin2Hash);

@@ -48,7 +48,8 @@ By default the models render on their own thread, in parallel with the CPU as on
 The AX model renders a list on the mail thread when its address arrives, as the list's 5 ms
 of work is short. `Options::render_inline` keeps all work on the mail thread. Recording (docs/DSP-replay.md), a
 comparison with Dolphin's LLE and deterministic runs need it. Destroying a model waits for its
-render thread.
+render thread. `Options::full_reads` makes the model read every word the microcode reads; a
+recorder and a host that inspects data memory at `checkpoint` need it.
 
 ## Accuracy
 

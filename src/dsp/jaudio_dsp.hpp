@@ -149,7 +149,7 @@ private:
     void init_modulated_delay();
     void modulated_delay();
 
-    void render_voice(u32 address);
+    void render_voice(u32 address, bool whole = true);
     void zero_fill(int count);
     void copy_run(u32 from, int count);
     void decode_afc(u32 dst);
@@ -185,7 +185,7 @@ private:
     Host& host_;
     Variant variant_;
     int verbosity_;
-    bool skip_voices_;
+    bool skip_voices_, full_reads_;
     u16 m_[0x1000] = {};
     u32 voice_table_ = 0, fx_table_ = 0, out_left_ = 0, out_right_ = 0, voice_count_ = 0;
     s32 master_gain_ = 0;
