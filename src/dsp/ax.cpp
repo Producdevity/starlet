@@ -478,7 +478,7 @@ private:
 
     void load_voice(u32 address) {
         if (verbosity_ > 2) logf(host_, "DSP: AX voice %08x", address);
-        dma_in(kPb, address, kPbWords * 2, DmaData::samples);
+        dma_in(kPb, address, kPbWords * 2, DmaData::voice);
         for (int i = 0; i < 9; ++i) dram_[kBusPtr + i] = kBusStart[i];
         dma_in(kUpdates, dram_address(kPbUpdateData), 0x80, DmaData::samples);
         const u16 src = dram_[kPbSrcSelect];
@@ -535,7 +535,7 @@ private:
                 count_ptr = dram_[kUpdateCount];
             } while (--dram_[kMsLeft] != 0);
             if (dram_[kPbItdFlag] != 0) dma_out(dram_[kItdSource], dram_address(kPbItdBuffer), 0x40, DmaData::samples);
-            dma_out(kPb, dram_address(kPbAddr), kPbWords * 2, DmaData::samples);
+            dma_out(kPb, dram_address(kPbAddr), kPbWords * 2, DmaData::voice);
             const u32 next = dram_address(kPbNext);
             if (next == 0) {
                 ar0_ = dram_[kListPtr];
