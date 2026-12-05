@@ -67,6 +67,8 @@ All of them are gated by `starlet_backend::enabled()`.
 | `GXDispList.cpp`, `GXCallDisplayList` | `note_display_list()` lets Starlet skip hashing unchanged lists |
 | `GXFrameBuffer.cpp`, `GXSetCopyFilter` | Emits BP `0x01`-`0x04` and `0x53`/`0x54` like the SDK. Aurora's version is empty, and zero filter coefficients black out copies. |
 | `GXTransform.cpp` | Viewport origin bias 342 (hardware and SDK) instead of 340 |
+| `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
+| `lib/gx/dl.cpp`, `optimize` | Returns nullopt under Starlet, which decodes the original display lists |
 
 The SDL window belongs to Aurora. The bridge creates the GL context on the main thread, then a
 bridge thread owns it, runs the renderer and swaps. `AURORA_STARLET_VSYNC=1` sets swap interval 1;
@@ -100,15 +102,22 @@ as it does with WebGPU.
 ## Build: GLES fork
 
 ```sh
-cp -r extern/starlet/integrations/aurora/starlet_backend extern/aurora/lib/starlet_backend
 git -C extern/aurora apply "$PWD/extern/starlet/integrations/aurora/aurora-hooks-gles-fork.patch"
 cmake -S . -B build -DAURORA_STARLET_DIR="$PWD/extern/starlet" -DSTARLET_HOST=OFF
 ```
 
-`aurora_gx` then requires Starlet and links `starlet::gx_gles`. The patch hooks `fifo.cpp`,
-`end_frame()`, the render worker's end-of-frame callback (`present(fbo, w, h)`), shutdown, and the
-texture, display list, copy filter and viewport hooks above. Aurora's render worker owns the GL
-context.
+`aurora_gx` then requires Starlet, builds the bridge in place from `AURORA_STARLET_DIR` and links
+`starlet::gx_gles`. A fork that carries the hooks as commits instead of applying the patch matches
+its diff. The patch hooks `fifo.cpp`, `end_frame()`, the render worker's end-of-frame callback
+(`present(fbo, w, h)`), shutdown, and the texture, display list, copy filter, viewport,
+`AuroraConsoleEfb` and `optimize` hooks above. It also:
+
+- routes `GXPeekZ` (`GXCpu2Efb.cpp`) to `starlet_backend::peek_depth`, which answers from the
+  latest depth readback that `REQUEST_DEPTH_SNAPSHOT` started;
+- subtracts 342 in both of Aurora's viewport decoders (`command_processor.cpp`, `regs.cpp`), so
+  Aurora's own renderer stays correct with the 342 bias.
+
+Aurora's render worker owns the GL context.
 
 ## Game changes
 
@@ -124,9 +133,15 @@ void DCStoreRange(void* addr, u32 nBytes) { aurora_starlet_note_write(addr, nByt
 // Same for DCFlushRange, DCFlushRangeNoSync, DCInvalidateRange, DCStoreRangeNoSync.
 ```
 
-If the game calls `aurora::gx::dl::optimize`, skip it when `AURORA_RENDERER=starlet`, because
-Starlet decodes the original display lists. Dusklight does this in the `J3DShapeDraw` constructor.
-A code search found no call in Animal Crossing or Mario Party 4.
+Where PC code replaced a console EFB path, branch on `AuroraConsoleEfb()` and take the console path
+when it is true. Under Starlet:
+
+- an offscreen pass (`GXCreateFrameBuffer`) is EFB-sized, and `GXSetViewportRender` and
+  `GXSetScissorRender` inside it address EFB pixels;
+- a texture copy is made at the source size or half of it, chosen by the `GXSetTexCopyDst` size;
+  other sizes are dropped and logged;
+- a copy keyed by a null pointer (texture ID 0) is a separate copy, and a texture object with a null
+  data pointer samples it.
 
 ## Running
 
@@ -216,14 +231,15 @@ Other GPUs and other Aurora games are untested.
 |---|---|
 | BP, CP, XF, draws, inlined display lists | Decoded directly |
 | `LOAD_ARRAYBASE` | Mapped to a 32-bit address; honours the little-endian flag |
-| `LOAD_TEXOBJ`, `LOAD_TLUT`, `SET_TEX_IMG_PTR` | Mapped; textures over 1024 texels supported. A palette above 64 MiB of GX address space, which BP `0x64` cannot hold, loads through `Decoder::load_tlut` |
-| `LOAD_COPY_SRC`, `LOAD_COPY_DST`, `LOAD_COPY_DEST`, `LOAD_DISP_COPY_SRC` | EFB copy to a GPU texture keyed by the destination pointer; BP `0x52` with bit 14 is a display copy |
+| `LOAD_TEXOBJ`, `LOAD_TLUT`, `SET_TEX_IMG_PTR` | Mapped; textures over 1024 texels supported. A palette BP `0x64` cannot address (above 64 MiB of GX address space, or not 32-byte aligned) loads through `Decoder::load_tlut` |
+| `LOAD_COPY_SRC`, `LOAD_COPY_DST`, `LOAD_COPY_DEST`, `LOAD_DISP_COPY_SRC` | EFB copy to a GPU texture keyed by the destination pointer, null included; BP `0x52` with bit 14 is a display copy. A destination the size of the source copies at full size, one half its size (within a texel) through the box filter; the box-filter flag is ignored, as in Aurora. Other sizes are dropped and logged |
 | `CLEAR` | Planned as a GX clear of the given rectangle |
 | `BEGIN_OFFSCREEN`, `END_OFFSCREEN` | Offscreen pass |
 | `DRAW_SIZED`, `DRAW_INDEXED` | Expanded to hardware vertex data |
 | `SET_DRAWS_BLOCKING`, `DEBUG_GROUP_*`, `DESTROY_*` | Consumed |
-| `LOAD_VIEWPORT_RENDER`, `LOAD_SCISSOR_RENDER`, `LOAD_PROJECTION_FULL` | Ignored; the hardware registers drive the draw |
-| `REQUEST_DEPTH_SNAPSHOT` (fork) | Ignored and logged; depth readback effects see stale values |
+| `LOAD_VIEWPORT_RENDER`, `LOAD_SCISSOR_RENDER` | In an offscreen pass: written as the viewport and scissor registers at EFB offset 342. Outside one: ignored and logged |
+| `LOAD_PROJECTION_FULL` | Ignored; the hardware registers drive the draw |
+| `REQUEST_DEPTH_SNAPSHOT` (fork) | Reads the EFB depth back asynchronously; `GXPeekZ` answers from the latest readback that arrived, a frame or more late, as Aurora's renderer does |
 | Readback commands | Not supported. Logged; the game sees no data |
 | `GX2_SET_POLYGON_OFFSET` | Ignored and logged; coplanar decals can z-fight |
 | Display list call with a host pointer | Ignored |
@@ -251,7 +267,7 @@ Other GPUs and other Aurora games are untested.
   nothing; the arena ends at the window base); other ranges get addresses from a second window,
   and every address keeps its pointer's alignment modulo 32, which texture and TLUT registers rely
   on. GX texture registers hold 29-bit addresses, hence the 512 MiB end. A palette address above
-  64 MiB does not fit BP `0x64` (21 bits of 32-byte units) and loads from its bytes. A TLUT name
+  64 MiB does not fit BP `0x64` (21 bits of 32-byte units), so it and a misaligned palette load from their bytes. A TLUT name
   maps to a TMEM line (512 bytes): `GX_TLUT0..15` hold up to 256 entries, `GX_BIGTLUT0..3` up to
   16384.
 - Write tracking. `aurora_starlet_note_write` advances the write stamp of arena blocks (1 KiB)
@@ -278,6 +294,7 @@ Other GPUs and other Aurora games are untested.
 - Offscreen passes. `GXCreateFrameBuffer` stands in for `GXSetViewport(0, 0, w, h, 0, 1)` and
   `GXSetScissor(0, 0, w, h)`; `GXRestoreFrameBuffer` puts back the frame's viewport and scissor.
   Draws and copies between them use a separate cleared target and leave the EFB as it was.
+  Render-target viewports and scissors inside the pass map to EFB pixels at offset 342.
 - Scissor offset. The fork has no `GXSetScissorBoxOffset`, so the bridge writes BP `0x59` at the
   first feed: 171 (342 halved), what `GXSetScissor` and `GXSetViewport` add. Upstream trees encode each
   half as `(offset - 342) >> 1` in ten bits; the console field is `(offset + 342) >> 1`, which the
@@ -314,12 +331,14 @@ up. Each readback costs about 1 ms of GL thread time on Mali.
   - rejected draws;
   - unmapped textures, TLUTs or vertex arrays;
   - refused copies;
+  - copies scaled other than to full or half size;
+  - render-target viewports and scissors outside offscreen passes;
   - unsupported readbacks;
-  - ignored depth snapshots and polygon offsets.
+  - ignored polygon offsets.
 
   The first line of each kind includes the BP, CP and XF state. Limits: at most 40 lines
   per kind and 400 in total; a kind logs again only after 300 quiet frames.
-- `AURORA_STARLET_TRACE=1` adds detail for rejected draws and texture loads.
+- `AURORA_STARLET_TRACE=1` adds detail for rejected draws, texture loads and texture copies.
 - `STARLET_MERGE=0` disables draw merging.
 - Draws that Starlet accepts but renders wrong are not logged. Compare them with
   `AURORA_RENDERER` unset where a second renderer exists; a flat or single-colour frame with

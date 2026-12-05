@@ -1,36 +1,82 @@
 diff --git a/cmake/aurora_gx.cmake b/cmake/aurora_gx.cmake
-index 032039c..ea1688b 100644
+index 032039c..fb79c08 100644
 --- a/cmake/aurora_gx.cmake
 +++ b/cmake/aurora_gx.cmake
-@@ -45,6 +45,22 @@ add_library(aurora::gx ALIAS aurora_gx)
+@@ -45,6 +45,26 @@ add_library(aurora::gx ALIAS aurora_gx)
  set_target_properties(aurora_gx PROPERTIES FOLDER "aurora")
  
  target_link_libraries(aurora_gx PUBLIC aurora::core xxhash)
 +
 +# Starlet back end: draws the GX stream with Starlet when AURORA_RENDERER=starlet.
 +set(AURORA_STARLET_DIR "" CACHE PATH "Starlet source tree")
-+if (NOT EXISTS "${AURORA_STARLET_DIR}/CMakeLists.txt")
-+    message(FATAL_ERROR "Set AURORA_STARLET_DIR to a Starlet checkout")
++set(AURORA_STARLET_BRIDGE_DIR "${AURORA_STARLET_DIR}/integrations/aurora")
++if (NOT EXISTS "${AURORA_STARLET_BRIDGE_DIR}/starlet_backend/backend.cpp")
++    message(FATAL_ERROR "AURORA_STARLET_DIR is not a Starlet checkout: ${AURORA_STARLET_DIR}")
 +endif ()
 +set(STARLET_GLES ON)
 +add_subdirectory("${AURORA_STARLET_DIR}" "${CMAKE_BINARY_DIR}/starlet" EXCLUDE_FROM_ALL)
-+target_sources(aurora_gx PRIVATE
-+        lib/starlet_backend/aurora_stream.cpp
-+        lib/starlet_backend/backend.cpp
-+        lib/starlet_backend/host_memory.cpp
-+        lib/starlet_backend/issues.cpp
-+        lib/starlet_backend/texture_convert.cpp
-+)
++set(_starlet_bridge_sources)
++foreach (_name aurora_stream backend host_memory issues overlay texture_convert)
++    list(APPEND _starlet_bridge_sources "${AURORA_STARLET_BRIDGE_DIR}/starlet_backend/${_name}.cpp")
++endforeach ()
++target_sources(aurora_gx PRIVATE ${_starlet_bridge_sources})
++# The bridge reaches Aurora's internal headers through lib/.
++set_source_files_properties(${_starlet_bridge_sources} PROPERTIES
++        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/lib")
++target_include_directories(aurora_gx PRIVATE "${AURORA_STARLET_BRIDGE_DIR}")
++target_include_directories(aurora_core PRIVATE "${AURORA_STARLET_BRIDGE_DIR}")
 +target_link_libraries(aurora_gx PRIVATE starlet::gx_gles)
  target_link_libraries(aurora_gx PRIVATE absl::btree absl::flat_hash_map sqlite3 TracyClient PNG::PNG)
  
  if (AURORA_ENABLE_RMLUI)
+diff --git a/include/aurora/dl.hpp b/include/aurora/dl.hpp
+index 263c5f8..9550f0d 100644
+--- a/include/aurora/dl.hpp
++++ b/include/aurora/dl.hpp
+@@ -130,7 +130,8 @@ bool expand_triangles(GXPrimitive prim, u16 vtxCount, F&& f) {
+ /**
+  * Rewrite a display list, merging adjacent triangulable draws into prebuilt GX_AURORA_DRAW_INDEXED commands.
+  * State commands are passed through untouched, NOPs are dropped.
+- * Returns nullopt if the display list contains anything unsupported.
++ * Returns nullopt if the display list contains anything unsupported, or when the renderer consumes
++ * console display lists (AuroraConsoleEfb()).
+  */
+ std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc,
+                                         const VtxFmtLists* fmts = nullptr);
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+index 1a312fb..c44510c 100644
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -2,6 +2,7 @@
+ #define DOLPHIN_GXAURORA_H
+ 
+ #include <dolphin/types.h>
++#include <dolphin/gx/GXEnum.h>
+ 
+ #if __cplusplus
+ extern "C" {
+@@ -136,6 +137,15 @@ void AuroraSetViewportPolicy(AuroraViewportPolicy policy);
+  */
+ void AuroraGetRenderSize(u32* width, u32* height);
+ 
++/**
++ * Whether the renderer reproduces the console EFB (AURORA_RENDERER=starlet): frames render at the
++ * EFB size, offscreen passes are EFB-sized, and texture copies are made at the source size or half
++ * of it, top-down. Game code must then take its console EFB and copy paths; render-size passes and
++ * copies at other scales are only valid when this is false. aurora::gx::dl::optimize returns
++ * nullopt while it is true.
++ */
++GXBool AuroraConsoleEfb(void);
++
+ /**
+  * Flush pending GX state and wait for FIFO processing without signaling a draw-done callback.
+  */
 diff --git a/lib/aurora.cpp b/lib/aurora.cpp
-index 86b5d16..d592512 100644
+index 86b5d16..2dea1ef 100644
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
 @@ -1,3 +1,4 @@
-+#include "starlet_backend/backend.hpp"
++#include <starlet_backend/backend.hpp>
  #include <aurora/aurora.h>
  
  #ifdef AURORA_ENABLE_GX
@@ -76,15 +122,59 @@ index 86b5d16..d592512 100644
        if (rmlTexture.id != 0) {
          webgpu::composite_ui_overlay(rmlTexture, rmlSampler, rmlOverlay);
        }
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+index af3c4cb..a85be4d 100644
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "../../gfx/common.hpp"
+ #include "../../gx/fifo.hpp"
++#include <starlet_backend/backend.hpp>
+ 
+ static void GXWriteString(const char* label) {
+   auto length = strlen(label);
+@@ -38,6 +39,8 @@ void AuroraSetViewportPolicy(AuroraViewportPolicy policy) {
+   aurora::window::set_frame_buffer_aspect_fit(policy == AURORA_VIEWPORT_FIT);
+ }
+ 
++GXBool AuroraConsoleEfb() { return aurora::starlet_backend::enabled() ? GX_TRUE : GX_FALSE; }
++
+ void AuroraGetRenderSize(u32* width, u32* height) {
+   const auto windowSize = aurora::window::get_window_size();
+   if (width != nullptr) {
+diff --git a/lib/dolphin/gx/GXCpu2Efb.cpp b/lib/dolphin/gx/GXCpu2Efb.cpp
+index 9f3f87d..1f8d013 100644
+--- a/lib/dolphin/gx/GXCpu2Efb.cpp
++++ b/lib/dolphin/gx/GXCpu2Efb.cpp
+@@ -2,6 +2,7 @@
+ #include "__gx.h"
+ 
+ #include "../../gfx/depth_peek.hpp"
++#include <starlet_backend/backend.hpp>
+ 
+ #include <dolphin/gx/GXAurora.h>
+ #include <dolphin/gx/GXCpu2Efb.h>
+@@ -9,7 +10,9 @@
+ void GXPeekZ(u16 x, u16 y, u32* z) {
+   if (z != nullptr) {
+     u32 value = 0;
+-    if (aurora::gfx::depth_peek::read_latest(x, y, value)) {
++    const bool read = aurora::starlet_backend::enabled() ? aurora::starlet_backend::peek_depth(x, y, value)
++                                                         : aurora::gfx::depth_peek::read_latest(x, y, value);
++    if (read) {
+       *z = value;
+     } else {
+       *z = 0;
 diff --git a/lib/dolphin/gx/GXDispList.cpp b/lib/dolphin/gx/GXDispList.cpp
-index 326bba5..33c0d1f 100644
+index 326bba5..3dfbfde 100644
 --- a/lib/dolphin/gx/GXDispList.cpp
 +++ b/lib/dolphin/gx/GXDispList.cpp
 @@ -2,6 +2,7 @@
  #include "__gx.h"
  
  #include "../../gx/fifo.hpp"
-+#include "../../starlet_backend/backend.hpp"
++#include <starlet_backend/backend.hpp>
  
  #include <cstring>
  
@@ -138,11 +228,11 @@ index eaabadb..82d6a21 100644
  void GXSetDispCopyGamma(GXGamma gamma) {}
  
 diff --git a/lib/dolphin/gx/GXTexture.cpp b/lib/dolphin/gx/GXTexture.cpp
-index 04f97f5..20c56d4 100644
+index 04f97f5..ce17ba0 100644
 --- a/lib/dolphin/gx/GXTexture.cpp
 +++ b/lib/dolphin/gx/GXTexture.cpp
 @@ -1,3 +1,4 @@
-+#include "../../starlet_backend/backend.hpp"
++#include <starlet_backend/backend.hpp>
  #include "gx.hpp"
  #include "__gx.h"
  
@@ -192,14 +282,28 @@ index e8c71d5..78641fe 100644
                .width = width,
                .height = height,
                .znear = (oz - sz) / 1.6777215e7f,
+diff --git a/lib/gx/dl.cpp b/lib/gx/dl.cpp
+index 4b0626e..4da0efe 100644
+--- a/lib/gx/dl.cpp
++++ b/lib/gx/dl.cpp
+@@ -298,6 +298,9 @@ void flush_batch(std::vector<u8>& out, DrawBatch& batch) {
+ } // namespace
+ 
+ std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc, const VtxFmtLists* fmts) {
++  if (AuroraConsoleEfb()) {
++    return std::nullopt;
++  }
+   Reader reader{dl, size, desc, fmts};
+   std::vector<u8> out;
+   out.reserve(size);
 diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
-index 1e986e9..e279b22 100644
+index 1e986e9..0050f8d 100644
 --- a/lib/gx/fifo.cpp
 +++ b/lib/gx/fifo.cpp
 @@ -1,5 +1,6 @@
  #include "fifo.hpp"
  #include "command_processor.hpp"
-+#include "../starlet_backend/backend.hpp"
++#include <starlet_backend/backend.hpp>
  #include "../internal.hpp"
  
  #include <cstdlib>
@@ -216,3 +320,18 @@ index 1e986e9..e279b22 100644
    detail::sBufferSize = 0;
  }
  
+diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
+index 0c3925b..158cf4b 100644
+--- a/lib/gx/regs.cpp
++++ b/lib/gx/regs.cpp
+@@ -890,8 +890,8 @@ void xf_load_viewport(const u8* data) noexcept {
+   f32 width = sx * 2.0f;
+   f32 height = -sy * 2.0f;
+   set_logical_viewport({
+-      .left = ox - 340.0f - width / 2.0f,
+-      .top = oy - 340.0f - height / 2.0f,
++      .left = ox - 342.0f - width / 2.0f,
++      .top = oy - 342.0f - height / 2.0f,
+       .width = width,
+       .height = height,
+       .znear = (oz - sz) / 1.6777215e7f,

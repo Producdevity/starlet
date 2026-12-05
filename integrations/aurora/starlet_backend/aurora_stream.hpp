@@ -34,6 +34,8 @@ public:
   virtual void end_offscreen() = 0;
   // GXClear: clears the EFB (or a rectangle of it) in order with the draws.
   virtual void clear(const starlet::gx::EfbClear&) = 0;
+  // Aurora's depth snapshot for GXPeekZ: reads the EFB depth back as of this point in the stream.
+  virtual void request_depth() = 0;
 };
 
 struct StreamStats {
@@ -56,7 +58,6 @@ public:
   bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
   bool filter_bp(std::uint8_t address, std::uint32_t& value);
   const StreamStats& stats() const { return stats_; }
-  // Development: logs every texture copy while set.
   // Set when the stream could not be followed; later buffers are skipped.
   const std::string& failure() const { return failure_; }
 
@@ -67,6 +68,8 @@ private:
   void write_xf(std::uint16_t address, const std::uint32_t* values, std::size_t count);
   void begin_offscreen(std::uint32_t width, std::uint32_t height);
   void end_offscreen();
+  void set_render_viewport(const std::uint8_t* payload);
+  void set_render_scissor(const std::uint8_t* payload);
   bool vertex_size(std::uint8_t vat, std::size_t& size);
   bool aurora_command(std::size_t& pos);
   void set_array(unsigned slot_index, const void* pointer, std::uint32_t size, bool host_order);
@@ -91,7 +94,10 @@ private:
   // Texture-copy registers as GXSetTexCopySrc/Dst would have written them.
   std::uint32_t copy_source_ = 0x49000000, copy_size_ = 0x4a000000, copy_stride_ = 0x4d000000, copy_command_ = 0;
   bool copy_depth_ = false;
+  std::uint32_t copy_width_ = 0, copy_height_ = 0; // GXSetTexCopyDst's size.
+  // Aurora names a copy by any pointer, null included.
   const void* copy_destination_ = nullptr;
+  bool copy_destination_set_ = false;
   // The last copy into each destination. Aurora samples a copy as made, whatever size a texture
   // object gives it, and PC code can rely on it: it copies the frame at full size into
   // a buffer it still describes at half size.

@@ -36,6 +36,11 @@ void set_gl_attributes();
 bool initialize();
 // Stops the GL work and releases the renderer and context; before the window is destroyed.
 void shutdown();
+// Game thread, from GXPeekZ: the packed depth at an EFB pixel as of the latest readback that
+// arrived. False before the first one, and on trees without Aurora's depth snapshot command.
+bool peek_depth(std::uint16_t x, std::uint16_t y, std::uint32_t& value);
+// Microseconds spent decoding and recording drained buffers so far.
+std::uint64_t feed_microseconds();
 // Upstream tree, main thread, from Aurora's SDL event loop: offers an event to the optional
 // performance overlay. True when the overlay used it, so the game must not see it.
 bool overlay_event(const union SDL_Event& event);

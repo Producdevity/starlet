@@ -132,6 +132,46 @@ void AuroraStream::end_offscreen() {
   }
 }
 
+// GXSetViewportRender and GXSetScissorRender give render-target pixels. In an offscreen pass
+// Aurora's target is the pass itself, which here is EFB-sized and addressed in EFB pixels.
+// Outside one Aurora's target is the window, which has no EFB position.
+void AuroraStream::set_render_viewport(const std::uint8_t* payload) {
+  if (!suspended_view_) {
+    issues::report("render-target viewport outside an offscreen pass: ignored", &decoder_.state());
+    ++stats_.ignored;
+    return;
+  }
+  float v[6]; // left, top, width, height, near, far
+  for (int i = 0; i < 6; ++i) {
+    const auto word = be32(payload + i * 4);
+    std::memcpy(&v[i], &word, 4);
+  }
+  const float viewport[6] = {v[2] / 2.0f, -v[3] / 2.0f, (v[5] - v[4]) * 16777215.0f,
+                             342.0f + v[0] + v[2] / 2.0f, 342.0f + v[1] + v[3] / 2.0f, v[5] * 16777215.0f};
+  std::uint32_t words[6];
+  std::memcpy(words, viewport, sizeof words);
+  write_xf(0x101a, words, 6);
+}
+
+void AuroraStream::set_render_scissor(const std::uint8_t* payload) {
+  const auto left = static_cast<std::int32_t>(be32(payload)), top = static_cast<std::int32_t>(be32(payload + 4));
+  const auto width = static_cast<std::int32_t>(be32(payload + 8)), height = static_cast<std::int32_t>(be32(payload + 12));
+  if (!suspended_view_) {
+    issues::report("render-target scissor outside an offscreen pass: ignored", &decoder_.state());
+    ++stats_.ignored;
+    return;
+  }
+  if (width <= 0 || height <= 0 || left < 0 || top < 0) {
+    issues::report("empty or negative render-target scissor: ignored", &decoder_.state(),
+                   fmt::format("{},{} {}x{}", left, top, width, height));
+    ++stats_.ignored;
+    return;
+  }
+  const auto x0 = static_cast<std::uint32_t>(left) + 342u, y0 = static_cast<std::uint32_t>(top) + 342u;
+  write_bp(0x20000000u | (y0 & 2047) << 12 | (x0 & 2047));
+  write_bp(0x21000000u | ((y0 + height - 1) & 2047) << 12 | ((x0 + width - 1) & 2047));
+}
+
 bool AuroraStream::vertex_size(std::uint8_t vat, std::size_t& size) {
   auto& cached = strides_[vat & 7];
   const auto revision = decoder_.state().cp_layout_revision() + 1;
@@ -291,8 +331,8 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
       return truncated();
     }
     switch (sub) {
-    case commands::viewport_render:
-    case commands::scissor_render:
+    case commands::viewport_render: set_render_viewport(payload); break;
+    case commands::scissor_render: set_render_scissor(payload); break;
     case commands::projection_full: ++stats_.ignored; break;
     case commands::debug_group_push:
     case commands::debug_marker_insert:
@@ -316,7 +356,10 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
     case commands::load_copy_dst:
       set_copy_destination_format(be32(payload), be32(payload + 4), be32(payload + 8), payload[12] != 0);
       break;
-    case commands::load_copy_dest: copy_destination_ = host_pointer(be64(payload)); break;
+    case commands::load_copy_dest:
+      copy_destination_ = host_pointer(be64(payload));
+      copy_destination_set_ = true;
+      break;
     case commands::begin_offscreen: begin_offscreen(be32(payload), be32(payload + 4)); break;
     case commands::end_offscreen: end_offscreen(); break;
     case commands::draw_sized:
@@ -380,10 +423,7 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
     case commands::clear: clear_efb(payload); break;
 #endif
 #ifdef GX_AURORA_REQUEST_DEPTH_SNAPSHOT
-    case commands::request_depth_snapshot:
-      ++stats_.ignored;
-      issues::report("depth snapshot not produced: effects that read depth back see stale values");
-      break;
+    case commands::request_depth_snapshot: efb_.request_depth(); break;
 #endif
     default: fail("unknown Aurora command " + std::to_string(sub)); return false;
     }
@@ -455,7 +495,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     case GX_TF_BC1_PC: tiled_size = cmpr_tiled_size; tile = tile_bc1_as_cmpr; break;
     default: break;
     }
-    if (!tile || mips || map >= 8 || !width || !height) {
+    if (!tile || !pointer || mips || map >= 8 || !width || !height) {
       issues::report(tile ? "mipmapped or invalid PC texture not loaded: draws on this map sample the previous texture"
                           : "PC texture format has no GX equivalent: draws on this map sample the previous texture",
                      &decoder_.state(), fmt::format("map {} format {:#x} {}x{} mips {}", map, format, width, height, mips));
@@ -470,7 +510,8 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     pointer = aligned;
     memory_.note_write(pointer, size);
   }
-  const auto address = memory_.address(pointer, size, true);
+  // A null data pointer names the copy Aurora keyed by null, if there is one.
+  const auto address = pointer ? memory_.address(pointer, size, true) : memory_.copy_address(nullptr);
   if (!address || (address & 31) || map >= 8) {
     issues::report("texture not loaded: draws on this map sample the previous texture", &decoder_.state(),
                    fmt::format("map {} format {} {}x{} size {} address {:x}", map, format, width, height, size, address));
@@ -525,18 +566,18 @@ void AuroraStream::load_tlut(const std::uint8_t* payload) {
   const auto format = be32(payload + 9);
   const std::size_t bytes = std::size_t{be16(payload + 13)} * 2;
   const void* pointer = host_pointer(be64(payload + 1));
-  const auto address = memory_.address(pointer, bytes, true);
-  if (!address || (address & 31) || name >= tlut_formats_.size()) {
+  if (!pointer || !bytes || name >= tlut_formats_.size()) {
     issues::report("TLUT not loaded: palette textures keep the previous palette", nullptr,
-                   fmt::format("tlut {} format {} bytes {} address {:x}", name, format, bytes, address));
+                   fmt::format("tlut {} format {} bytes {}", name, format, bytes));
     ++stats_.unmapped;
     return;
   }
   tlut_formats_[name] = static_cast<std::uint8_t>(format & 3);
   const auto control = static_cast<std::uint32_t>((bytes + 31) / 32) << 10 | tlut_line(name);
-  // BP 0x64 holds 21 bits of 32-byte units; palettes the address space places above 64 MiB
-  // (window ranges, or a large arena's upper part) load from their bytes instead.
-  if (address >> 5 >= 1u << 21) {
+  // BP 0x64 holds a 32-byte aligned address below 64 MiB (21 bits of 32-byte units). Other
+  // palettes (window ranges, a large arena's upper part, misaligned pointers) load from their bytes.
+  const auto address = memory_.address(pointer, bytes, true);
+  if (!address || (address & 31) || address >> 5 >= 1u << 21) {
     const auto* palette = static_cast<const std::uint8_t*>(pointer);
     const std::size_t loaded = (bytes + 31) / 32 * 32;
     if (loaded != bytes) {
@@ -556,7 +597,10 @@ void AuroraStream::load_tlut(const std::uint8_t* payload) {
 
 void AuroraStream::set_copy_destination_format(std::uint32_t width, std::uint32_t height, std::uint32_t format,
                                                bool mipmap) {
-  (void)height;
+  // Aurora sizes a copy by its destination and ignores the box-filter flag; copy_texture follows it.
+  (void)mipmap;
+  copy_width_ = width;
+  copy_height_ = height;
   std::uint32_t pe_format = format & 0xf;
   if (format == GX_TF_Z16) {
     pe_format = 0xb;
@@ -564,21 +608,38 @@ void AuroraStream::set_copy_destination_format(std::uint32_t width, std::uint32_
   const bool intensity = format == GX_TF_I4 || format == GX_TF_I8 || format == GX_TF_IA4 || format == GX_TF_IA8 ||
                          format == GX_CTF_YUVA8;
   copy_depth_ = (format & _GX_TF_ZTF) == _GX_TF_ZTF;
-  copy_command_ = (pe_format & 8) | (pe_format & 7) << 4 | (mipmap ? 1u : 0u) << 9 | (intensity ? 3u : 2u) << 15;
+  copy_command_ = (pe_format & 8) | (pe_format & 7) << 4 | (intensity ? 3u : 2u) << 15;
   std::uint32_t tile_width = 4, blocks = 1;
   copy_tile(format, tile_width, blocks);
   copy_stride_ = 0x4d000000u | (((width + tile_width - 1) / tile_width) * blocks & 1023);
 }
 
 void AuroraStream::copy_texture(std::uint32_t command) {
-  if (!copy_destination_) {
+  if (!copy_destination_set_) {
     issues::report("EFB copy without a destination: copy dropped");
     ++stats_.ignored;
     return;
   }
+  // Aurora scales a copy to its destination size. The console copies at the source size or,
+  // through its box filter, at half of it; other scales have no console equivalent.
+  const std::uint32_t source_width = (copy_size_ & 1023) + 1, source_height = (copy_size_ >> 10 & 1023) + 1;
+  const auto halves = [](std::uint32_t source, std::uint32_t destination) {
+    return destination * 2 + 1 >= source && destination * 2 <= source + 1;
+  };
+  bool half = false;
+  if (copy_width_ != source_width || copy_height_ != source_height) {
+    if (!halves(source_width, copy_width_) || !halves(source_height, copy_height_)) {
+      ++stats_.failed_copies;
+      issues::report("EFB copy scaled other than to full or half size: copy dropped", &decoder_.state(),
+                     fmt::format("source {}x{} destination {}x{}", source_width, source_height, copy_width_, copy_height_));
+      return;
+    }
+    half = true;
+  }
   const bool clear = command & 0x800;
   starlet::gx::TextureCopyRegisters registers{copy_source_, copy_size_, copy_stride_,
-                                              0x52000000u | copy_command_ | (clear ? 0x800u : 0u), copy_depth_};
+                                              0x52000000u | copy_command_ | (half ? 0x200u : 0u) | (clear ? 0x800u : 0u),
+                                              copy_depth_};
   starlet::gx::TextureCopy plan;
   try {
     plan = starlet::gx::plan_texture_copy(decoder_.state(), registers, clear);
@@ -607,6 +668,17 @@ void AuroraStream::copy_texture(std::uint32_t command) {
   if (known.width != shape.width || known.height != shape.height || known.format != shape.format) {
     known = shape;
     ++copy_epoch_;
+  }
+  static const bool trace = [] {
+    const char* value = std::getenv("AURORA_STARLET_TRACE");
+    return value && *value;
+  }();
+  static unsigned traced = 0;
+  if (trace && traced < 48) {
+    ++traced;
+    std::fprintf(stderr, "[starlet-trace] copy to %08x (%p) rect %d,%d %dx%d format %u depth %d half %d clear %d\n", target.address,
+                 copy_destination_, plan.x, plan.y, plan.width, plan.height, plan.format, plan.depth ? 1 : 0,
+                 plan.half_scale ? 1 : 0, plan.clear.has_value() ? 1 : 0);
   }
   efb_.copy_texture(plan, target.storage, bytes, target.address);
   ++stats_.copies;

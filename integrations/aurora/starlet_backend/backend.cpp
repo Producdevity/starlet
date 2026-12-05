@@ -191,9 +191,44 @@ public:
     }
   }
 
+  void request_depth() override {
+    try {
+      promote_depth();
+      if (pending_depth_ < 0) {
+        pending_depth_ = renderer_.request_depth_readback();
+      }
+    } catch (const std::exception& e) {
+      failures_.note(e.what());
+    }
+  }
+
+  // GXPeekZ, from the latest readback that has arrived: like Aurora's own renderer it answers one
+  // frame or more behind the request, so the game never waits for the GPU.
+  bool peek_depth(int x, int y, std::uint32_t& value) {
+    try {
+      promote_depth();
+    } catch (const std::exception& e) {
+      failures_.note(e.what());
+    }
+    return latest_depth_ >= 0 && renderer_.depth_readback_value(latest_depth_, x, y, value);
+  }
+
 private:
+  void promote_depth() {
+    std::uint32_t value = 0;
+    if (pending_depth_ < 0 || !renderer_.depth_readback_value(pending_depth_, 0, 0, value)) {
+      return;
+    }
+    if (latest_depth_ >= 0) {
+      renderer_.release_depth_readback(latest_depth_);
+    }
+    latest_depth_ = pending_depth_;
+    pending_depth_ = -1;
+  }
+
   starlet::gx::GlesRenderer& renderer_;
   Failures& failures_;
+  int pending_depth_ = -1, latest_depth_ = -1;
 };
 
 starlet::gx::Limits decoder_limits() {
@@ -486,6 +521,16 @@ bool enabled() noexcept {
     return value && std::strcmp(value, "starlet") == 0;
   }();
   return on;
+}
+
+bool peek_depth(std::uint16_t x, std::uint16_t y, std::uint32_t& value) {
+  auto* b = instance.load();
+  return b && b->efb_target.peek_depth(x, y, value);
+}
+
+std::uint64_t feed_microseconds() {
+  auto* b = instance.load();
+  return b ? b->feed_us : 0;
 }
 
 void process(const std::uint8_t* data, std::size_t size) {

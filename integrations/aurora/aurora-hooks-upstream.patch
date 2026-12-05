@@ -1,7 +1,7 @@
 From 85f9739a37177a217107336cccebc050661dda89 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 14:52:49 +0100
-Subject: [PATCH 1/3] Add an AURORA_RENDERER=starlet path without Dawn
+Subject: [PATCH 1/4] Add an AURORA_RENDERER=starlet path without Dawn
 
 With AURORA_STARLET_DIR set, AURORA_RENDERER=starlet makes Aurora create
 its SDL3 window with SDL_WINDOW_OPENGL and OpenGL ES 3.1 attributes,
@@ -411,7 +411,7 @@ index f0674e1..bca3a31 100644
 From 903436c0121872e2d398a2d2e36aef166abbd932 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 21:24:53 +0100
-Subject: [PATCH 2/3] Offer SDL events to the Starlet overlay and build it when
+Subject: [PATCH 2/4] Offer SDL events to the Starlet overlay and build it when
  STARLET_OVERLAY_DIR is set
 
 ---
@@ -490,7 +490,7 @@ index bca3a31..b3774bd 100644
 From 670eba2d64855810f5e700f19b573cf51c1a1a69 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Thu, 26 Nov 2026 23:08:38 +0100
-Subject: [PATCH 3/3] Draw RmlUi through the Starlet bridge under
+Subject: [PATCH 3/4] Draw RmlUi through the Starlet bridge under
  AURORA_RENDERER=starlet
 
 ---
@@ -647,6 +647,92 @@ index af0ff30..1cc235f 100644
 +inline Rml::RenderInterface* rmlui_interface() { return nullptr; }
 +inline void rmlui_record(Rml::Context&, int, int, int, int) {}
  } // namespace aurora::starlet_backend
+-- 
+2.56.0
+
+
+From f6f3d2a20d3ebfeac79323b01ba830787c568a9b Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Sat, 5 Dec 2026 01:12:53 +0100
+Subject: [PATCH 4/4] Report the console EFB model to game code
+
+AuroraConsoleEfb() is true under AURORA_RENDERER=starlet, which reproduces the console EFB: game code takes its console EFB and copy paths, and dl::optimize leaves display lists unchanged for Starlet to decode.
+---
+ include/aurora/dl.hpp         | 3 ++-
+ include/dolphin/gx/GXAurora.h | 9 +++++++++
+ lib/dolphin/gx/GXAurora.cpp   | 3 +++
+ lib/gx/dl.cpp                 | 3 +++
+ 4 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/include/aurora/dl.hpp b/include/aurora/dl.hpp
+index 263c5f8..9550f0d 100644
+--- a/include/aurora/dl.hpp
++++ b/include/aurora/dl.hpp
+@@ -130,7 +130,8 @@ bool expand_triangles(GXPrimitive prim, u16 vtxCount, F&& f) {
+ /**
+  * Rewrite a display list, merging adjacent triangulable draws into prebuilt GX_AURORA_DRAW_INDEXED commands.
+  * State commands are passed through untouched, NOPs are dropped.
+- * Returns nullopt if the display list contains anything unsupported.
++ * Returns nullopt if the display list contains anything unsupported, or when the renderer consumes
++ * console display lists (AuroraConsoleEfb()).
+  */
+ std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc,
+                                         const VtxFmtLists* fmts = nullptr);
+diff --git a/include/dolphin/gx/GXAurora.h b/include/dolphin/gx/GXAurora.h
+index 60a64be..6570e82 100644
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -190,6 +190,15 @@ void AuroraSetViewportPolicy(AuroraViewportPolicy policy);
+  */
+ void AuroraGetRenderSize(u32* width, u32* height);
+ 
++/**
++ * Whether the renderer reproduces the console EFB (AURORA_RENDERER=starlet): frames render at the
++ * EFB size, offscreen passes are EFB-sized, and texture copies are made at the source size or half
++ * of it, top-down. Game code must then take its console EFB and copy paths; render-size passes and
++ * copies at other scales are only valid when this is false. aurora::gx::dl::optimize returns
++ * nullopt while it is true.
++ */
++GXBool AuroraConsoleEfb(void);
++
+ /**
+  * Flush pending GX state and wait for FIFO processing without signaling a draw-done callback.
+  */
+diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
+index 6cfb354..2e11e85 100644
+--- a/lib/dolphin/gx/GXAurora.cpp
++++ b/lib/dolphin/gx/GXAurora.cpp
+@@ -9,6 +9,7 @@
+ #include "../../gfx/readback/readback.hpp"
+ #include "../../gx/fifo.hpp"
+ #include "../../gx/readback.hpp"
++#include <starlet_backend/backend.hpp>
+ 
+ static void GXWriteString(const char* label) {
+   auto length = strlen(label);
+@@ -36,6 +37,8 @@ void GXInsertDebugMarker(const char* label) {
+ 
+ void AuroraSetViewportPolicy(AuroraViewportPolicy policy) { aurora::gx::set_viewport_policy(policy); }
+ 
++GXBool AuroraConsoleEfb() { return aurora::starlet_backend::enabled() ? GX_TRUE : GX_FALSE; }
++
+ void AuroraGetRenderSize(u32* width, u32* height) {
+   const auto windowSize = aurora::window::get_window_size();
+   if (width != nullptr) {
+diff --git a/lib/gx/dl.cpp b/lib/gx/dl.cpp
+index eb5b137..2d1a815 100644
+--- a/lib/gx/dl.cpp
++++ b/lib/gx/dl.cpp
+@@ -297,6 +297,9 @@ std::optional<Command> Reader::next() {
+ }
+ 
+ std::optional<std::vector<u8>> optimize(const u8* dl, u32 size, const GXVtxDescList* desc, const VtxFmtLists* fmts) {
++  if (AuroraConsoleEfb()) {
++    return std::nullopt;
++  }
+   Reader reader{dl, size, desc, fmts};
+   std::vector<u8> out;
+   out.reserve(size);
 -- 
 2.56.0
 
