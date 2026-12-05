@@ -1,6 +1,7 @@
 #pragma once
 
-// The AX voice library types and functions starlet::ax implements, with the console SDK's layouts.
+// The AX voice library's parameter-block types with the console SDK's layouts, read by the AX DSP
+// model's host and the audio diagnostics.
 // Parameter blocks are native structs: every field keeps its console order and type, pointers are
 // native. Sample data in ARAM stays big-endian as on the console.
 

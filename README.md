@@ -31,7 +31,7 @@ It holds the GX graphics stack, disc handling and SDL services that the
   `starlet::os` (guest threads, interrupts, alarms, time, game memory, crash reports),
   `starlet::dvd` (the DVD calls over installed discs), `starlet::pad`, `starlet::ar` (ARAM),
   `starlet::gx_fifo` (the write-gather pipe, FIFO, draw sync and VI over the GX renderer),
-  `starlet::ai` (audio DMA), `starlet::ax` (the AX voice library mixed natively),
+  `starlet::ai` (audio DMA), `starlet::ax_diagnostics` (optional audio diagnostics for AX on `starlet::dsp`),
   `starlet::card_sdk` (the CARD calls over `starlet::card`). `include/starlet/compat/` holds the
   big-endian field types and Gekko intrinsic replacements their ports compile against.
 - `starlet::dsp` (`starlet_dsp`) runs the audio DSP's microcode as host models at the mailbox,

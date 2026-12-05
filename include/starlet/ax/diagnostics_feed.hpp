@@ -1,7 +1,7 @@
 #pragma once
 
-// What feeds the audio diagnostics (diagnostics.hpp) once per 5 ms frame: starlet::ax's mixer, or
-// the host of a DSP model that sees the parameter blocks and buffers the DSP reads.
+// What feeds the audio diagnostics (diagnostics.hpp) once per 5 ms frame: the host of a DSP model,
+// which sees the parameter blocks and buffers the DSP reads.
 
 #include "starlet/ax/diagnostics.hpp"
 #include "starlet/sdk/ax.h"
