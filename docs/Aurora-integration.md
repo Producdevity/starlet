@@ -283,9 +283,9 @@ Other GPUs and other Aurora games are untested.
 - Write epoch. `HostMemory::write_epoch` sums the counters every generation derives from (write
   reports, array changes and hashes, window changes, feed starts). While it holds, the renderer keeps
   `array_view` results and does not revalidate resident geometry.
-- EFB copies. Aurora keeps each copy as a texture named by its destination pointer, and PC code
-  can copy the frame at full size into a buffer it still describes at half size, so a texture whose
-  data pointer is a copy destination reads the copy as made. The bridge gives every destination a
+- EFB copies. Aurora keeps each copy as a texture named by its destination pointer. Games take
+  their console copy paths under `AuroraConsoleEfb()`, so a texture object describes a copy as
+  the console made it and its image registers load unchanged. The bridge gives every destination a
   private address range and storage: copies never write game memory or overlap. A display copy
   (BP `0x52` bit 14) has no destination of its own and is not planned, since the frame is presented
   from the EFB. Aurora clears colour, alpha and depth to the copy-clear values when a frame begins,

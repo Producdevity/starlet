@@ -469,7 +469,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   const auto tlut_name = std::min<std::uint32_t>(tlut, 19);
   if (map < 8) {
     auto& slot = texture_slots_[map];
-    if (slot.valid && slot.epoch == memory_.epoch() && slot.copies == copy_epoch_ &&
+    if (slot.valid && slot.epoch == memory_.epoch() &&
         slot.tlut_format == tlut_formats_[tlut_name] && std::memcmp(slot.payload.data(), payload, slot.payload.size()) == 0) {
       for (const auto word : slot.writes) {
         if (word && decoder_.state().bp(static_cast<std::uint8_t>(word >> 24)) != (word & 0xffffff)) {
@@ -519,7 +519,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     return;
   }
   auto& slot = texture_slots_[map];
-  slot.writes = {std::uint32_t{texture_register(0x94, 0xb4, map)} << 24 | address >> 5, 0, 0};
+  slot.writes = {std::uint32_t{texture_register(0x94, 0xb4, map)} << 24 | address >> 5, 0};
   write_bp(slot.writes[0]);
   memory_.note_texture(pointer, size, be32(payload + 30));
   // Aurora's textures may pass GX's 1024 texels (a font's pages joined into one, for example); the
@@ -529,13 +529,6 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     slot.extent = {static_cast<std::uint16_t>(width), static_cast<std::uint16_t>(height)};
   }
   decoder_.set_texture_extent(map, slot.extent);
-  if (const auto copy = copy_shapes_.find(pointer); copy != copy_shapes_.end() && !mips && copy->second.format == format &&
-                                                    (copy->second.width != width || copy->second.height != height)) {
-    slot.writes[1] = std::uint32_t{texture_register(0x88, 0xa8, map)} << 24 | std::uint32_t{format} << 20 |
-                     std::uint32_t(copy->second.height - 1) << 10 | std::uint32_t(copy->second.width - 1);
-    write_bp(slot.writes[1]);
-    ++stats_.resized_copies;
-  }
   static const bool trace = [] {
     const char* value = std::getenv("AURORA_STARLET_TRACE");
     return value && *value;
@@ -550,13 +543,12 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     ++traced;
   }
   if (format == GX_TF_C4 || format == GX_TF_C8 || format == GX_TF_C14X2) {
-    slot.writes[2] = std::uint32_t{texture_register(0x98, 0xb8, map)} << 24 | std::uint32_t{tlut_formats_[tlut_name]} << 10 |
+    slot.writes[1] = std::uint32_t{texture_register(0x98, 0xb8, map)} << 24 | std::uint32_t{tlut_formats_[tlut_name]} << 10 |
                      tlut_line(tlut_name);
-    write_bp(slot.writes[2]);
+    write_bp(slot.writes[1]);
   }
   std::memcpy(slot.payload.data(), payload, slot.payload.size());
   slot.epoch = memory_.epoch();
-  slot.copies = copy_epoch_;
   slot.tlut_format = tlut_formats_[tlut_name];
   slot.valid = failure_.empty() && !(format & _GX_TF_PC); // The tiled copy follows the source each load.
 }
@@ -662,13 +654,6 @@ void AuroraStream::copy_texture(std::uint32_t command) {
     efb_.release(target.replaced, target.replaced_size);
   }
   efb_.release(target.address, target.size);
-  const CopyShape shape{static_cast<std::uint16_t>(plan.destination_width()), static_cast<std::uint16_t>(plan.destination_height()),
-                        static_cast<std::uint8_t>(starlet::gx::texture_copy_sample_format(plan))};
-  auto& known = copy_shapes_[copy_destination_];
-  if (known.width != shape.width || known.height != shape.height || known.format != shape.format) {
-    known = shape;
-    ++copy_epoch_;
-  }
   static const bool trace = [] {
     const char* value = std::getenv("AURORA_STARLET_TRACE");
     return value && *value;

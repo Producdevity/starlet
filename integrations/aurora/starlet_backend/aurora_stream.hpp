@@ -10,7 +10,6 @@
 #include <optional>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace aurora::starlet_backend {
@@ -40,7 +39,7 @@ public:
 
 struct StreamStats {
   std::uint64_t aurora_commands = 0, copies = 0, expanded_draws = 0, decoder_feeds = 0, drains = 0;
-  std::uint64_t ignored = 0, unmapped = 0, repaired = 0, failed_copies = 0, resized_copies = 0, clears = 0;
+  std::uint64_t ignored = 0, unmapped = 0, repaired = 0, failed_copies = 0, clears = 0;
 };
 
 // Translates Aurora's GX command stream into the hardware stream Starlet decodes.
@@ -98,21 +97,12 @@ private:
   // Aurora names a copy by any pointer, null included.
   const void* copy_destination_ = nullptr;
   bool copy_destination_set_ = false;
-  // The last copy into each destination. Aurora samples a copy as made, whatever size a texture
-  // object gives it, and PC code can rely on it: it copies the frame at full size into
-  // a buffer it still describes at half size.
-  struct CopyShape {
-    std::uint16_t width = 0, height = 0;
-    std::uint8_t format = 0;
-  };
-  std::unordered_map<const void*, CopyShape> copy_shapes_;
-  std::uint64_t copy_epoch_ = 0; // Advances when a copy's shape changes.
   // The last texture object each map loaded and the BP words that load wrote.
   struct TextureSlot {
     std::array<std::uint8_t, 34> payload{};
-    std::array<std::uint32_t, 3> writes{}; // Image address, resized image size, TLUT; zero when unused.
+    std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
     starlet::gx::TextureExtent extent{};
-    std::uint64_t epoch = 0, copies = 0;
+    std::uint64_t epoch = 0;
     std::uint8_t tlut_format = 0;
     bool valid = false;
   };
