@@ -614,6 +614,11 @@ bool initialize() {
   return true;
 }
 
+// Optional frame-capture hooks a game's bench tools may define.
+extern "C" __attribute__((weak)) unsigned aurora_bench_take_capture();
+extern "C" __attribute__((weak)) void aurora_bench_present(unsigned framebuffer, unsigned width, unsigned height,
+                                                           unsigned tag);
+
 // Main thread: hands the finished frame to the GL thread, which draws it into the window's
 // framebuffer at 4:3 and swaps. At most two frames wait there, so the game cannot run ahead.
 static void present_frame(Backend& b) {
@@ -638,7 +643,8 @@ static void present_frame(Backend& b) {
     ++g.presents_pending;
   }
   std::shared_ptr<rmlui::Frame> ui = rmlui::take_frame();
-  g.thread.post([&b, &g, ui, left, bottom, width, height, surface_width, surface_height] {
+  const unsigned capture = aurora_bench_take_capture ? aurora_bench_take_capture() : 0;
+  g.thread.post([&b, &g, ui, capture, left, bottom, width, height, surface_width, surface_height] {
     try {
       if (ui) rmlui::prepare(*ui);
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -647,6 +653,7 @@ static void present_frame(Backend& b) {
       glClearColor(0.f, 0.f, 0.f, 1.f);
       glClear(GL_COLOR_BUFFER_BIT);
       b.renderer->present_into(0, b.frame_width, b.efb.height, left, bottom, width, height);
+      if (aurora_bench_present) aurora_bench_present(0, surface_width, surface_height, capture);
       if (ui) rmlui::draw(*ui, surface_width, surface_height);
       overlay::frame(surface_width, surface_height);
       if (!SDL_GL_SwapWindow(g.window)) {

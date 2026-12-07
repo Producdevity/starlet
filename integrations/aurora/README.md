@@ -14,6 +14,8 @@ The bridge tells the fork from upstream trees by its GL device (`lib/gl/gl_core.
 fork has. Each optional command (`SET_TEX_IMG_PTR` `0x38`, `LOAD_DISP_COPY_SRC`
 `0x3b`, `SET_DRAWS_BLOCKING`, readbacks, `CLEAR`) is compiled in when its macro exists, so `5179721`
 (none of `0x38`, `0x3b`, `0x52`), `3227d76` (`0x38` is `REQUEST_DEPTH_SNAPSHOT`) and `5794daa` all build.
+On upstream trees the bridge calls `aurora_bench_take_capture` and `aurora_bench_present` after drawing
+each frame, if the game defines them (weak symbols), so bench tools can read the frame back.
 `aurora_commands.hpp` lists every command id and payload size; the ids are `static_assert`ed
 against the header, so a renumbered command fails the build.
 
