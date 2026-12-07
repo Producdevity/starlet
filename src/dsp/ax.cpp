@@ -1,8 +1,9 @@
 // The AX DSP microcode that the GameCube SDK's AX library uploads (axDspSlave, 0xF80 words,
-// IRAM hash 0x3ea5d488), at the mailbox, run from its command lists. Arithmetic follows the
-// microcode instruction by instruction as Dolphin's DSP interpreter runs it, with Dolphin's
-// free DSP ROM (mixing routines, coefficient tables), and a mirror of the 4K-word data memory
-// so that stale pointers and reads of scratch areas reproduce.
+// IRAM hash 0x3ea5d488), and its early version (0xCF0 words, IRAM hash 0x64bc6168, Dolphin's
+// 0x4e8a8b21, which MusyX games such as Mario Party 4 upload), at the mailbox, run from its
+// command lists. Arithmetic follows the microcode instruction by instruction as Dolphin's DSP
+// interpreter runs it, with Dolphin's free DSP ROM (mixing routines, coefficient tables), and a
+// mirror of the 4K-word data memory so that stale pointers and reads of scratch areas reproduce.
 //
 // Mails: the microcode greets with DCD10000. A list is two mails, BABE plus its length in
 // bytes and then its address (bit 31 clear); any other first mail stalls the microcode for
@@ -16,6 +17,11 @@
 // nothing, 0xD next list (address, length), 0xE output (sbuffer, output), 0xF end, 0x10 Dolby
 // Pro Logic II aux B (send, receive), 0x12 compressor (threshold, release frames, gain table),
 // 0x13 Dolby Pro Logic II aux A (two sends, four receives). Commands 1 and 8 are not modelled.
+//
+// The early version has no commands 0x12 and 0x13 (its 0x12 runs a mixing routine), no voice
+// low-pass filter (the parameter block is two words shorter and its stream loop counter
+// moves up), a two-tap linear resampler, a single mixing routine per voice picked by the
+// whole mixer control, and its scratch area four words lower.
 #include "jaudio.hpp"
 #include "starlet/dsp/coef_rom.hpp"
 
@@ -40,12 +46,10 @@ using s64 = std::int64_t;
 constexpr u32 kDramWords = 0x1000;
 constexpr u16 kList = 0xC00;
 constexpr u16 kPb = 0xB80;
-constexpr u32 kPbWords = 0x62;
 constexpr u16 kUpdates = 0x3C0;
 constexpr u16 kItd = 0xCC0;
 constexpr u16 kSamples = 0xCE0;
 constexpr u16 kSrcTable = 0xD80;
-constexpr u16 kScratch = 0xE48;
 // A bound on a voice chain, so that a cycle in it cannot hang the host.
 constexpr int kMaxVoices = 4096;
 constexpr u16 kBusStart[9] = {0x000, 0x140, 0x280, 0x400, 0x540, 0x680, 0x7C0, 0x900, 0xA40};
@@ -62,11 +66,9 @@ constexpr u16 kPbState = 0xB87, kPbType = 0xB88, kPbItdFlag = 0xB9B, kPbItdBuffe
 constexpr u16 kPbItdShiftR = 0xB9F, kPbItdTargetL = 0xBA0, kPbItdTargetR = 0xBA1, kPbUpdateCounts = 0xBA2;
 constexpr u16 kPbUpdateData = 0xBA7, kPbVolume = 0xBB2, kPbLoop = 0xBB7, kPbAddrFormat = 0xBB8;
 constexpr u16 kPbSrcRatio = 0xBD3, kPbSrcFrac = 0xBD5, kPbLastSamples = 0xBD6, kPbLoopPredScale = 0xBDA;
-constexpr u16 kPbLpfOn = 0xBDD, kPbLpfY1 = 0xBDE, kPbLpfA0 = 0xBDF, kPbLpfB0 = 0xBE0, kPbStreamLoops = 0xBE1;
+constexpr u16 kPbLpfOn = 0xBDD, kPbLpfY1 = 0xBDE, kPbLpfA0 = 0xBDF, kPbLpfB0 = 0xBE0;
 
 // IRAM tables the microcode indexes with parameter-block fields.
-constexpr u16 kSrcPolyphase = 0x069E, kSrcLinear = 0x0753, kSrcNone = 0x0814;
-constexpr u16 kSrcRoutines[3] = {kSrcPolyphase, kSrcLinear, kSrcNone};
 constexpr u16 kCoefBases[3] = {0x1000, 0x1200, 0x1400};
 // The mixing routines by the main, aux A and aux B fields of the mixer control.
 constexpr u16 kMainMixers[16] = {0x0875, 0x0876, 0x0882, 0x088E, 0x08A0, 0x08AC, 0x08C3, 0x08DA,
@@ -83,6 +85,23 @@ constexpr u16 kAuxBMixers[64] = {0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE,
                                  0x0AEB, 0x0BFB, 0x0C08, 0x0C15, 0x0AEB, 0x0C22, 0x0C2F, 0x0C3C,
                                  0x0875, 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB, 0x0BE8,
                                  0x0B45, 0x0C49, 0x0C57, 0x0C65, 0x0B45, 0x0C73, 0x0C81, 0x0C8F};
+// The early version's mixing routines by mixer control.
+constexpr u16 kEarlyMixers[32] = {0x0768, 0x077A, 0x079D, 0x07C0, 0x07F4, 0x0811, 0x0844, 0x0877,
+                                  0x08C6, 0x08D9, 0x08FE, 0x0923, 0x095A, 0x0979, 0x09AF, 0x09E5,
+                                  0x0A39, 0x0A5B, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768,
+                                  0x0A99, 0x0ABD, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768};
+
+struct Version {
+    const char* name;
+    u16 scratch;
+    u32 pb_words;
+    u16 stream_loops;
+    u16 last_command;
+    u16 src[3];   // polyphase, linear, none
+    bool early;
+};
+constexpr Version kAx{"AX", 0xE48, 0x62, 0xBE1, 0x13, {0x069E, 0x0753, 0x0814}, false};
+constexpr Version kAxEarly{"early AX", 0xE44, 0x60, 0xBDD, 0x12, {0x05A8, 0x065D, 0x0707}, true};
 
 // The table index of a routine, or n when it is not one of them.
 template <std::size_t n>
@@ -190,13 +209,15 @@ struct Accelerator {
     }
 };
 
+// The version is a template argument so that its addresses stay constants in the mixing loops.
+template <bool Early>
 class Ax final : public Microcode {
 public:
     Ax(Host& host, const Options& options)
         : host_(host), verbosity_(options.verbosity), skip_voices_(options.skip_voices), coef_(coef_rom()) {
         accel_.aram = host.aram();
     }
-    const char* name() const override { return "AX"; }
+    const char* name() const override { return v_.name; }
 
     void start() override {
         std::memset(dram_, 0, sizeof dram_);
@@ -287,6 +308,11 @@ private:
         for (;;) {
             const u16 command = next_word();
             if (verbosity_ > 1) logf(host_, "DSP: AX command %x", command);
+            if (command > v_.last_command) {
+                host_.send_mail(0xBAAD0000u | command, false);
+                wait_ = Wait::stalled;
+                return;
+            }
             switch (command) {
             case 0x0: studio(); break;
             case 0x2: load_voice(next_address()); break;
@@ -313,16 +339,15 @@ private:
                 return;
             case 0x10: dpl2_aux_b(); break;
             case 0x11: sbuffer(true); break;
-            case 0x12: compressor(); break;
-            case 0x13: dpl2_aux_a(); break;
-            default:
-                if (command > 0x13) {
-                    host_.send_mail(0xBAAD0000u | command, false);
-                    wait_ = Wait::stalled;
-                } else {
-                    unsupported("command %x", command);
+            case 0x12:
+                if (v_.early) {
+                    unsupported("command 12 (a mixing routine)");
+                    return;
                 }
-                return;
+                compressor();
+                break;
+            case 0x13: dpl2_aux_a(); break;
+            default: unsupported("command %x", command); return;
             }
         }
     }
@@ -479,20 +504,25 @@ private:
 
     void load_voice(u32 address) {
         if (verbosity_ > 2) logf(host_, "DSP: AX voice %08x", address);
-        dma_in(kPb, address, kPbWords * 2, DmaData::voice);
+        dma_in(kPb, address, v_.pb_words * 2, DmaData::voice);
         for (int i = 0; i < 9; ++i) dram_[kBusPtr + i] = kBusStart[i];
         dma_in(kUpdates, dram_address(kPbUpdateData), 0x80, DmaData::samples);
         const u16 src = dram_[kPbSrcSelect];
-        dram_[kSrc] = src < 3 ? kSrcRoutines[src] : 0;
+        dram_[kSrc] = src < 3 ? v_.src[src] : 0;
         if (src >= 3) unsupported("sample rate conversion %u", src);
         const u16 coef = dram_[kPbCoefSelect];
         dram_[kCoefBase] = coef < 3 ? kCoefBases[coef] : 0;
         if (coef >= 3) unsupported("coefficient table %u", coef);
         const u16 ctrl = dram_[kPbMixerCtrl];
-        dram_[kMainMixer] = kMainMixers[ctrl & 0xF];
-        dram_[kAuxAMixer] = kAuxAMixers[(ctrl >> 4) & 0x1F];
-        if (ctrl & 0x8000) unsupported("mixer control %04x", ctrl);
-        dram_[kAuxBMixer] = kAuxBMixers[(ctrl >> 9) & 0x3F];
+        if (v_.early) {
+            if (ctrl >= 32) unsupported("mixer control %04x", ctrl);
+            dram_[kMainMixer] = ctrl < 32 ? kEarlyMixers[ctrl] : 0;
+        } else {
+            dram_[kMainMixer] = kMainMixers[ctrl & 0xF];
+            dram_[kAuxAMixer] = kAuxAMixers[(ctrl >> 4) & 0x1F];
+            if (ctrl & 0x8000) unsupported("mixer control %04x", ctrl);
+            dram_[kAuxBMixer] = kAuxBMixers[(ctrl >> 9) & 0x3F];
+        }
         if (dram_[kPbItdFlag] != 0) {
             dram_[kInL] = static_cast<u16>(dram_[kPbItdShiftL] + kItd);
             dram_[kInR] = static_cast<u16>(dram_[kPbItdShiftR] + kItd);
@@ -536,7 +566,7 @@ private:
                 count_ptr = dram_[kUpdateCount];
             } while (--dram_[kMsLeft] != 0);
             if (dram_[kPbItdFlag] != 0) dma_out(dram_[kItdSource], dram_address(kPbItdBuffer), 0x40, DmaData::samples);
-            dma_out(kPb, dram_address(kPbAddr), kPbWords * 2, DmaData::voice);
+            dma_out(kPb, dram_address(kPbAddr), v_.pb_words * 2, DmaData::voice);
             const u32 next = dram_address(kPbNext);
             if (next == 0) {
                 ar0_ = dram_[kListPtr];
@@ -548,17 +578,19 @@ private:
 
     void render_ms() {
         dram_[kItdSource] = dram_[kSrcOut];
-        switch (dram_[kSrc]) {
-        case kSrcPolyphase: src_polyphase(); break;
-        case kSrcLinear: src_linear(); break;
-        case kSrcNone: src_none(); break;
-        default: break;
-        }
+        const u16 src = dram_[kSrc];
+        if (src == v_.src[0]) src_polyphase();
+        else if (src == v_.src[1]) v_.early ? src_two_tap() : src_linear();
+        else if (src == v_.src[2]) src_none();
         volume();
-        if (dram_[kPbLpfOn] != 0) lowpass();
-        mix_main(mixer_index(kMainMixers, dram_[kMainMixer]));
-        mix_aux_a(mixer_index(kAuxAMixers, dram_[kAuxAMixer]));
-        mix_aux_b(mixer_index(kAuxBMixers, dram_[kAuxBMixer]));
+        if (v_.early) {
+            mix_early(mixer_index(kEarlyMixers, dram_[kMainMixer]));
+        } else {
+            if (dram_[kPbLpfOn] != 0) lowpass();
+            mix_main(mixer_index(kMainMixers, dram_[kMainMixer]));
+            mix_aux_a(mixer_index(kAuxAMixers, dram_[kAuxAMixer]));
+            mix_aux_b(mixer_index(kAuxBMixers, dram_[kAuxBMixer]));
+        }
         if (dram_[kPbItdFlag] != 0) {
             dram_[kInMono] = dram_[kSrcOut];
             dram_[kInL] = itd_step(kPbItdShiftL, kPbItdTargetL);
@@ -614,7 +646,7 @@ private:
             } else {
                 accel_.set_pred_scale(dram_[kPbLoopPredScale]);
                 accel_.set_yn2(static_cast<u16>(accel_.yn2));
-                dram_[kPbStreamLoops] = static_cast<u16>(dram_[kPbStreamLoops] + 1);
+                dram_[v_.stream_loops] = static_cast<u16>(dram_[v_.stream_loops] + 1);
             }
         }
         return v;
@@ -734,6 +766,49 @@ private:
         dram_[kSrcOut] = out;
     }
 
+    // The early linear resampler: each output sample interpolates between the two input
+    // samples around its position, with the last two of the previous call before the first.
+    void src_two_tap() {
+        load_accelerator();
+        const s64 ratio = hilo(dram_[kPbSrcRatio], dram_[kPbSrcRatio + 1]);
+        const u16 frac = dram_[kPbSrcFrac];
+        dram_[kScratch] = dram_[kPbLastSamples + 2];
+        dram_[kScratch + 1] = dram_[kPbLastSamples + 3];
+        const s64 t = static_cast<s64>((static_cast<u64>(wrap40((ratio << 5) + frac)) & 0xFFFFFFFFFFull) >> 2);
+        const u16 groups = static_cast<u16>(t >> 16);
+        const u16 rest = static_cast<u16>(((t & 0xFFFF) << 2) >> 16);
+        u16 tail = static_cast<u16>(-(wrap40(t - (s64(32) << 16)) >> 16));
+        if (tail > 32) {
+            unsupported("resampling ratio %08llx", static_cast<unsigned long long>(ratio));
+            tail = 0;
+        }
+        u16 ar0 = kScratch + 2;
+        u16 ar3 = kSrcTable;
+        s64 pos = (s64(kScratch + 1) << 16) | frac;
+        const auto entry = [&] {
+            pos = wrap40(pos + ratio);
+            wr(ar3++, static_cast<u16>(pos >> 16));
+            wr(ar3++, static_cast<u16>(pos));
+        };
+        for (u16 g = 0; g < groups; ++g) {
+            for (int k = 0; k < 4; ++k) wr(ar0++, sample());
+            entry();
+        }
+        for (u16 k = 0; k < rest; ++k) wr(ar0++, sample());
+        for (u16 k = 0; k < tail; ++k) entry();
+        save_history(ar0, static_cast<u16>(pos));
+
+        u16 out = dram_[kSrcOut];
+        for (int k = 0; k < 32; ++k) {
+            const u16 p = rd(kSrcTable + k * 2);
+            const s64 f = rd(kSrcTable + k * 2 + 1);
+            const s64 before = static_cast<s64>(static_cast<s16>(rd(p - 1))) << 16;
+            const s64 diff = static_cast<s16>(mid40((static_cast<s64>(static_cast<s16>(rd(p))) << 16) - before));
+            wr(out++, mid40(rounded_product(f * diff) + before));
+        }
+        dram_[kSrcOut] = out;
+    }
+
     void src_none() {
         load_accelerator();
         u16 out = dram_[kSrcOut];
@@ -808,6 +883,38 @@ private:
         }
     }
 
+    void mix_two(u16 in_1, u16 in_2, u16 vol, u16 bus_1, u16 bus_2, u16 dpop_1, u16 dpop_2, bool ramp) {
+        const u16 a = mix(in_1, vol, bus_1, ramp);
+        const u16 b = mix(in_2, vol + 2, bus_2, ramp);
+        dram_[dpop_1] = a;
+        dram_[dpop_2] = b;
+    }
+
+    // Every early routine mixes main left and right. With bit 4 (Dolby Pro Logic II) aux B
+    // left and right take the mono input, and with bit 0 aux A and its surround follow; without
+    // it bits 0 and 1 add aux A and aux B, bit 2 the surrounds of main and those, and bit 3
+    // ramps the volumes. Routine 0xF feeds aux A left from the right input.
+    void mix_early(u16 index) {
+        if (index >= 32) return unsupported("mixer %04x", dram_[kMainMixer]);
+        const bool ramp = index & 8;
+        mix_two(kInL, kInR, 0xB89, kBusPtr + 0, kBusPtr + 1, 0xBA9, 0xBAC, ramp);
+        if (index & 0x10) {
+            mix_two(kInMono, kInMono, 0xB91, kBusPtr + 6, kBusPtr + 7, 0xBAB, 0xBAE, ramp);
+            if (index & 1) {
+                mix_two(kInL, kInR, 0xB8D, kBusPtr + 3, kBusPtr + 4, 0xBAA, 0xBAD, ramp);
+                dram_[0xBB0] = mix(kInMono, 0xB99, kBusPtr + 5, ramp);
+            }
+            return;
+        }
+        if (index & 1) mix_two(index == 0xF ? kInR : kInL, kInR, 0xB8D, kBusPtr + 3, kBusPtr + 4, 0xBAA, 0xBAD, ramp);
+        if (index & 2) mix_two(kInL, kInR, 0xB91, kBusPtr + 6, kBusPtr + 7, 0xBAB, 0xBAE, ramp);
+        if (!(index & 4)) return;
+        if (index & 1) mix_two(kInMono, kInMono, 0xB97, kBusPtr + 2, kBusPtr + 5, 0xBAF, 0xBB0, ramp);
+        if ((index & 3) == 3) dram_[0xBB1] = mix(kInMono, 0xB95, kBusPtr + 8, ramp);
+        else if (index & 2) mix_two(kInMono, kInMono, 0xB95, kBusPtr + 8, kBusPtr + 2, 0xBB1, 0xBAF, ramp);
+        else if (!(index & 1)) dram_[0xBAF] = mix(kInMono, 0xB97, kBusPtr + 2, ramp);
+    }
+
     void mix_main(u16 index) {
         if (index >= 16) return unsupported("main mixer %04x", dram_[kMainMixer]);
         mix_pair(index & 1, index & 2, index & 8, kInL, kInR, 0xB89, kBusPtr + 0, 0xBA9, 0xBAC);
@@ -832,6 +939,9 @@ private:
                  0xBAB, 0xBAE);
     }
 
+    static constexpr const Version& v_ = Early ? kAxEarly : kAx;
+    static constexpr u16 kScratch = v_.scratch;
+
     Host& host_;
     const int verbosity_;
     const bool skip_voices_;
@@ -844,7 +954,8 @@ private:
     int reported_ = 0;
 };
 
-void Ax::unsupported(const char* format, ...) {
+template <bool Early>
+void Ax<Early>::unsupported(const char* format, ...) {
     if (reported_++ >= 8) return;
     char line[256];
     va_list args;
@@ -856,6 +967,9 @@ void Ax::unsupported(const char* format, ...) {
 
 } // namespace
 
-std::unique_ptr<Microcode> create_ax(Host& host, const Options& options) { return std::make_unique<Ax>(host, options); }
+std::unique_ptr<Microcode> create_ax(Host& host, std::uint32_t hash, const Options& options) {
+    if (hash == kAxEarlyHash) return std::make_unique<Ax<true>>(host, options);
+    return std::make_unique<Ax<false>>(host, options);
+}
 
 } // namespace starlet::dsp

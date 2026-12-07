@@ -6,14 +6,15 @@
 
 namespace starlet::dsp {
 
-// Luigi's Mansion's early JAudio microcode (jaudio_early.cpp).
-std::unique_ptr<Microcode> create_jaudio_early(Host&, const Options&);
+// The early JAudio microcode: Luigi's Mansion's or Animal Crossing's, by IRAM hash (jaudio_early.cpp).
+std::unique_ptr<Microcode> create_jaudio_early(Host&, std::uint32_t hash, const Options&);
 // JASystem microcode as Super Mario Sunshine uploads it (jasystem.cpp).
 std::unique_ptr<Microcode> create_jasystem(Host&, const Options&);
-// The later JASystem microcode: The Wind Waker's or Pikmin 2's, by IRAM hash (jasystem_later.cpp).
+// The later JASystem microcode: The Wind Waker's, Pikmin 2's, Twilight Princess's or Galaxy's, by
+// IRAM hash (jasystem_later.cpp).
 std::unique_ptr<Microcode> create_jasystem_later(Host&, std::uint32_t hash, const Options&);
-// The SDK's AX microcode (ax.cpp).
-std::unique_ptr<Microcode> create_ax(Host&, const Options&);
+// The SDK's AX microcode or its early version, by IRAM hash (ax.cpp).
+std::unique_ptr<Microcode> create_ax(Host&, std::uint32_t hash, const Options&);
 
 #if defined(__GNUC__)
 __attribute__((format(printf, 2, 3)))

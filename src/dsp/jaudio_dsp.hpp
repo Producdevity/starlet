@@ -13,10 +13,10 @@ namespace starlet::dsp {
 
 class JaudioDsp {
 public:
-    // Early: Luigi's Mansion's microcode. Jasystem: Super Mario Sunshine's. WindWaker,
-    // Pikmin2 and Galaxy (Super Mario Galaxy): the later JASystem microcode as those games
-    // upload it.
-    enum class Variant { Early, Jasystem, WindWaker, Pikmin2, Galaxy };
+    // Early: Luigi's Mansion's microcode, AnimalCrossing: Animal Crossing's. Jasystem: Super
+    // Mario Sunshine's. WindWaker, Pikmin2, TwilightPrincess and Galaxy (Super Mario Galaxy):
+    // the later JASystem microcode as those games upload it.
+    enum class Variant { Early, AnimalCrossing, Jasystem, WindWaker, Pikmin2, TwilightPrincess, Galaxy };
 
     // Jasystem's split of a block between two threads (jasystem.cpp). The voice side runs
     // where the block runs: voice fetch, decoding, filters, send gains and the voice
@@ -72,8 +72,9 @@ public:
     // Later variants: the active map of the 16 voices from group * 16 (voice 0 in bit 15),
     // and one voice of the table, rendered when its group's map selects it.
     void set_group_map(std::uint16_t group, std::uint16_t map);
-    // Galaxy: the main-memory address that sample addresses are relative to (command 14),
-    // and the render command's four-channel output words (zero for stereo).
+    // Galaxy: the main-memory address that sample addresses are relative to (command 14).
+    // Twilight Princess and Galaxy: the render command's four-channel output words (zero for
+    // stereo).
     void set_sample_base(std::uint32_t address);
     void set_four_channel(std::uint32_t front, std::uint32_t rear);
     void render_voice_at(std::uint32_t index);
@@ -98,11 +99,17 @@ private:
     using u32 = std::uint32_t;
     using s32 = std::int32_t;
 
-    bool early() const { return variant_ == Variant::Early; }
+    bool early() const { return variant_ == Variant::Early || variant_ == Variant::AnimalCrossing; }
+    // 5-byte AFC and the AFC reader's done and end-of-sample checks.
+    bool afc_checks() const { return variant_ != Variant::Early; }
     bool later() const {
-        return variant_ == Variant::WindWaker || variant_ == Variant::Pikmin2 || variant_ == Variant::Galaxy;
+        return variant_ == Variant::WindWaker || variant_ == Variant::Pikmin2 ||
+               variant_ == Variant::TwilightPrincess || variant_ == Variant::Galaxy;
     }
+    // Main-memory samples, no distortion filter.
     bool galaxy() const { return variant_ == Variant::Galaxy; }
+    // Effect-line moves, the ring through scratch, the rear effect buses and four-channel output.
+    bool galaxy_mix() const { return variant_ == Variant::TwilightPrincess || variant_ == Variant::Galaxy; }
     bool four_channel() const;
     s16 rs(u32 a) const { return static_cast<s16>(m_[a & 0xFFF]); }
     void ws(u32 a, s32 v) { m_[a & 0xFFF] = static_cast<u16>(v); }

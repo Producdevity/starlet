@@ -1,10 +1,12 @@
 // Mailbox protocol of the early JAudio DSP microcode that Luigi's Mansion uploads
-// (GLME01, 6112 bytes, IRAM hash 0x64d75375); the signal path is jaudio_dsp.cpp.
+// (GLME01, 6112 bytes, IRAM hash 0x64d75375), and Animal Crossing's (GAFE01, 6656 bytes,
+// 0xc94d7207); the signal path is jaudio_dsp.cpp.
 //
 // The microcode greets with 0x88881111. Commands are a header mail, whose bits 24-30 pick
 // the handler, and operands: 0x80 nop (1 mail), 0x81 setup (5: voice count, voice table,
 // render tables, ADPCM coefficients, effect lines), 0x82 frame (3: sub-frames and Q4.12
-// mixer level, left and right PCM buffers), 0x8B table load (2). Each is acked with
+// mixer level, left and right PCM buffers), 0x8B table load (2). Animal Crossing's 0x8A and
+// 0x8D take no operands and 0x8C (GBA key exchange, not modelled) one. Each is acked with
 // 0x80000000 | its handler's address, 0x62 + 2 * command; a frame is acked with its
 // sub-frame count instead, and 0x83 is not acked.
 // Inside a frame, each mail renders the next 80-sample sub-frame and raises the DSP
@@ -33,8 +35,9 @@ namespace {
 
 class JaudioEarly final : public Microcode {
 public:
-    JaudioEarly(Host& host, const Options& options)
-        : host_(host), inline_(options.render_inline), dsp_(host, JaudioDsp::Variant::Early, options) {}
+    JaudioEarly(Host& host, bool crossing, const Options& options)
+        : host_(host), inline_(options.render_inline), crossing_(crossing),
+          dsp_(host, crossing ? JaudioDsp::Variant::AnimalCrossing : JaudioDsp::Variant::Early, options) {}
     ~JaudioEarly() override {
         if (!worker_.joinable()) return;
         wait_idle();
@@ -45,7 +48,7 @@ public:
         }
         worker_.join();
     }
-    const char* name() const override { return "Jaudio (early)"; }
+    const char* name() const override { return crossing_ ? "Jaudio (Animal Crossing)" : "Jaudio (early)"; }
     void start() override {
         wait_idle();
         dsp_.reset();
@@ -57,7 +60,7 @@ public:
             subframe();
             return;
         }
-        if (words_.empty()) expected_ = length((value >> 24) & 0x7F);
+        if (words_.empty()) expected_ = length((value >> 24) & 0x7F, crossing_);
         words_.push_back(value);
         if (words_.size() < expected_) return;
         execute();
@@ -65,11 +68,13 @@ public:
     }
 
 private:
-    static std::size_t length(std::uint32_t opcode) {
+    static std::size_t length(std::uint32_t opcode, bool crossing) {
         switch (opcode) {
         case 0x01: return 5;
-        case 0x02: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0C: return 3;
-        case 0x0A: case 0x0B: return 2;
+        case 0x02: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return 3;
+        case 0x0C: return crossing ? 2 : 3;
+        case 0x0A: return crossing ? 1 : 2;
+        case 0x0B: return 2;
         default: return 1;
         }
     }
@@ -88,6 +93,10 @@ private:
         case 0x00:
         case 0x0B:
             break;
+        case 0x0A:
+        case 0x0D:
+            if (crossing_) break;
+            [[fallthrough]];
         default:
             if (!reported_) logf(host_, "DSP: Jaudio command %08x not modelled", words_[0]);
             reported_ = true;
@@ -151,7 +160,7 @@ private:
         cpu_blocked_.store(false);
     }
     Host& host_;
-    const bool inline_;
+    const bool inline_, crossing_;
     std::mutex mutex_;
     std::condition_variable wake_, idle_;
     // Sequentially consistent: a side sets its blocked flag, then checks the other's flag
@@ -168,8 +177,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<Microcode> create_jaudio_early(Host& host, const Options& options) {
-    return std::make_unique<JaudioEarly>(host, options);
+std::unique_ptr<Microcode> create_jaudio_early(Host& host, std::uint32_t hash, const Options& options) {
+    return std::make_unique<JaudioEarly>(host, hash == kAnimalCrossingHash, options);
 }
 
 } // namespace starlet::dsp

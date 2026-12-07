@@ -39,12 +39,15 @@ std::uint32_t microcode_hash(const std::uint8_t* iram, std::uint32_t size) {
 
 std::unique_ptr<Microcode> create_microcode(std::uint32_t hash, Host& host, const Options& options) {
     switch (hash) {
-    case kJaudioEarlyHash: return create_jaudio_early(host, options);
+    case kJaudioEarlyHash:
+    case kAnimalCrossingHash: return create_jaudio_early(host, hash, options);
     case kJasystemHash: return create_jasystem(host, options);
     case kWindWakerHash:
     case kPikmin2Hash:
+    case kTwilightPrincessHash:
     case kGalaxyHash: return create_jasystem_later(host, hash, options);
-    case kAxHash: return create_ax(host, options);
+    case kAxHash:
+    case kAxEarlyHash: return create_ax(host, hash, options);
     default: return nullptr;
     }
 }

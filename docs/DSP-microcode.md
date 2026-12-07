@@ -10,11 +10,14 @@ it builds on every host.
 | Microcode | IRAM hash | Model |
 |--|--|--|
 | Early JAudio, Luigi's Mansion (GLME01, 6112 bytes) | `64d75375` | `src/dsp/jaudio_early.cpp` |
+| Early JAudio, Animal Crossing (GAFE01, 6656 bytes) | `c94d7207` | `src/dsp/jaudio_early.cpp` |
 | JASystem, Super Mario Sunshine (GMSE01, 7392 bytes) | `9a483303` | `src/dsp/jasystem.cpp` |
 | Later JASystem, The Wind Waker (GZLE01, 7456 bytes) | `b7f560f5` | `src/dsp/jasystem_later.cpp` |
 | Later JASystem, Pikmin 2 (GPVE01, 7456 bytes) | `7d3da25c` | `src/dsp/jasystem_later.cpp` |
+| Later JASystem, Twilight Princess (GZ2E01, 7936 bytes) | `395266e1` | `src/dsp/jasystem_later.cpp` |
 | Later JASystem, Super Mario Galaxy (RMGE01, 7936 bytes) | `3591f8b3` | `src/dsp/jasystem_later.cpp` |
 | The SDK's AX library, Resident Evil 4 (GRBE08, 7936 bytes) | `3ea5d488` | `src/dsp/ax.cpp` |
+| Early AX, as MusyX uploads it, Mario Party 4 (GMPE01, 6624 bytes) | `64bc6168` | `src/dsp/ax.cpp` |
 
 Each model holds its own mail protocol. The JAudio models share the signal path in
 `src/dsp/jaudio_dsp.cpp`, which keeps the microcode's 4K-word data memory and its arithmetic.
@@ -58,7 +61,12 @@ bit-exact in gc-recomp's closed loop (`GCRT_DSP_LLE` with `GCRT_DSP_COMPARE`, do
 mails, interrupts, output and every DMA word match over 45 s from boot to the title. Sunshine's
 model is bit-exact the same way over 120 s from boot with Start and A pressed, sound from 6 s on:
 102,604 mails, 54,722 interrupts, 7.66 million output words and 58 million voice and other DMA
-words.
+words. Animal Crossing's model is bit-exact over the 8 s from boot that gc-recomp runs, with 5 voices: 483
+frames, 539,840 output and 243,456 voice words. Twilight Princess's model is bit-exact over 150 s from
+boot in real time (in virtual time the LLE stalls the game before its first command), with 1,729
+voices: 118,939 mails, 63,434 interrupts, 8.88 million output and 46.9 million voice and other
+DMA words. In 14 places one of the LLE's interrupts lands one to three frames later; the totals
+match.
 
 The Wind Waker's, Pikmin 2's and Super Mario Galaxy's models are checked with recordings from their
 source ports (`dsp-replay`, docs/DSP-replay.md). Every mail and interrupt matches, so the CPU input
@@ -76,6 +84,10 @@ equal after each list.
 Resident Evil 4's source port records the game's own lists (`RE4_DSP_RECORD`): 170 s of play in
 the village, and 150 s through a door load and a game over, matched 34,793 and 30,893 mails and
 915 MB and 749 MB of memory, all equal.
+The early AX model is bit-exact in Mario Party 4's closed loop over 30 s (5,879 mails, 20.7 million
+words), which plays no voice before the game stops for another reason. Its voices were matched
+with random lists after the game's own boot (`dsp-replay`): 10,000 lists, 17,300 sounding voices
+over every resampler, sample format and mixer control, 55 MB of memory equal.
 
 `tests/dsp` checks the protocols (greetings, command lengths, acks) and a synthetic workload whose
 main memory must match a fixed hash in both render modes.
