@@ -12,12 +12,14 @@
 //
 // Aurora trees differ in which commands they have, and share ids with different meanings:
 //   fork     bmdhacks/aurora 3fbacee (GLES backend): 0x38 is REQUEST_DEPTH_SNAPSHOT, no payload.
-//   upstream encounter/aurora, which grows over time: 5179721 has none of 0x38, 0x3b and 0x52;
-//            5794daa has 0x38 as SET_TEX_IMG_PTR (u8 map, u64 pointer), 0x3b and 0x52.
+//   upstream encounter/aurora, which grows over time: 3227d76 has 0x38 as REQUEST_DEPTH_SNAPSHOT;
+//            5179721 has none of 0x38, 0x3b and 0x52; 5794daa has 0x38 as SET_TEX_IMG_PTR
+//            (u8 map, u64 pointer), 0x3b and 0x52.
 // Each optional command is compiled in when GXAurora.h defines its macro, so the table follows
 // the tree the bridge is built against. STARLET_AURORA_UPSTREAM selects the host glue (the fork
-// owns its GL context through its render worker; upstream trees do not).
-#ifdef GX_AURORA_REQUEST_DEPTH_SNAPSHOT
+// owns its GL context through its render worker; upstream trees do not). Only the fork has a GL
+// device, lib/gl.
+#if __has_include("gl/gl_core.hpp")
 #define STARLET_AURORA_UPSTREAM 0
 #else
 #define STARLET_AURORA_UPSTREAM 1

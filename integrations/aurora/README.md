@@ -10,10 +10,10 @@ Two Aurora trees use it. Each has its own hooks patch and builds the bridge in p
 | encounter/aurora `5179721` (older upstream) | `aurora-hooks-upstream-5179721.patch` | as above |
 | bmdhacks/aurora `3fbacee` (GLES fork) | `aurora-hooks-gles-fork.patch` | Aurora's render worker owns it |
 
-The bridge reads the Aurora tree from `GXAurora.h`: the fork defines `GX_AURORA_REQUEST_DEPTH_SNAPSHOT`
-(id `0x38`); upstream trees do not. Each optional command (`SET_TEX_IMG_PTR` `0x38`, `LOAD_DISP_COPY_SRC`
+The bridge tells the fork from upstream trees by its GL device (`lib/gl/gl_core.hpp`), which only the
+fork has. Each optional command (`SET_TEX_IMG_PTR` `0x38`, `LOAD_DISP_COPY_SRC`
 `0x3b`, `SET_DRAWS_BLOCKING`, readbacks, `CLEAR`) is compiled in when its macro exists, so `5179721`
-(none of `0x38`, `0x3b`, `0x52`) and `5794daa` both build.
+(none of `0x38`, `0x3b`, `0x52`), `3227d76` (`0x38` is `REQUEST_DEPTH_SNAPSHOT`) and `5794daa` all build.
 `aurora_commands.hpp` lists every command id and payload size; the ids are `static_assert`ed
 against the header, so a renumbered command fails the build.
 
