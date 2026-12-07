@@ -8,6 +8,7 @@ Two Aurora trees use it. Each has its own hooks patch and builds the bridge in p
 |---|---|---|
 | encounter/aurora `5794daa` (WebGPU, Dawn stays linked) | `aurora-hooks-upstream.patch` | SDL-owned; a thread of the bridge owns it |
 | encounter/aurora `5179721` (older upstream) | `aurora-hooks-upstream-5179721.patch` | as above |
+| encounter/aurora `3227d76` (Dusklight's upstream pin) | `aurora-hooks-upstream-3227d76.patch` | as above |
 | bmdhacks/aurora `3fbacee` (GLES fork) | `aurora-hooks-gles-fork.patch` | Aurora's render worker owns it |
 
 The bridge tells the fork from upstream trees by its GL device (`lib/gl/gl_core.hpp`), which only the
@@ -38,7 +39,8 @@ Without `AURORA_STARLET_DIR` the hooks compile to nothing. With it, `AURORA_REND
 
 `AURORA_STARLET_VSYNC=1` sets swap interval 1; the default is 0.
 
-The game needs `aurora_starlet_note_write` in its `DC*Range` functions (see the guide).
+The game needs `aurora_starlet_note_write` in its `DC*Range` functions (see the guide), except on
+`3227d76`, whose patch reports them in Aurora.
 
 ## GLES fork
 

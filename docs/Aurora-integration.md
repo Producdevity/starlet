@@ -13,6 +13,7 @@ It has the bridge (`starlet_backend/`) and one Aurora patch per tree.
 |---|---|---|
 | encounter/aurora `5794daa` (upstream, WebGPU) | `aurora-hooks-upstream.patch` | RmlUi, drawn by Starlet |
 | encounter/aurora `5179721` (upstream, older) | `aurora-hooks-upstream-5179721.patch` | RmlUi, drawn by Starlet |
+| encounter/aurora `3227d76` (upstream, Dusklight's pin) | `aurora-hooks-upstream-3227d76.patch` | RmlUi, drawn by Starlet; ImGui runs but draws nothing |
 | bmdhacks/aurora `3fbacee` (OpenGL ES fork, Dusklight) | `aurora-hooks-gles-fork.patch` | RmlUi and ImGui keep working |
 
 Other upstream revisions need the patch applied by hand; the changes are listed below.
@@ -80,6 +81,8 @@ frame-start clear colour reaches the screen.
 
 Under Starlet the port has no ImGui and no texture replacement. Code that calls ImGui, including
 code in RmlUi screens, must check `ImGui::GetCurrentContext()` first.
+On `3227d76` the ImGui context exists and gets input and frames, so game code that reads it needs
+no check; its windows are not drawn. `aurora_get_available_backends()` lists only OpenGL ES there.
 
 ### RmlUi under Starlet
 
@@ -132,6 +135,9 @@ extern "C" void aurora_starlet_note_write(const void* pointer, unsigned size);
 void DCStoreRange(void* addr, u32 nBytes) { aurora_starlet_note_write(addr, nBytes); }
 // Same for DCFlushRange, DCFlushRangeNoSync, DCInvalidateRange, DCStoreRangeNoSync.
 ```
+
+Aurora `3227d76` defines these functions itself (`lib/dolphin/os/OSCache.cpp`); its patch reports the
+writes there, so the game needs no change.
 
 Where PC code replaced a console EFB path, branch on `AuroraConsoleEfb()` and take the console path
 when it is true. Under Starlet:
