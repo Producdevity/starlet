@@ -338,6 +338,9 @@ void rejected_inputs_and_limits() {
     Memory memory; Sink sink;
     { Decoder d(memory, sink); const std::uint8_t x[] = {0x08,0x78,0,0,0,0};
       require(d.feed({x,sizeof(x)}).error == Error::unsupported_register, "invalid VAT register rejected"); }
+    { Decoder d(memory, sink); const std::uint8_t x[] = {0x08,0x20,0,0,0,0x8f, 0x08,0x10,0,0,0,1, 0x08,0x00,0,0,0,0};
+      ok(d.feed({x,sizeof(x)}));
+      require(d.state().cp(0x20) == 0x8f && d.state().cp(0x10) == 1, "performance counter registers accepted"); }
     { Decoder d(memory, sink); require(d.write_u8(0x7f).error == Error::unknown_opcode, "unknown opcode rejected"); }
     { Decoder d(memory, sink); ok(d.write_u8(0x61)); require(d.finish().error == Error::truncated_command, "incomplete FIFO rejected at finish"); }
     { Decoder d(memory, sink); require(d.feed({nullptr,1}).error == Error::invalid_input, "null bytes rejected"); }

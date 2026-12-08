@@ -27,8 +27,11 @@ std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) |
            (std::uint32_t{p[2]} << 8) | p[3];
 }
+// 0x00, 0x10 and 0x20 select and clear the performance counters (GXSetVCacheMetric,
+// GXClearVCacheMetric, GXSetGPMetric): stored, no effect on drawing.
 bool supported_cp(std::uint8_t address) {
-    return address == 0x20 || address == 0x30 || address == 0x40 || address == 0x50 || address == 0x60 ||
+    return address == 0x00 || address == 0x10 || address == 0x20 || address == 0x30 || address == 0x40 ||
+           address == 0x50 || address == 0x60 ||
            (address >= 0x70 && address <= 0x97 && (address & 15) < 8) ||
            (address >= 0xa0 && address <= 0xbf);
 }
