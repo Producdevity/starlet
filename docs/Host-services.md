@@ -67,7 +67,11 @@ gets one line per event:
   `SDL_GAMECONTROLLERCONFIG` entry to add.
 
 A `Gamepad` is SDL's view: the 15 SDL 2.0.9 buttons by place (`south`, `east`, `west`, `north`
-are SDL's A, B, X, Y), raw stick axes with y down, triggers 0..32767.
+are SDL's A, B, X, Y), raw stick axes with y down, triggers 0..32767, and whether the mapping
+binds both axes of each stick (`left_stick_bound`, `right_stick_bound`). An unbound stick is
+absent; a bound one may be absent too, as muOS binds all four stick axes on every handheld, so a
+port takes the handheld's stick count from PortMaster's `ANALOG_STICKS` and lowers it for an
+unbound stick.
 
 ### GameCube layout
 

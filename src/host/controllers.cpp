@@ -25,6 +25,10 @@ unsigned face_mapped(unsigned button) {
 
 constexpr unsigned max_slots = 4;
 
+bool bound(SDL_GameController* controller, SDL_GameControllerAxis axis) {
+    return SDL_GameControllerGetBindForAxis(controller, axis).bindType != SDL_CONTROLLER_BINDTYPE_NONE;
+}
+
 Gamepad sample(SDL_GameController* controller) {
     Gamepad pad;
     pad.connected = true;
@@ -36,6 +40,9 @@ Gamepad sample(SDL_GameController* controller) {
     pad.right_y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY);
     pad.left_trigger = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     pad.right_trigger = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    // Read each sample: SDL can remap an open controller.
+    pad.left_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_LEFTX) && bound(controller, SDL_CONTROLLER_AXIS_LEFTY);
+    pad.right_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_RIGHTX) && bound(controller, SDL_CONTROLLER_AXIS_RIGHTY);
     return pad;
 }
 

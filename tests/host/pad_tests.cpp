@@ -437,6 +437,18 @@ int controllers() {
     const GameCubePad gc = to_gamecube(state, pikmin2_mapping());
     require(gc.buttons == (pad_button::a | pad_button::up | pad_button::z), "Pikmin 2's layout on the controller");
     require(gc.stick_x == 51 && gc.stick_y == 51 && gc.substick_y < 0 && gc.substick_x == 0, "Pikmin 2's sticks on the controller");
+    require(state.left_stick_bound && state.right_stick_bound, "both sticks bound");
+
+    // A one-stick handheld's mapping, applied to the open controller.
+    std::string one_stick = std::string(guid) + ",Starlet virtual pad,";
+    for (int i = 0; i < button_count; ++i) one_stick += std::string(buttons[i]) + ":b" + std::to_string(i) + ",";
+    one_stick += "leftx:a0,lefty:a1,righty:a3,lefttrigger:a4,righttrigger:a5,";
+    require(SDL_GameControllerAddMapping(one_stick.c_str()) >= 0, std::string("the remapping is accepted: ") + SDL_GetError());
+    pads.update();
+    require(pads.state(0).left_stick_bound && !pads.state(0).right_stick_bound, "a right stick missing an axis is unbound");
+    require(SDL_GameControllerAddMapping(mapping.c_str()) >= 0, "the full mapping returns");
+    pads.update();
+    require(pads.state(0).right_stick_bound, "the right stick is bound again");
 
     SDL_Joystick* second = nullptr;
     const int second_index = plug(second);

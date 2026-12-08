@@ -35,6 +35,9 @@ struct Gamepad {
     // -32768..32767, positive right and down.
     std::int16_t left_x = 0, left_y = 0, right_x = 0, right_y = 0;
     std::int16_t left_trigger = 0, right_trigger = 0;  // 0..32767
+    // Whether the mapping binds both axes of each stick. An unbound stick reads 0, so the
+    // handheld lacks it; a bound one may still be absent, as muOS binds all four axes everywhere.
+    bool left_stick_bound = false, right_stick_bound = false;
 };
 // Whether input is held; a trigger counts above trigger_threshold.
 bool pressed(const Gamepad& pad, Input input, std::int16_t trigger_threshold);
