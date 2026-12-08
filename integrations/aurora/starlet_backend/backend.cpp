@@ -457,6 +457,56 @@ GlContext& gl_context() {
 
 void post_on_gl(std::function<void()> task) { gl_context().thread.post(std::move(task)); }
 void run_on_gl(std::function<void()> task) { gl_context().thread.run(std::move(task)); }
+// Main thread, before the first frame: builds the listed programs the cache lacks behind a
+// progress bar, then leaves the builder to programs no list names. On Mali, builds beside the
+// running game stall its GL thread for up to seconds each (R36S, Mali-G31 r13p0).
+void prepare_programs(starlet::gx::GlesRenderer& renderer) {
+  auto s = renderer.program_builder();
+  while (s.running && !s.planned) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    s = renderer.program_builder();
+  }
+  if (s.running && s.to_build) {
+    const auto start = std::chrono::steady_clock::now();
+    Log.info("Preparing {} shaders", s.to_build);
+    auto& g = gl_context();
+    for (; s.running && !s.lists_done; s = renderer.program_builder()) {
+      // A quit stays queued for the game, which exits once the builder is in the background.
+      SDL_PumpEvents();
+      if (SDL_HasEvent(SDL_EVENT_QUIT)) {
+        break;
+      }
+      int width = 0, height = 0;
+      if (SDL_GetWindowSizeInPixels(g.window, &width, &height) && width > 0 && height > 0) {
+        const int bar_width = width * 3 / 4, bar_height = std::max(height / 40, 4);
+        const int x = (width - bar_width) / 2, y = (height - bar_height) / 2;
+        const int done = static_cast<int>(static_cast<std::int64_t>(bar_width) * s.finished / s.to_build);
+        run_on_gl([&] {
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+          glDisable(GL_SCISSOR_TEST);
+          glClearColor(0.f, 0.f, 0.f, 1.f);
+          glClear(GL_COLOR_BUFFER_BIT);
+          glEnable(GL_SCISSOR_TEST);
+          glScissor(x, y, bar_width, bar_height);
+          glClearColor(.25f, .25f, .25f, 1.f);
+          glClear(GL_COLOR_BUFFER_BIT);
+          if (done > 0) {
+            glScissor(x, y, done, bar_height);
+            glClearColor(1.f, 1.f, 1.f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+          }
+          glDisable(GL_SCISSOR_TEST);
+          SDL_GL_SwapWindow(g.window);
+        });
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    }
+    Log.info("Prepared {} of {} shaders in {:.1f} s ({} failed)", s.finished, s.to_build,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), s.failed);
+  }
+  renderer.build_programs_in_background();
+}
 #else
 void post_on_gl(std::function<void()> task) { gfx::render_worker::enqueue_work(std::move(task)); }
 void run_on_gl(std::function<void()> task) {
@@ -464,6 +514,18 @@ void run_on_gl(std::function<void()> task) {
   gfx::render_worker::synchronize();
 }
 #endif
+
+// The list a package ships beside the executable, then the one this device's runs add to.
+std::vector<std::string> program_lists(const std::string& cache) {
+  std::vector<std::string> lists;
+  std::error_code error;
+  const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+  if (!error) {
+    lists.push_back((executable.parent_path() / "programs.list").string());
+  }
+  lists.push_back(cache + "/programs.list");
+  return lists;
+}
 
 Backend* backend() {
   std::call_once(created, [] {
@@ -480,7 +542,7 @@ Backend* backend() {
     // Aurora's own renderer clips at the viewport; game scissors may reach past it.
     limits.direct.guard_band = starlet::gx::GuardBand::clip_to_viewport;
     limits.direct.program_cache = data_directory();
-    limits.direct.program_lists = {limits.direct.program_cache + "/programs.list"};
+    limits.direct.program_lists = program_lists(limits.direct.program_cache);
     std::unique_ptr<starlet::gx::GlesRenderer> renderer;
     std::string error;
     run_on_gl([&] {
@@ -506,6 +568,13 @@ Backend* backend() {
       return;
     }
     renderer->adopt_thread();
+#if STARLET_AURORA_UPSTREAM
+    try {
+      prepare_programs(*renderer);
+    } catch (const std::exception& e) {
+      Log.warn("Starlet could not prepare shaders: {}", e.what());
+    }
+#endif
     instance.store(new Backend(layout, static_cast<int>(size.x), std::move(renderer)));
     Log.info("Starlet draws the GX stream: frame {}x{}, game memory {} at {} bytes", size.x, layout.height,
              static_cast<const void*>(MEM1Start),

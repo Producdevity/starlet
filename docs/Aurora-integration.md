@@ -160,8 +160,11 @@ AURORA_RENDERER=starlet ./game
   fallback.
 - Stats are logged every 5 s (`[starlet] per frame:`, `stream per frame:`, `totals:`).
   `rejected`, `failed_copies` and `unmapped` are 0 in a clean run.
-- Shader cache: `<AuroraConfig::cachePath>/starlet/`. Missing programs build in the
-  background, and their draws are skipped until they are ready. Keep the cache between runs.
+- Shader cache: `<AuroraConfig::cachePath>/starlet/`. Keep it between runs and game updates: entries
+  are keyed by the exact shader sources and the driver. The programs of `programs.list` beside the
+  executable and in the cache directory that the cache lacks are built before the first frame,
+  behind a progress bar (upstream trees; `Preparing N shaders` in the log). Programs no list names
+  build in the background, and their draws are skipped until they are ready.
 - Upstream Aurora's Dawn path has no surface on KMS/DRM or the muOS SDL shim, so ports built on it
   have no non-Starlet renderer on those handhelds.
 
