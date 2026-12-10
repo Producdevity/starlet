@@ -5,9 +5,10 @@
 namespace starlet::gx {
 namespace {
 DrawStatus reject(DrawError error, const std::string& message) { return {error, message}; }
-unsigned texture_filter(const State& state, unsigned map) {
-    return (state.bp(static_cast<std::uint8_t>((map < 4 ? 0x80 : 0xa0) + map % 4)) >> 5) & 7;
+std::uint32_t texture_mode(const State& state, unsigned map) {
+    return state.bp(static_cast<std::uint8_t>((map < 4 ? 0x80 : 0xa0) + map % 4));
 }
+unsigned texture_filter(const State& state, unsigned map) { return (texture_mode(state, map) >> 5) & 7; }
 }
 
 namespace {
@@ -26,6 +27,25 @@ std::uint8_t wide_registers(const State& state) {
         if (wide(ra, 12)) bits |= 1u << (2 * i + 1);
     }
     return bits;
+}
+// Sampled maps whose LOD bias can change a texel: a nonzero bias with mipmaps or with
+// different minification and magnification filters.
+std::uint8_t biased_maps(const State& state) {
+    std::uint8_t biased = 0;
+    for (unsigned map = 0; map < 8; ++map) {
+        const auto mode = texture_mode(state, map);
+        if ((mode & 0x1fe00) && ((mode & 0x60) || ((mode >> 7) & 1) != ((mode >> 4) & 1))) biased |= 1u << map;
+    }
+    if (!biased) return 0;
+    const unsigned stages = ((state.bp(0x00) >> 10) & 15) + 1, lookups = (state.bp(0x00) >> 16) & 7;
+    const bool z_texture = (state.bp(0xf5) >> 2) & 3;
+    std::uint8_t sampled = 0;
+    for (unsigned i = 0; i < stages; ++i) {
+        const auto order = state.bp(static_cast<std::uint8_t>(0x28 + i / 2)) >> ((i & 1) * 12);
+        if ((order & 64) || (z_texture && i + 1 == stages)) sampled |= 1u << (order & 7);
+    }
+    for (unsigned i = 0; i < lookups && i < 4; ++i) sampled |= 1u << ((state.bp(0x27) >> (i * 6)) & 7);
+    return biased & sampled;
 }
 // GX_PTIDENTITY (post-transform rows 61-63) holds the identity, as GXInit loads it.
 bool identity_post(const State& state) {
@@ -133,7 +153,7 @@ struct NoDraws : CommandSink {
 }
 
 std::uint32_t direct_program_register_word(const State& state, DirectShading shading) {
-    return shading == DirectShading::fast ? wide_registers(state) : 0;
+    return shading == DirectShading::fast ? wide_registers(state) | std::uint32_t{biased_maps(state)} << 8 : 0;
 }
 
 bool direct_program_state(const std::vector<std::uint32_t>& words, State& state, VertexLayout& layout,
@@ -183,6 +203,8 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
         bp(0xe0 + 2 * i, color | (alpha << 12));
         bp(0xe1 + 2 * i, 0);
     }
+    for (unsigned map = 0; map < 8; ++map)
+        if (wide & (0x100u << map)) bp((map < 4 ? 0x80 : 0xa0) + map % 4, 0x220); // Any bias, with mipmaps.
     if (!ok) return false;
     state = decoder.state();
     layout = {};
@@ -254,6 +276,7 @@ DirectProgramResult plan_direct_program(const State& state, const VertexLayout& 
         p->constant_alpha = p->rgba6 && (state.bp(0x42) & 0x100);
         p->fog = fast_fog(state);
         p->affine = affine_coordinates(state, p->transform);
+        p->biased_maps = biased_maps(state) & p->maps;
         const bool vertex_fog = batched_options & batched_vertex_fog;
         if (vertex_fog && (!(p->fog & 7) || (p->fog & 16) || p->z_texture.op))
             return fail(DrawError::unsupported_state, "vertex fog needs fog without range adjustment or a Z texture");
@@ -262,7 +285,8 @@ DirectProgramResult plan_direct_program(const State& state, const VertexLayout& 
         if (!vertex) return fail(DrawError::transform, vertex.status.message);
         p->vertex = vertex.source;
         p->fragment = fast_fragment_source(p->tev, p->indirect, p->maps, p->early_depth, p->constant_alpha, batched, p->affine, p->fog,
-                                           wide_registers(state), p->z_texture, (batched_options & batched_zero_alpha) != 0, vertex_fog);
+                                           wide_registers(state), p->z_texture, (batched_options & batched_zero_alpha) != 0, vertex_fog,
+                                           p->biased_maps);
         return {{}, std::move(p)};
     }
     if (p->rgba6) {

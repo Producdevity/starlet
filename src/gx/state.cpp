@@ -207,11 +207,15 @@ void State::sync_dirty() const {
     }
 }
 
-std::uint64_t State::DrawRegisters::hash(bool batched) const {
-    return fold_lanes(lanes.data()) ^ (batched ? 0 : fold_lanes(lanes.data() + 4) * 0xd6e8feb86659fd93ull);
+std::uint64_t State::DrawRegisters::hash(bool batched, bool indirect) const {
+    auto sums = lanes;
+    if (!indirect) for (unsigned i = 6; i < 15; ++i) sums[i & 3] -= words[i] * register_coefficients[i];
+    return fold_lanes(sums.data()) ^ (batched ? 0 : fold_lanes(lanes.data() + 4) * 0xd6e8feb86659fd93ull);
 }
-bool State::DrawRegisters::matches(const DrawRegisters& other, bool batched) const {
-    return !std::memcmp(words.data(), other.words.data(), (batched ? 270 : words.size()) * sizeof(words[0]));
+bool State::DrawRegisters::matches(const DrawRegisters& other, bool batched, bool indirect) const {
+    const unsigned first = indirect ? 0 : 15, end = batched ? 270 : words.size();
+    return (indirect || !std::memcmp(words.data(), other.words.data(), 6 * sizeof(words[0]))) &&
+           !std::memcmp(words.data() + first, other.words.data() + first, (end - first) * sizeof(words[0]));
 }
 void State::draw_word(unsigned index, std::uint32_t value) const {
     auto& old = draw_registers_.words[index];

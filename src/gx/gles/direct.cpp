@@ -294,36 +294,38 @@ struct GlesDirect::Impl {
     // Converted indexed geometry resident in its own GL buffers; only the FIFO
     // bytes and source-span hashes stay on the CPU for validation.
     struct Geometry {
-        std::uint64_t hash = 0, key_hash = 0;
-        // Second word of the payload-and-key hash: a hit needs both words and the size.
-        std::uint64_t hash2 = 0;
+        // First, what every hit reads.
+        std::uint64_t hash = 0, key_hash = 0, key_hash2 = 0;
         // MemoryReader::write_epoch when every span was last found unchanged.
         std::uint64_t validated_epoch = 0;
-        std::vector<std::uint32_t> key;
-        std::vector<std::uint8_t> fifo;
-        struct Span { unsigned array; std::uint32_t base; std::size_t first, end; std::uint8_t native_unit; bool host_order;
-                      std::vector<std::uint8_t> bytes; std::uint64_t generation; };
-        std::vector<Span> spans;
-        StreamFormat format;
-        // Compared in full every frame once a source changed without a reported write.
-        bool volatile_data = false;
-        std::uint8_t phase = 0; // Frame offset of the entry's periodic full comparison.
-        std::uint32_t vertex_count = 0, index_count = 0;
-        bool short_indices = false;
-        // Loose entries own buffer and keep data for later packing; packed ones live in an arena.
-        GLuint buffer = 0;
-        std::int32_t arena = -1, base_vertex = 0;
-        std::uint32_t index_offset = 0, payload = 0;
-        std::vector<std::uint8_t> data;
         std::uint64_t segment = 0, inserted = 0;
-        std::size_t bytes = 0;
         // Display-list payload identity: unchanged while its source reports no write.
         // Set while the entry is the one geometry_pointers names for its source, key and size.
         const void* fifo_pointer = nullptr; // The payload's source key (MemoryReader::source_identity).
         std::uint64_t fifo_generation = 0;
+        GLuint buffer = 0;
+        std::int32_t arena = -1, base_vertex = 0;
+        std::uint32_t vertex_count = 0, index_count = 0;
+        std::uint32_t index_offset = 0, payload = 0;
+        StreamFormat format;
+        bool short_indices = false;
+        // Compared in full every frame once a source changed without a reported write.
+        bool volatile_data = false;
+        std::uint8_t phase = 0; // Frame offset of the entry's periodic full comparison.
+        bool kept = false; // Enough later frames drew it to count as reused (source_hit).
         // Object-space position bounds (min xyz, max xyz) of single-matrix geometry.
         bool boxed = false;
         std::array<float, 6> box{};
+        struct Span { unsigned array; std::uint32_t base; std::size_t first, end; std::uint8_t native_unit; bool host_order;
+                      std::vector<std::uint8_t> bytes; std::uint64_t generation; };
+        std::vector<Span> spans;
+        // Second word of the payload-and-key hash: a hit needs both words and the size.
+        std::uint64_t hash2 = 0;
+        std::vector<std::uint32_t> key;
+        std::vector<std::uint8_t> fifo;
+        // Loose entries own buffer and keep data for later packing; packed ones live in an arena.
+        std::vector<std::uint8_t> data;
+        std::size_t bytes = 0;
         // Large meshes also keep bounds per run of consecutive triangles, so draws
         // submit only the runs inside the clip volume.
         // Indices [first, first + count) referencing vertices [low, high].
@@ -359,6 +361,7 @@ struct GlesDirect::Impl {
     };
     std::unordered_map<SourceKey, std::list<Geometry>::iterator, SourceKeyHash> geometry_pointers;
     struct ConvertedGeometry {
+        std::size_t bytes = 0;
         std::vector<std::uint32_t> key;
         std::vector<std::uint8_t> fifo;
         std::uint64_t generation = 0;
@@ -375,7 +378,7 @@ struct GlesDirect::Impl {
     };
     std::vector<StreamPage> stream_pages;
     std::int32_t open_stream_page = -1;
-    std::vector<std::uint8_t> dynamic_vertices;
+    UniformBytes dynamic_vertices;
     void seal_stream_page() {
         if (open_stream_page < 0) return;
         auto& page = stream_pages[open_stream_page];
@@ -414,7 +417,9 @@ struct GlesDirect::Impl {
     std::size_t converted_bytes = 0;
     // Sources whose new entries are not reused in later frames, such as a model's list drawn
     // from vertex arrays the CPU rewrites at another address every frame, are streamed.
-    struct SourceUse { std::uint64_t inserted = 0, hit = 0; std::uint8_t unreused = 0; };
+    // reused counts the later frames that drew the source's newest entry.
+    struct SourceUse { std::uint64_t inserted = 0, hit = 0; std::uint8_t reused = 0, unreused = 0; };
+    static constexpr unsigned reused_frames = 4;
     std::unordered_map<const void*, SourceUse> source_uses;
     // Payloads without a source identity, by content hash and the frame last seen. They are
     // cached once their content shows up again; vertices a port rewrites with new content for
@@ -441,12 +446,12 @@ struct GlesDirect::Impl {
     static constexpr std::size_t binding_alignment = 64;
     static std::size_t align_binding(std::size_t offset) { return (offset + binding_alignment - 1) & ~(binding_alignment - 1); }
     GeometryDraw stream_geometry(ConvertedGeometry& entry, const StreamFormat& format) {
-        const auto& converted = entry.stream.vertices();
         const auto& elements = entry.stream.indices();
-        const auto count = converted.size() / format.stride;
+        const auto count = entry.stream.moving().size() / format.moving_stride();
         const bool short_indices = count <= 65535;
         if (entry.page < 0 || (entry.stream.changed_columns() & ~3u)) {
             release_stream(entry);
+            const auto& converted = entry.stream.vertices();
             const auto index_bytes = elements.size() * (short_indices ? 2 : 4);
             const auto payload = ((converted.size() + 3) & ~std::size_t{3}) + index_bytes;
             if (open_stream_page >= 0 && stream_pages[open_stream_page].capacity + payload > (1u << 20)) seal_stream_page();
@@ -476,14 +481,12 @@ struct GlesDirect::Impl {
             stats.static_stream_bytes += payload;
         }
         if (entry.dynamic_segment != segment || (entry.stream.changed_columns() & 3u)) {
-            const auto stride = 12u + format.normal_vectors * 12u;
-            dynamic_vertices.resize(align_binding(dynamic_vertices.size()));
-            entry.dynamic_offset = static_cast<std::uint32_t>(dynamic_vertices.size());
-            dynamic_vertices.resize(dynamic_vertices.size() + count * stride);
-            for (std::size_t i = 0; i < count; ++i)
-                std::memcpy(dynamic_vertices.data() + entry.dynamic_offset + i * stride, converted.data() + i * format.stride, stride);
+            const auto& moving = entry.stream.moving();
+            entry.dynamic_offset = static_cast<std::uint32_t>(align_binding(dynamic_vertices.size()));
+            dynamic_vertices.resize(entry.dynamic_offset + moving.size());
+            std::memcpy(dynamic_vertices.data() + entry.dynamic_offset, moving.data(), moving.size());
             entry.dynamic_segment = segment;
-            stats.vertex_bytes += count * stride;
+            stats.vertex_bytes += moving.size();
         }
         return {stream_pages[entry.page].buffer, format, 0, entry.index_offset, short_indices, true,
                 entry.static_offset, entry.dynamic_offset};
@@ -513,7 +516,8 @@ struct GlesDirect::Impl {
     };
     struct StateGroups { std::uint64_t raster = 0, textures = 0, tev = 0; };
     struct DrawStateRecord {
-        std::uint32_t raster = 0, textures = 0;
+        std::uint32_t raster = 0;
+        const DirectTextureState* textures = nullptr;
         TevUniforms tev;
         StateGroups groups;
         bool expanded = false;
@@ -545,9 +549,10 @@ struct GlesDirect::Impl {
         std::vector<Record> records;
         std::vector<DrawStateRecord> states;
         std::vector<DirectRasterState> raster_states;
-        std::vector<DirectTextureState> texture_states;
+        std::vector<std::shared_ptr<const void>> plans;
         std::vector<Run> runs;
-        std::vector<std::uint8_t> vertices, dynamic_vertices;
+        std::vector<std::uint8_t> vertices;
+        UniformBytes dynamic_vertices;
         UniformBytes uniforms;
         std::vector<std::uint32_t> indices;
         bool drop = false;
@@ -635,26 +640,26 @@ struct GlesDirect::Impl {
     std::vector<Record> records;
     std::vector<DrawStateRecord> states;
     std::vector<DirectRasterState> raster_states;
-    std::vector<DirectTextureState> texture_states;
+    // Plans the caches dropped; recorded draws may still point at them.
+    std::vector<std::shared_ptr<const void>> retired_plans;
+    template<class T> void replace_plan(std::shared_ptr<const T>& plan, std::shared_ptr<const T> next) {
+        if (plan) retired_plans.push_back(std::move(plan));
+        plan = std::move(next);
+    }
     DrawStateView state_view(std::uint32_t index) const {
         const auto& entry = states[index];
-        return {raster_states[entry.raster], texture_states[entry.textures], entry.tev};
+        return {raster_states[entry.raster], *entry.textures, entry.tev};
     }
     struct SnapshotSlot { std::uint64_t segment = 0, group = 0; std::uint32_t index = 0; bool expanded = false; };
     std::array<SnapshotSlot, 512> raster_snapshots;
-    std::array<SnapshotSlot, 2048> texture_snapshots;
-    template<class T, std::size_t N>
-    std::uint32_t snapshot_group(std::array<SnapshotSlot, N>& slots, std::vector<T>& values,
-                                 std::uint64_t id, const T& value, bool expanded = false) {
-        auto& slot = slots[(id ^ (expanded ? (std::uint64_t{1} << 63) : 0)) % N];
+    std::uint32_t snapshot_raster(std::uint64_t id, const DirectRasterState& value, bool expanded) {
+        auto& slot = raster_snapshots[(id ^ (expanded ? (std::uint64_t{1} << 63) : 0)) % raster_snapshots.size()];
         if (slot.segment == segment && slot.group == id && slot.expanded == expanded) return slot.index;
-        const auto index = static_cast<std::uint32_t>(values.size());
-        values.push_back(value);
-        if constexpr (std::is_same_v<T, DirectRasterState>) {
-            if (expanded) values.back().raster.cull = 0;
-            ++stats.raster_snapshots;
-        } else ++stats.texture_snapshots;
-        stats.state_snapshot_bytes += sizeof(T);
+        const auto index = static_cast<std::uint32_t>(raster_states.size());
+        raster_states.push_back(value);
+        if (expanded) raster_states.back().raster.cull = 0;
+        ++stats.raster_snapshots;
+        stats.state_snapshot_bytes += sizeof(DirectRasterState);
         slot = {segment, id, index, expanded};
         return index;
     }
@@ -664,33 +669,47 @@ struct GlesDirect::Impl {
         std::uint64_t hash = 0, id = 0;
         TextureCmprModel cmpr{};
         std::array<std::uint32_t, N> words{};
-        Result result;
-        bool valid = false;
+        std::shared_ptr<const Result> result;
     };
     std::array<GroupPlan<DirectRasterState, 32>, 256> raster_plans;
     std::array<GroupPlan<DirectTextureState, 160>, 1024> texture_plans;
     template<class Result, std::size_t N, std::size_t Entries, class Build>
     DrawStatus group_plan(std::array<GroupPlan<Result, N>, Entries>& cache,
-                          TextureCmprModel cmpr, const std::array<std::uint32_t, N>& words, Result& out, Build build,
+                          TextureCmprModel cmpr, const std::array<std::uint32_t, N>& words, std::shared_ptr<const Result>& out, Build build,
                           std::uint64_t& hits, std::uint64_t& id) {
         std::uint64_t hash = 0;
         for (auto word : words) hash = (hash ^ word) * 0x100000001b3ull;
         auto& entry = cache[hash % cache.size()];
-        if (entry.valid && entry.hash == hash && entry.cmpr == cmpr && entry.words == words) {
-            out = entry.result;
+        if (entry.result && entry.hash == hash && entry.cmpr == cmpr && entry.words == words) {
+            replace_plan(out, entry.result);
             id = entry.id;
             ++hits;
             return {};
         }
-        const auto status = build(out);
+        const auto result = std::make_shared<Result>();
+        const auto status = build(*result);
         if (status) {
-            entry.valid = true; entry.hash = hash; entry.cmpr = cmpr;
-            entry.words = words; entry.result = out;
+            entry.hash = hash; entry.cmpr = cmpr; entry.words = words;
+            replace_plan<Result>(entry.result, result);
+            replace_plan<Result>(out, result);
             id = entry.id = next_state_group++;
         }
         return status;
     }
-    DrawStatus grouped_state(const State& state, const Program& program, TextureCmprModel cmpr, DirectDrawState& out, StateGroups& groups) {
+    struct StatePlan {
+        const Program* program = nullptr;
+        std::uint64_t hash = 0, segment = 0, used = 0;
+        TextureCmprModel cmpr{};
+        State::DrawRegisters registers;
+        std::shared_ptr<const DirectRasterState> raster;
+        std::shared_ptr<const DirectTextureState> textures;
+        TevUniforms tev;
+        StateGroups groups;
+        std::uint32_t index = 0;
+        bool expanded = false;
+    };
+    std::array<std::array<StatePlan, 2>, 2048> state_plans;
+    DrawStatus grouped_state(const State& state, const Program& program, TextureCmprModel cmpr, StatePlan& out) {
         std::array<std::uint32_t, 32> raster{};
         unsigned n = 0;
         for (unsigned i = 0; i < 6; ++i) raster[n++] = state.xf(0x101a + i);
@@ -701,9 +720,9 @@ struct GlesDirect::Impl {
         raster[n++] = state.bp(0xf4); raster[n++] = state.bp(0xf5); raster[n++] = state.efb().height;
         raster[n++] = program.plan->fast | (program.plan->rgba6 << 1) | (program.plan->early_depth << 2) |
                       (program.plan->needs_fetch << 3) | (program.plan->fog << 4);
-        auto status = group_plan(raster_plans, TextureCmprModel{}, raster, static_cast<DirectRasterState&>(out),
+        auto status = group_plan(raster_plans, TextureCmprModel{}, raster, out.raster,
             [&](auto& result) { return plan_direct_raster(state, *program.plan, result, limits.guard_band, limits.fractional_viewport); },
-            stats.raster_plan_hits, groups.raster);
+            stats.raster_plan_hits, out.groups.raster);
         if (!status) return status;
         std::array<std::uint32_t, 160> textures{};
         n = 0;
@@ -740,28 +759,20 @@ struct GlesDirect::Impl {
             textures[n++] = plan.maps & (1u << i) ? extent.width | (std::uint32_t{extent.height} << 16) : 0;
         }
         out.tev = capture_tev_uniforms(state);
-        groups.tev = next_state_group++;
-        return group_plan(texture_plans, cmpr, textures, static_cast<DirectTextureState&>(out),
-            [&](auto& result) { return plan_direct_textures(state, *program.plan, cmpr, result); }, stats.texture_plan_hits, groups.textures);
+        out.groups.tev = next_state_group++;
+        return group_plan(texture_plans, cmpr, textures, out.textures,
+            [&](auto& result) { return plan_direct_textures(state, *program.plan, cmpr, result); }, stats.texture_plan_hits, out.groups.textures);
     }
-    struct StatePlan {
-        const Program* program = nullptr;
-        std::uint64_t hash = 0, segment = 0;
-        TextureCmprModel cmpr{};
-        State::DrawRegisters registers;
-        DirectDrawState state;
-        StateGroups groups;
-        std::uint32_t index = 0;
-        bool expanded = false;
-    };
-    std::array<StatePlan, 2048> state_plans;
     DrawStatus plan_state(const State& state, const Program& program, TextureCmprModel cmpr, std::uint32_t& index,
                           bool expanded = false) {
         const auto& registers = state.draw_registers();
-        const auto hash = registers.hash(true);
-        auto& cached = state_plans[(hash ^ (reinterpret_cast<std::uintptr_t>(&program) >> 4)) % state_plans.size()];
-        if (cached.program == &program && cached.hash == hash && cached.cmpr == cmpr &&
-            registers.matches(cached.registers, true)) {
+        const bool indirect = program.plan->indirect.lookup_mask;
+        const auto hash = registers.hash(true, indirect);
+        auto& ways = state_plans[(hash ^ (reinterpret_cast<std::uintptr_t>(&program) >> 4)) % state_plans.size()];
+        const auto holds = [&](const StatePlan& s) { return s.program == &program && s.hash == hash && s.cmpr == cmpr; };
+        auto& cached = ways[holds(ways[0]) ? 0 : holds(ways[1]) ? 1 : ways[0].used > ways[1].used];
+        cached.used = ++sequence;
+        if (holds(cached) && registers.matches(cached.registers, true, indirect)) {
             ++stats.state_hits;
             const bool same_regular = !std::memcmp(registers.words.data() + 270, cached.registers.words.data() + 270, 32);
             if (cached.segment == segment && cached.expanded == expanded && (program.plan->batched || same_regular)) {
@@ -770,7 +781,7 @@ struct GlesDirect::Impl {
                 return {};
             }
             if (!program.plan->batched && !same_regular) {
-                cached.state.tev = capture_tev_uniforms(state);
+                cached.tev = capture_tev_uniforms(state);
                 cached.groups.tev = next_state_group++;
             }
             if (!same_regular) {
@@ -780,18 +791,14 @@ struct GlesDirect::Impl {
         } else {
             ++stats.state_misses;
             cached.program = nullptr;
-            cached.state = {};
-            const auto status = grouped_state(state, program, cmpr, cached.state, cached.groups);
+            const auto status = grouped_state(state, program, cmpr, cached);
             if (!status) return status;
             cached.program = &program; cached.hash = hash; cached.cmpr = cmpr;
             cached.registers = registers;
         }
         index = static_cast<std::uint32_t>(states.size());
-        const auto raster = snapshot_group(raster_snapshots, raster_states, cached.groups.raster,
-                                            static_cast<const DirectRasterState&>(cached.state), expanded);
-        const auto textures = snapshot_group(texture_snapshots, texture_states, cached.groups.textures,
-                                              static_cast<const DirectTextureState&>(cached.state));
-        states.push_back({raster, textures, cached.state.tev, cached.groups, expanded});
+        const auto raster = snapshot_raster(cached.groups.raster, *cached.raster, expanded);
+        states.push_back({raster, cached.textures.get(), cached.tev, cached.groups, expanded});
         stats.state_snapshot_bytes += sizeof(DrawStateRecord);
         ++stats.state_plans;
         cached.segment = segment; cached.index = index; cached.expanded = expanded;
@@ -803,7 +810,8 @@ struct GlesDirect::Impl {
     struct { bool valid = false; std::uint64_t bp = 0, cp = 0, xf = 0; std::uint32_t registers = 0; std::uint8_t vat = 0;
              Program* program = nullptr; std::uint8_t latch = 0; } last_program;
     struct { bool valid = false; std::uint64_t bp = 0; std::uint32_t word = 0; } last_registers;
-    struct { bool valid = false; std::uint64_t bp = 0, xf = 0, segment = 0; const Program* program = nullptr; std::uint32_t index = 0; } last_state;
+    struct { bool valid = false; std::uint64_t bp = 0, xf = 0, segment = 0; const Program* program = nullptr; std::uint32_t index = 0;
+             TextureCmprModel cmpr{}; } last_state;
     struct { bool valid = false; std::uint64_t memory = 0, registers = 0, indices = 0, segment = 0, latch = 0; const Program* program = nullptr;
              bool full = false; Blocks blocks; std::array<std::uint32_t, 3> latches{}; } last_uniform;
     // The XF's latched normal, binormal and tangent: components held (0, 3 or 9), values and
@@ -1157,6 +1165,13 @@ struct GlesDirect::Impl {
         if (normal) std::memcpy(uniforms.data() + at + 48, rows + 3, 48);
         else std::memset(uniforms.data() + at + 48, 0, 48);
     }
+    bool same_state(std::uint32_t a, std::uint32_t b) const {
+        if (a == b) return true;
+        const auto& x = states[a]; const auto& y = states[b];
+        return x.expanded == y.expanded && x.tev == y.tev &&
+               (x.raster == y.raster || x.groups.raster == y.groups.raster || raster_states[x.raster] == raster_states[y.raster]) &&
+               (x.textures == y.textures || *x.textures == *y.textures);
+    }
     // Adds the draw as an instance of the previous record when both draw the same resident
     // geometry with the same program, state, textures, latches and GXTransform and GXPost
     // blocks, and their packed rows differ only in the position and normal matrix. The
@@ -1174,13 +1189,7 @@ struct GlesDirect::Impl {
         const auto index = static_cast<std::uint32_t>(records.size() - 1);
         const bool grouped = instance_group.open && instance_group.record == index;
         // Games rewrite unchanged state between draws: a new plan with the same content is the same state.
-        const auto& before = states[last.state];
-        const auto& after = states[last_state.index];
-        const bool same_state = last.state == last_state.index ||
-            (!std::memcmp(&raster_states[before.raster], &raster_states[after.raster], sizeof(DirectRasterState)) &&
-             !std::memcmp(&texture_states[before.textures], &texture_states[after.textures], sizeof(DirectTextureState)) &&
-             !std::memcmp(&before.tev, &after.tev, sizeof(TevUniforms)));
-        if (!last.resident || !(last.program == &p || (grouped && last.program == p.instanced)) || !same_state ||
+        if (!last.resident || !(last.program == &p || (grouped && last.program == p.instanced)) || !same_state(last.state, last_state.index) ||
             last.textures != last_textures.textures || last.samplers != last_textures.samplers || last.latches != latches ||
             last.geometry.buffer != geometry.buffer || last.geometry.base_vertex != geometry.base_vertex ||
             last.geometry.index_offset != geometry.index_offset || last.geometry.short_indices != geometry.short_indices ||
@@ -1336,7 +1345,7 @@ struct GlesDirect::Impl {
                 if (other->instanced == oldest->get()) other->instanced = nullptr;
             }
             if (batch.program == oldest->get()) batch.valid = false;
-            for (auto& cached : state_plans) if (cached.program == oldest->get()) cached.program = nullptr;
+            for (auto& ways : state_plans) for (auto& cached : ways) if (cached.program == oldest->get()) cached.program = nullptr;
             forget_program(oldest->get());
             // Queued segments may still draw with it; the GL thread deletes it after them.
             std::shared_ptr<Program> retired(oldest->release());
@@ -2020,12 +2029,11 @@ struct GlesDirect::Impl {
             converted_geometry.clear(); converted_bytes = 0;
         }
         auto& entry = converted_geometry[{identity.key, geometry_key_hash, draw.vertices.size}];
-        const auto bytes = [&] { return entry.stream.bytes() + entry.fifo.capacity() + entry.key.capacity() * 4 + sizeof(ConvertedGeometry); };
-        const auto old_bytes = entry.generation ? bytes() : 0;
         if (entry.key != geometry_key ||
             ((entry.generation != identity.generation || frame % 64 == 0) &&
              (entry.fifo.size() != draw.vertices.size || std::memcmp(entry.fifo.data(), draw.vertices.data, draw.vertices.size)))) {
             release_stream(entry);
+            converted_bytes -= entry.bytes;
             entry = {};
             entry.key = geometry_key;
             entry.fifo.assign(draw.vertices.data, draw.vertices.data + draw.vertices.size);
@@ -2039,7 +2047,10 @@ struct GlesDirect::Impl {
         StreamResult before;
         if (verify) before = append_stream_vertices(state, draw, memory, format, before_vertices, before_indices, 0);
         const auto result = entry.stream.update(state, draw, memory, format);
-        converted_bytes = converted_bytes - old_bytes + bytes();
+        if (!entry.bytes) {
+            entry.bytes = entry.stream.bytes() + entry.fifo.capacity() + entry.key.capacity() * 4 + sizeof(ConvertedGeometry);
+            converted_bytes += entry.bytes;
+        }
         if (!result) return result;
         if (entry.stream.changed_columns()) ++stats.stream_updates;
         else ++stats.stream_reuses;
@@ -2104,20 +2115,21 @@ struct GlesDirect::Impl {
         const auto found = geometry_pointers.find({source.key, geometry_key_hash, draw.vertices.size});
         if (found == geometry_pointers.end()) return nullptr;
         const auto entry = found->second;
-        if (entry->fifo_generation != source.generation || entry->key != geometry_key) return nullptr;
+        if (entry->fifo_generation != source.generation || entry->key_hash2 != geometry_key_hash2) return nullptr;
         // The periodic full comparison also covers list bytes rewritten without a reported write.
-        if (((frame + entry->phase) & full_check_period) == 0 && std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size))
+        if (((frame + entry->phase) & full_check_period) == 0 &&
+            (entry->key != geometry_key || std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)))
             return nullptr;
-        const auto index = geometry_index.equal_range(entry->hash);
-        for (auto at = index.first; at != index.second; ++at) if (at->second == entry) return validate_geometry(at, memory, entry->hash);
-        return nullptr;
+        return validate_geometry(entry, memory);
     }
-    // Two inserts for a source in later frames, each without a hit in between, stream it;
-    // it is tried again once every 64 frames.
+    // Two inserts for a source in later frames, each reused in fewer than four frames, stream it:
+    // a GL buffer costs more than streaming the few draws that would share it;
+    // it is tried again after 64 frames, then after twice as many each time, up to 2048.
     bool unreused_source() const {
         if (!source.generation) return false;
         const auto found = source_uses.find(source.key);
-        return found != source_uses.end() && found->second.unreused >= 2 && frame - found->second.inserted < 64;
+        if (found == source_uses.end() || found->second.unreused < 2) return false;
+        return frame - found->second.inserted < (64u << std::min(found->second.unreused - 2, 5));
     }
     bool sourceless_repeat(std::uint64_t hash) {
         if (source.generation) return true;
@@ -2130,24 +2142,27 @@ struct GlesDirect::Impl {
         found->second = frame;
         return !added;
     }
-    void source_hit() {
-        if (!source.generation) return;
+    void source_hit(Geometry& entry) {
+        if (entry.kept || !source.generation) return;
         const auto found = source_uses.find(source.key);
-        if (found != source_uses.end()) found->second.hit = frame;
+        if (found == source_uses.end()) return;
+        auto& use = found->second;
+        if (entry.inserted != use.inserted || use.hit == frame || use.inserted == frame) return;
+        use.hit = frame;
+        entry.kept = ++use.reused >= reused_frames;
     }
     void source_inserted() {
         if (!source.generation) return;
         if (source_uses.size() > 4096) source_uses.clear();
         auto& use = source_uses[source.key];
         if (use.inserted && use.inserted < frame) {
-            if (use.hit < use.inserted) { if (use.unreused < 255) ++use.unreused; }
+            if (use.reused < reused_frames) { if (use.unreused < 255) ++use.unreused; }
             else use.unreused = 0;
+            use.reused = 0;
         }
         use.inserted = frame;
     }
-    Geometry* validate_geometry(std::unordered_multimap<std::uint64_t, std::list<Geometry>::iterator>::iterator it,
-                                MemoryReader& memory, std::uint64_t hash) {
-        const auto entry = it->second;
+    Geometry* validate_geometry(std::list<Geometry>::iterator entry, MemoryReader& memory) {
         bool valid = true;
         const bool full = entry->volatile_data || ((frame + entry->phase) & full_check_period) == 0;
         const auto epoch = full ? 0 : memory.write_epoch();
@@ -2158,9 +2173,9 @@ struct GlesDirect::Impl {
         }
         if (!valid) {
             if (unstable_geometry.size() > 4096) unstable_geometry.clear();
-            auto& changes = unstable_geometry[hash];
+            auto& changes = unstable_geometry[entry->hash];
             if (changes < 255) ++changes;
-            erase_geometry(it);
+            erase_geometry(entry);
             return nullptr;
         }
         geometries.splice(geometries.begin(), geometries, entry);
@@ -2176,10 +2191,10 @@ struct GlesDirect::Impl {
             // Two 64-bit hashes and the size name the payload; the entry's own bytes confirm it once per period.
             if (((frame + entry->phase) & full_check_period) == 0 &&
                 (entry->key != geometry_key || std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size))) {
-                erase_geometry(it);
+                erase_geometry(entry);
                 return nullptr;
             }
-            const auto found = validate_geometry(it, memory, hash);
+            const auto found = validate_geometry(entry, memory);
             // The compared bytes now stand for the payload's source at its current generation.
             if (found && source.generation) name_geometry(entry);
             return found;
@@ -2202,11 +2217,12 @@ struct GlesDirect::Impl {
         g.fifo_pointer = nullptr;
     }
     // Pending records may still name the entry, so its buffers retire after the segment.
-    void erase_geometry(std::unordered_multimap<std::uint64_t, std::list<Geometry>::iterator>::iterator it) {
-        unname_geometry(*it->second);
-        stats.geometry_bytes -= it->second->bytes;
-        retired_geometries.splice(retired_geometries.end(), geometries, it->second);
-        geometry_index.erase(it);
+    void erase_geometry(std::list<Geometry>::iterator entry) {
+        const auto range = geometry_index.equal_range(entry->hash);
+        for (auto it = range.first; it != range.second; ++it) if (it->second == entry) { geometry_index.erase(it); break; }
+        unname_geometry(*entry);
+        stats.geometry_bytes -= entry->bytes;
+        retired_geometries.splice(retired_geometries.end(), geometries, entry);
     }
     void delete_geometry(Geometry& g) {
         if (g.arena < 0) {
@@ -2312,10 +2328,7 @@ struct GlesDirect::Impl {
         if (sparsest == arenas.size() || capacity < (8u << 20) || capacity < 2 * live) return;
         for (auto it = geometries.begin(); it != geometries.end();) {
             const auto next = std::next(it);
-            if (it->arena == static_cast<std::int32_t>(sparsest) && it->segment != segment) {
-                const auto range = geometry_index.equal_range(it->hash);
-                for (auto entry = range.first; entry != range.second; ++entry) if (entry->second == it) { erase_geometry(entry); break; }
-            }
+            if (it->arena == static_cast<std::int32_t>(sparsest) && it->segment != segment) erase_geometry(it);
             it = next;
         }
     }
@@ -2358,7 +2371,8 @@ struct GlesDirect::Impl {
                               const StreamFormat& format, const StreamResult& result) {
         if (!spans.viewed) return nullptr;
         Geometry g;
-        g.hash = hash; g.hash2 = draw_hash2; g.key = geometry_key; g.key_hash = geometry_key_hash; g.format = format;
+        g.hash = hash; g.hash2 = draw_hash2; g.key = geometry_key; g.key_hash = geometry_key_hash;
+        g.key_hash2 = geometry_key_hash2; g.format = format;
         g.fifo.assign(draw.vertices.data, draw.vertices.data + draw.vertices.size);
         g.vertex_count = result.vertices; g.index_count = result.indices;
         for (unsigned a = 0; a < 12; ++a) {
@@ -2438,8 +2452,7 @@ struct GlesDirect::Impl {
         while (geometries.size() > limits.geometries || stats.geometry_bytes > limits.geometry_bytes) {
             const auto last = std::prev(geometries.end());
             if (last->segment == segment) return; // Still named by pending records.
-            const auto range = geometry_index.equal_range(last->hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second == last) { erase_geometry(it); break; }
+            erase_geometry(last);
         }
     }
     static std::array<float, 6> bounds(const std::uint8_t* records, std::size_t count, std::size_t stride) {
@@ -2843,16 +2856,21 @@ struct GlesDirect::Impl {
             cache = cached || (!unreused_source() && !unstable(hash = geometry_hash(draw)));
             if (cache && !cached) cached = find_geometry(draw, memory, hash);
             if (cache && !cached && !sourceless_repeat(hash)) cache = false;
-            if (cached) source_hit();
+            if (cached) source_hit(*cached);
             if (cached && cached->boxed && outside_clip(state, state.matrix_index(0), cached->box)) { ++stats.culled_draws; warm(p); return; }
         }
-        std::uint32_t planned_index;
-        const auto status = plan_state(state, p, cmpr, planned_index);
-        if (!status) {
-            if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory)) { ++stats.culled_draws; return; }
-            throw std::runtime_error(status.message);
+        if (last_state.valid && last_state.bp == state.bp_revision() && last_state.xf == state.xf_register_revision() &&
+            last_state.segment == segment && last_state.program == &p && last_state.cmpr == cmpr) {
+            ++stats.state_hits; ++stats.state_reuses;
+        } else {
+            std::uint32_t planned_index;
+            const auto status = plan_state(state, p, cmpr, planned_index);
+            if (!status) {
+                if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory)) { ++stats.culled_draws; return; }
+                throw std::runtime_error(status.message);
+            }
+            last_state = {true, state.bp_revision(), state.xf_register_revision(), segment, &p, planned_index, cmpr};
         }
-        last_state = {true, state.bp_revision(), state.xf_register_revision(), segment, &p, planned_index};
         if (p.plan->transform.latched_normal) resolve_latch();
         const std::uint64_t latch_used = p.plan->transform.latched_normal ? latch_revision + 1 : 0;
         const bool full = format.matrices;
@@ -3142,7 +3160,7 @@ struct GlesDirect::Impl {
             for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(s.indirect_rows[i]))
                 glUniform4i(p.indirect_rows[i].location, s.indirect_rows[i][0], s.indirect_rows[i][1], s.indirect_rows[i][2], s.indirect_rows[i][3]);
         }
-        if (changes & lod_bias) for (unsigned map = 0; map < 8; ++map) if ((p.plan->maps & (1u << map)) && p.bias[map].update({{s.sampler_lod[map][0]}}))
+        if (changes & lod_bias) for (unsigned map = 0; map < 8; ++map) if ((p.plan->biased_maps & (1u << map)) && p.bias[map].update({{s.sampler_lod[map][0]}}))
             glUniform1f(p.bias[map].location, s.sampler_lod[map][0]);
     }
     static void apply_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
@@ -3186,7 +3204,7 @@ struct GlesDirect::Impl {
         seg.before.swap(pending);
         seg.warm.swap(warming);
         seg.records.swap(records); seg.states.swap(states); seg.runs.swap(runs);
-        seg.raster_states.swap(raster_states); seg.texture_states.swap(texture_states);
+        seg.raster_states.swap(raster_states); seg.plans.swap(retired_plans);
         if (uniforms.size() < uniform_reach) uniforms.resize(uniform_reach);
         stats.uniform_bytes += uniforms.size();
         seg.dynamic_vertices.swap(dynamic_vertices);
@@ -3215,7 +3233,7 @@ struct GlesDirect::Impl {
         seg.before.clear(); seg.after.clear(); seg.warm.clear(); seg.records.clear(); seg.states.clear(); seg.runs.clear();
         seg.dynamic_vertices.clear();
         seg.vertices.clear(); seg.uniforms.clear(); seg.indices.clear();
-        seg.raster_states.clear(); seg.texture_states.clear();
+        seg.raster_states.clear(); seg.plans.clear();
         std::lock_guard<std::mutex> lock(spare_mutex);
         if (spare_segments.size() < 4) spare_segments.push_back(segment_data);
     }
@@ -3283,7 +3301,7 @@ struct GlesDirect::Impl {
             const auto vertex_array = r.resident ? geometry_vao(r.geometry.buffer, r.geometry.format, r.geometry.split) : vao;
             if (bound_vao != vertex_array) { glBindVertexArray(vertex_array); bound_vao = vertex_array; }
             if (r.resident && r.geometry.split) {
-                glBindVertexBuffer(0, dynamic_vbo, r.geometry.dynamic_offset, 12 + r.geometry.format.normal_vectors * 12);
+                glBindVertexBuffer(0, dynamic_vbo, r.geometry.dynamic_offset, r.geometry.format.moving_stride());
                 glBindVertexBuffer(1, r.geometry.buffer, r.geometry.static_offset, r.geometry.format.stride);
             }
             if (!r.resident && run != r.run) { bind_run(runs[r.run]); run = r.run; }
@@ -3302,7 +3320,7 @@ struct GlesDirect::Impl {
                 glBindBufferRange(GL_UNIFORM_BUFFER, 1, ubo, r.instance_offset,
                                   static_cast<GLsizeiptr>(r.instances) * transform_instance_rows * 16);
             const auto& entry = states[r.state];
-            const DrawStateView s(seg.raster_states[entry.raster], seg.texture_states[entry.textures], entry.tev);
+            const DrawStateView s(seg.raster_states[entry.raster], *entry.textures, entry.tev);
             if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) apply_raster(s, lower);
             state = r.state; raster_current = true; lower_current = lower;
             apply_uniforms(*r.program, s, r.program->uniform_chain_valid ? r.uniform_changes : 0xffff);
@@ -3366,7 +3384,7 @@ struct GlesDirect::Impl {
     }
     void reset_segment() {
         vertices.clear(); indices.clear(); uniforms.clear(); records.clear(); states.clear(); runs.clear();
-        raster_states.clear(); texture_states.clear();
+        raster_states.clear();
         for (auto& g : retired_geometries) delete_geometry(g);
         retired_geometries.clear();
         ++segment;

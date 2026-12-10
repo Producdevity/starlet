@@ -583,6 +583,34 @@ void latched_normal_program_rebuild() {
         check(!direct_program_state(wrong, state, layout, &latch), "an impossible latch is refused");
     }
 }
+void sampler_bias_programs() {
+    const auto words = [](Fixture& f) {
+        std::vector<std::uint32_t> out;
+        direct_program_words(f.decoder.state(), f.command().layout, FramebufferFetch::none, DirectShading::fast, out);
+        return out;
+    };
+    const auto fragment = [](Fixture& f) {
+        const auto program = plan_direct_program(f.decoder.state(), f.command().layout, FramebufferFetch::none, DirectShading::fast);
+        check(bool(program), program.status.message.c_str());
+        return program.program->fragment;
+    };
+    const auto biased = [](const std::string& source) { return source.find("uGxSamplerBias") != std::string::npos; };
+    Fixture plain;
+    const auto unbiased = words(plain);
+    check(!biased(fragment(plain)), "a zero LOD bias samples without one");
+    Fixture f; f.bp(0x83, 0x220);
+    check(words(f) != unbiased && fragment(f).find(",uGxSamplerBias[3])") != std::string::npos, "a mipmapped map with a LOD bias samples with it");
+    const auto first = words(f);
+    f.bp(0x83, 0x440);
+    check(words(f) == first, "the bias value is a uniform");
+    fast_program_rebuild(f, "biased program rebuilds from its words");
+    f.bp(0x83, 0x200);
+    check(words(f) == unbiased, "one level and one filter ignore the bias");
+    f.bp(0x83, 0x210);
+    check(words(f) == first, "the bias selects between different filters");
+    f.bp(0x83, 0); f.bp(0x80, 0x220);
+    check(words(f) == unbiased, "an unsampled map's bias is ignored");
+}
 void fast_program_rebuilds() {
     { Fixture f; fast_program_rebuild(f, "fast program rebuilds from its words"); }
     { Fixture f; f.bp(0xe2, 0x7ffu | (300u << 12)); fast_program_rebuild(f, "fast program with wide registers rebuilds"); }
@@ -672,6 +700,14 @@ void draw_register_groups() {
     f.bp(0xe2, 0x800000); f.bp(0xe2, 0);
     check(f.decoder.state().draw_registers().matches(original, false) &&
           f.decoder.state().draw_registers().hash(false) == original.hash(false), "register groups restore by value");
+    f.bp(0x08, 0x123);
+    const auto matrix = f.decoder.state().draw_registers();
+    check(matrix.hash(false, false) == original.hash(false, false) && matrix.matches(original, false, false) &&
+          matrix.hash(false) != original.hash(false) && !matrix.matches(original, false),
+          "keys without indirect lookups exclude the indirect matrices");
+    f.bp(0x0f, 1);
+    check(!f.decoder.state().draw_registers().matches(matrix, false, false), "the registers after the matrices stay in those keys");
+    f.bp(0x0f, original.words[0x0f]); f.bp(0x08, original.words[0x08]);
     f.bp(0x47, 5); f.bp(0x48, 6); f.bp(0xfe, 0xffffff);
     check(f.decoder.state().draw_registers().matches(original, false), "tokens and masks do not change state-plan inputs");
     f.f(0x101a, 160);
@@ -741,6 +777,7 @@ void every_register_updates_its_keys() {
 int main(int argc, char** argv) {
     try {
         every_register_updates_its_keys();
+        sampler_bias_programs();
         incremental_program_keys();
         draw_register_groups();
         lazy_register_sync();

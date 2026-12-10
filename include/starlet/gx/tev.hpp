@@ -84,6 +84,10 @@ struct TevUniforms {
     std::array<std::uint8_t, 2> alpha_reference{};
     std::uint32_t z_texture_bias = 0; // BP 0xF4 while a Z texture is active, else 0.
 };
+inline bool operator==(const TevUniforms& a, const TevUniforms& b) {
+    return a.registers == b.registers && a.konst == b.konst && a.alpha_reference == b.alpha_reference &&
+           a.z_texture_bias == b.z_texture_bias;
+}
 
 struct TevMaterial {
     const TevPipeline pipeline;

@@ -574,6 +574,19 @@ void program_reuse_across_tev_colours() {
     f.bp(0xe2,0x010020);
     check(misses()==wide,"back in range reuses the first program");
 }
+void program_follows_lod_bias() {
+    GlesLimits limits; limits.direct.shading=DirectShading::fast;
+    GlesRenderer renderer(limits); Fixture f; const auto command=f.command();
+    const auto misses=[&]{renderer.draw_direct(f.decoder.state(),command,f.memory);renderer.wait_until_idle();return renderer.stats().direct.program_misses;};
+    const auto first=misses();
+    f.bp(0x83,0x210);
+    const auto biased=misses();
+    check(biased>first,"a LOD bias selects the program that samples with it");
+    f.bp(0x83,0x410);
+    check(misses()==biased,"another bias keeps that program");
+    f.bp(0x83,0);
+    check(misses()==biased,"a zero bias returns to the first program");
+}
 // Unready programs: a draw waits for the builder only up to unready_link_ms, and request
 // workers take the oldest or the newest request.
 void unready_program_policy() {
@@ -645,6 +658,33 @@ void texture_generations() {
     renderer.draw_direct(f.decoder.state(), command, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.texture_mutations == mutations + 1 && fake::draw_first == 0x42, "a new source generation hashes the source and sees the change");
+}
+// Resident Evil 4's village alternates between views that use about 390 small textures.
+void large_texture_working_set() {
+    struct Textures : test::Memory {
+        std::vector<std::uint8_t> texels = std::vector<std::uint8_t>(0x20000);
+        ByteView view(std::uint32_t address, std::size_t size) override {
+            if (address < 0x8000 || address - 0x8000 + size > texels.size()) return {};
+            return {texels.data() + (address - 0x8000), size};
+        }
+    };
+    const unsigned count = 400;
+    const auto uploads = [&](const GlesLimits& limits) {
+        GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
+        Textures memory;
+        for (unsigned frame = 0; frame < 3; ++frame) {
+            for (unsigned i = 0; i < count; ++i) {
+                f.bp(0x97, (0x8000 + i * 0x100) >> 5);
+                renderer.draw_direct(f.decoder.state(), command, memory);
+            }
+            renderer.wait_until_idle(); renderer.present(640, 480);
+        }
+        check(!renderer.failed(), "texture working set draws");
+        return renderer.stats().direct.texture_uploads;
+    };
+    check(uploads({}) == count, "a frame's textures stay cached while they fit the byte budget");
+    GlesLimits small; small.direct.texture_bytes = 4096;
+    check(uploads(small) > count, "the byte budget still evicts");
 }
 void direct_draw_path() {
     GlesRenderer renderer; Fixture f; const auto command=f.command();
@@ -1529,6 +1569,7 @@ void split_stream_geometry() {
     std::vector<std::vector<std::uint8_t>> payloads(4100, f.vertices);
     for (const auto& payload : payloads) {
         auto next = draw; next.vertices = {payload.data(), payload.size()};
+        f.bp(0xe2, (&payload - payloads.data()) & 1 ? 1 : 2); // Keeps neighbours apart.
         renderer.draw_direct(f.decoder.state(), next, memory);
     }
     renderer.wait_until_idle();
@@ -1574,11 +1615,49 @@ void shared_state_snapshots() {
         renderer.draw_direct(f.decoder.state(), draw, f.memory);
     }
     const auto stats = renderer.stats().direct;
-    check(stats.state_plans == 32 && stats.raster_snapshots == 1 && stats.texture_snapshots == 1,
-          "per-draw TEV changes share immutable raster and texture snapshots");
+    check(stats.state_plans == 32 && stats.raster_snapshots == 1,
+          "per-draw TEV changes share an immutable raster snapshot");
     check(stats.state_snapshot_bytes < stats.state_plans * sizeof(DirectDrawState) / 4,
           "retained state copies are bounded by shared groups and compact draw values");
     renderer.wait_until_idle();
+}
+void unread_indirect_matrices() {
+    GlesRenderer renderer; Fixture f; const auto draw = f.command();
+    renderer.draw_direct(f.decoder.state(), draw, f.memory);
+    const auto before = renderer.stats().direct;
+    f.bp(0x08, f.decoder.state().bp(0x08) ^ 1);
+    renderer.draw_direct(f.decoder.state(), draw, f.memory);
+    const auto after = renderer.stats().direct;
+    check(after.state_misses == before.state_misses && after.state_hits == before.state_hits + 1,
+          "an indirect matrix the program never reads keeps the state plan");
+    renderer.wait_until_idle();
+}
+void unchanged_registers_keep_the_state() {
+    GlesRenderer renderer; Fixture f; const auto draw = f.command();
+    const auto plans = [&] { renderer.draw_direct(f.decoder.state(), draw, f.memory); return renderer.stats().direct.state_plans; };
+    const auto first = plans();
+    check(plans() == first, "a draw without register writes keeps the state");
+    f.bp(0xf3, f.decoder.state().bp(0xf3) ^ 1);
+    check(plans() == first + 1, "an alpha reference write reaches the next draw");
+    f.f(0x101c, 8388608);
+    check(plans() == first + 2, "a viewport write reaches the next draw");
+    renderer.wait_until_idle();
+    check(plans() == first + 3, "a new segment records its own state");
+    renderer.wait_until_idle();
+}
+void state_equality_ignores_padding() {
+    const auto equal = [](auto sample, const char* message) {
+        using T = decltype(sample);
+        alignas(T) unsigned char low[sizeof(T)], high[sizeof(T)];
+        std::memset(low, 0, sizeof low); std::memset(high, 0xff, sizeof high);
+        auto* a = new (low) T; auto* b = new (high) T;
+        *a = sample; *b = sample;
+        check(*a == *b, message);
+        a->~T(); b->~T();
+    };
+    equal(DirectRasterState{}, "raster states compare by value");
+    equal(DirectTextureState{}, "texture states compare by value");
+    equal(TevUniforms{}, "TEV uniforms compare by value");
 }
 void direct_batched_normals() {
     std::vector<std::uint8_t> plain;
@@ -2770,7 +2849,7 @@ void direct_source_geometry() {
         }
         return fifo;
     };
-    const auto shared = list(255), moving = list(254);
+    const auto shared = list(255), moving = list(254), skinned = list(253);
     Draw draw; draw.primitive = 0x80; draw.vertex_count = 8;
     std::string error; check(f.decoder.state().vertex_layout(0, draw.layout, error), error.c_str());
     GlesRenderer renderer;
@@ -2797,6 +2876,16 @@ void direct_source_geometry() {
     check(renderer.stats().direct.geometry_misses == streamed.geometry_misses + 1, "a streamed source is cached again after 64 frames");
     draw_at(shared, 0x9000); renderer.wait_until_idle();
     check(renderer.stats().direct.geometry_hits == streamed.geometry_hits + 1, "other sources keep hitting");
+    const auto skin = [&](unsigned pose) {
+        for (unsigned pass = 0; pass < 2; ++pass) draw_at(skinned, 0x9000 + pose % 64 * 0x100);
+        renderer.wait_until_idle(); renderer.present(640, 480);
+    };
+    auto misses = renderer.stats().direct.geometry_misses;
+    for (unsigned frame = 0; frame < 24; ++frame) skin(frame / 2);
+    check(renderer.stats().direct.geometry_misses == misses + 3, "a list drawn in two passes whose arrays move every other frame streams");
+    misses = renderer.stats().direct.geometry_misses;
+    for (unsigned frame = 0; frame < 256; ++frame) skin(frame);
+    check(renderer.stats().direct.geometry_misses == misses + 2, "a list that keeps moving is tried again less often");
 }
 int main() {
     explicit_completion();
@@ -2809,10 +2898,11 @@ int main() {
         validation_precedes_mutation();
         warm_shader_validation(); rgb8_replacement_boundary(); clear_boundary(); waiting_clears(); efb_layout_boundary();
         display_copy_boundary(); repeated_presentation();
-        direct_draw_path(); live_depth_peeks_share_a_readback(); strip_row_peeks(); asynchronous_depth_readback();
+        large_texture_working_set(); direct_draw_path(); live_depth_peeks_share_a_readback(); strip_row_peeks(); asynchronous_depth_readback();
         rejected_program_skips_draws();
         unready_program_policy();
         program_reuse_across_tev_colours();
+        program_follows_lod_bias();
         resident_copies(); resident_copy_crops(); resident_copy_palettes(); resident_copy_extension(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
         z_texture_clear();
         direct_geometry_cache();
@@ -2835,6 +2925,9 @@ int main() {
         split_stream_geometry();
         large_split_stream_indices();
         shared_state_snapshots();
+        unread_indirect_matrices();
+        unchanged_registers_keep_the_state();
+        state_equality_ignores_padding();
         direct_full_matrix_block();
         direct_batched_zero_alpha();
         direct_batched_vertex_fog();

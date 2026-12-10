@@ -115,8 +115,9 @@ public:
         std::array<std::uint32_t, 278> words{};
         // Four 32-bit lane sums of word * coefficient per word-index residue: words below 270, then the regular TEV colours.
         std::array<std::uint32_t, 8> lanes{};
-        std::uint64_t hash(bool batched) const;
-        bool matches(const DrawRegisters&, bool batched) const;
+        // batched leaves out the regular TEV colours, !indirect the indirect matrices (BP 06..0E).
+        std::uint64_t hash(bool batched, bool indirect = true) const;
+        bool matches(const DrawRegisters&, bool batched, bool indirect = true) const;
     };
     const DrawRegisters& draw_registers() const { sync_registers(); return draw_registers_; }
 

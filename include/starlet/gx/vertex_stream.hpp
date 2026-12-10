@@ -27,6 +27,8 @@ struct StreamFormat {
     bool registers = false;
     std::uint16_t stride = 12;
     std::uint16_t normal_offset() const { return 12; }
+    // The leading position and normal, the attributes CPU skinning rewrites.
+    std::uint16_t moving_stride() const { return static_cast<std::uint16_t>(12 + normal_vectors * 12); }
     std::uint16_t color_offset(unsigned channel) const;
     std::uint16_t texcoord_offset(unsigned coordinate) const;
     std::uint16_t register_offset() const { return static_cast<std::uint16_t>(stride - (registers ? 32 : 0)); }
@@ -110,7 +112,10 @@ StreamResult append_stream_records(const State&, const Draw&, MemoryReader&, con
 class StreamGeometry {
 public:
     StreamResult update(const State&, const Draw&, MemoryReader&, const StreamFormat&);
-    const std::vector<std::uint8_t>& vertices() const { return vertices_; }
+    // Whole records; gathers the positions and normals of later updates first.
+    const std::vector<std::uint8_t>& vertices();
+    // The records' leading positions and normals alone, StreamFormat::moving_stride() bytes each.
+    const std::vector<std::uint8_t>& moving() const { return moving_; }
     const std::vector<std::uint32_t>& indices() const { return indices_; }
     std::uint16_t changed_columns() const { return changed_; }
     const std::array<float, 6>& position_bounds() const { return bounds_; }
@@ -131,6 +136,7 @@ private:
     };
     std::array<Array, 12> arrays_;
     std::vector<std::uint8_t> vertices_;
+    std::vector<std::uint8_t> moving_;
     std::vector<std::uint8_t> flattened_;
     std::vector<std::uint8_t> disabled_;
     std::vector<std::uint32_t> indices_;
@@ -138,6 +144,7 @@ private:
     std::array<float, 6> bounds_{};
     std::uint16_t changed_ = 0;
     bool valid_ = false;
+    bool behind_ = false; // moving_ is newer than vertices_.
     unsigned updates_ = 0;
 };
 

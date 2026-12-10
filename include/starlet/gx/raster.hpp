@@ -5,6 +5,9 @@
 namespace starlet::gx {
 
 struct RasterRect { int x = 0, y = 0, width = 0, height = 0; };
+inline bool operator==(const RasterRect& a, const RasterRect& b) {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
 struct RasterViewport {
     std::array<float, 6> xf{}; // sx, sy, sz, ox, oy, oz; original depth units.
     double left = 0, top = 0, width = 0, height = 0;
@@ -82,6 +85,19 @@ struct GlesRasterPlan {
         std::array<float, 10> table{};
     } fog;
 };
+inline bool operator==(const GlesRasterPlan::Fog& a, const GlesRasterPlan::Fog& b) {
+    return a.type == b.type && a.orthographic == b.orthographic && a.range == b.range && a.parameters == b.parameters &&
+           a.color == b.color && a.center == b.center && a.table == b.table;
+}
+inline bool operator==(const GlesRasterPlan& a, const GlesRasterPlan& b) {
+    return a.viewport == b.viewport && a.scissor == b.scissor && a.strip == b.strip && a.split == b.split &&
+           a.strip_viewport == b.strip_viewport && a.strip_scissor == b.strip_scissor && a.blend == b.blend &&
+           a.color_write == b.color_write && a.depth_test == b.depth_test && a.depth_write == b.depth_write &&
+           a.early_depth == b.early_depth && a.depth_range == b.depth_range && a.depth_compare == b.depth_compare &&
+           a.source_factor == b.source_factor && a.destination_factor == b.destination_factor && a.cull == b.cull &&
+           a.subtract == b.subtract && a.blend_alpha == b.blend_alpha && a.alpha_write == b.alpha_write &&
+           a.premultiply == b.premultiply && a.alpha_factors == b.alpha_factors && a.tev_alpha == b.tev_alpha && a.fog == b.fog;
+}
 struct GlesRasterResult {
     RasterStatus status;
     GlesRasterPlan plan;

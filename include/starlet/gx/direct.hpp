@@ -31,9 +31,9 @@ DirectProgramKey direct_program_key(const State&, const VertexLayout&, Framebuff
 // see capture_transform_pipeline.
 void direct_program_words(const State&, const VertexLayout&, FramebufferFetch, DirectShading, std::vector<std::uint32_t>&,
                           std::uint8_t latched_normal = 0);
-// The program word that regular-bank TEV colour registers decide, which
-// State::bp_state_revision does not track: equal revisions and equal register words
-// mean equal program words.
+// The program word decided by the sampled maps' LOD biases and by the regular-bank TEV colour
+// registers, which State::bp_state_revision does not track: equal revisions and equal register
+// words mean equal program words.
 std::uint32_t direct_program_register_word(const State&, DirectShading);
 // Appended to a program's words for its batched or instanced variant.
 inline constexpr std::uint32_t batched_program_word = 0xba7c4ed1u;
@@ -65,6 +65,7 @@ struct DirectProgram {
     // Fast program whose position and normal matrices come per instance; see generate_transform_glsl.
     bool instanced = false;
     std::uint8_t affine = 0; // Fast coordinates with q == 1.
+    std::uint8_t biased_maps = 0; // Fast only: maps sampled with uGxSamplerBias.
     std::uint8_t fog = 0; // Fast only: fog type | orthographic << 3 | range adjustment << 4.
     ZTextureProgram z_texture; // Op and type of an active Z texture; depth: the draw depth-tests.
     PixelPlan pixel; // RGBA6 only.
@@ -85,6 +86,10 @@ struct DirectRasterState {
     bool alpha_write = false;
     std::array<float, 3> constant_alpha{};
 };
+inline bool operator==(const DirectRasterState& a, const DirectRasterState& b) {
+    return a.raster == b.raster && a.pixel_controls == b.pixel_controls && a.alpha_write == b.alpha_write &&
+           a.constant_alpha == b.constant_alpha;
+}
 struct DirectTextureState {
     std::array<std::array<float, 2>, 16> coordinate_scale{}, image_size{};
     std::array<std::array<float, 4>, 4> indirect_scale{};
@@ -92,6 +97,10 @@ struct DirectTextureState {
     std::array<std::array<std::int32_t, 4>, 6> indirect_rows{};
     std::array<TextureDescriptor, 8> textures{}; // Valid for program.maps.
 };
+inline bool operator==(const DirectTextureState& a, const DirectTextureState& b) {
+    return a.coordinate_scale == b.coordinate_scale && a.image_size == b.image_size && a.indirect_scale == b.indirect_scale &&
+           a.sampler_lod == b.sampler_lod && a.indirect_rows == b.indirect_rows && a.textures == b.textures;
+}
 struct DirectDrawState : DirectRasterState, DirectTextureState {
     TevUniforms tev;
 };

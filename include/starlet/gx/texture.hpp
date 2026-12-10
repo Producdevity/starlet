@@ -27,6 +27,12 @@ struct TextureSampler {
     bool bias_clamp = false;
     std::uint8_t anisotropy = 1;
 };
+inline bool operator==(const TextureSampler& a, const TextureSampler& b) {
+    return a.wrap_s == b.wrap_s && a.wrap_t == b.wrap_t && a.min_filter == b.min_filter &&
+           a.linear_magnification == b.linear_magnification && a.min_lod_sixteenths == b.min_lod_sixteenths &&
+           a.max_lod_sixteenths == b.max_lod_sixteenths && a.lod_bias_thirtyseconds == b.lod_bias_thirtyseconds &&
+           a.edge_lod == b.edge_lod && a.bias_clamp == b.bias_clamp && a.anisotropy == b.anisotropy;
+}
 
 // The GX manuals specify CMPR storage, but not exact interpolation rounding or
 // transparent RGB. Explicit candidates use expanded RGB565 with integer floor:
@@ -46,6 +52,11 @@ struct TextureDescriptor {
     // MODE0, MODE1, IMAGE0..3, TLUT. Cache layout is preserved, not emulated.
     std::array<std::uint32_t, 7> bp_words{};
 };
+inline bool operator==(const TextureDescriptor& a, const TextureDescriptor& b) {
+    return a.format == b.format && a.width == b.width && a.height == b.height && a.address == b.address && a.map == b.map &&
+           a.sampler == b.sampler && a.palette_format == b.palette_format && a.palette_offset == b.palette_offset &&
+           a.bp_words == b.bp_words;
+}
 struct TextureLevel {
     std::uint16_t width = 0;
     std::uint16_t height = 0;

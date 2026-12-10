@@ -239,6 +239,43 @@ bool numbers_column(const Column& c) {
             array.first = first; array.end = end;
         }
     }
+#if defined(__aarch64__)
+    // Signed integer triples through 16-bit indices, the usual CPU-skinned positions and normals.
+    // Elements whose eight-byte load would leave the array go to the general loop below.
+    if constexpr (IndexBytes == 2 && (Format == 1 || Format == 3) && Components == 3) {
+        if (!c.disabled && in.vectors == 1 && array.data && in.width == 3 && array.size >= 8) {
+            const std::uint8_t* const data = array.data;
+            const std::size_t last = array.size - 8, stride = in.stride;
+            const bool swap = !array.native;
+            const float scale = in.scale;
+            std::size_t first = array.first, end = array.end;
+            const std::uint8_t* cursor = c.fifo + in.fifo_offset;
+            std::uint8_t* target = c.out + in.output;
+            auto low = vdupq_n_f32(INFINITY), high = vdupq_n_f32(-INFINITY);
+            for (; start < c.count; ++start, cursor += c.fifo_stride, target += c.out_stride) {
+                const std::size_t relative = std::size_t{be16(cursor)} * stride;
+                if (relative > last) break;
+                auto bytes = vld1_u8(data + relative);
+                int16x8_t halves;
+                if constexpr (Format == 1) halves = vmovl_s8(vreinterpret_s8_u8(bytes));
+                else halves = vcombine_s16(vreinterpret_s16_u8(swap ? vrev16_u8(bytes) : bytes), vdup_n_s16(0));
+                const auto values = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(halves))), scale);
+                first = std::min(first, relative); end = std::max(end, relative + in.element_bytes);
+                low = vminq_f32(low, values); high = vmaxq_f32(high, values);
+                vst1_f32(reinterpret_cast<float*>(target), vget_low_f32(values));
+                vst1q_lane_f32(reinterpret_cast<float*>(target) + 2, values, 2);
+            }
+            if (!c.bounded) { array.first = first; array.end = end; }
+            if (c.bounds && start) {
+                float box[8]; vst1q_f32(box, low); vst1q_f32(box + 4, high);
+                for (unsigned k = 0; k < 3; ++k) {
+                    (*c.bounds)[k] = std::min((*c.bounds)[k], box[k]);
+                    (*c.bounds)[k + 3] = std::max((*c.bounds)[k + 3], box[k + 4]);
+                }
+            }
+        }
+    }
+#endif
 #endif
     for (std::size_t i = start; i < c.count; ++i) {
         if (c.disabled && c.disabled[i]) {
@@ -365,7 +402,7 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
                              std::vector<std::uint8_t>& vertices, StreamArraySpans* spans, std::vector<std::uint8_t>& disabled,
                              std::uint16_t columns = 0xfff, bool overwrite = false,
                              const StreamArraySpans* known_spans = nullptr, const std::vector<std::uint8_t>* known_disabled = nullptr,
-                             std::array<float, 6>* bounds = nullptr, std::uint32_t records = 0) {
+                             std::array<float, 6>* bounds = nullptr, std::uint32_t records = 0, std::uint8_t* moving = nullptr) {
     const std::uint32_t count = records ? records : draw.vertex_count;
     StreamResult result;
     auto fail = [&](VertexError error, const char* message) { result.error = error; result.message = message; return result; };
@@ -471,7 +508,9 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
         if (!(columns & (1u << in.array))) continue;
         const auto& mask = known_disabled ? *known_disabled : disabled;
         const bool bounded = known_spans && known_spans->arrays[in.array].end > known_spans->arrays[in.array].first;
-        const Column column{in, draw.vertices.data, layout.stride, vertices.data() + vertex_start, format.stride,
+        const bool apart = moving && in.array < 2;
+        const Column column{in, draw.vertices.data, layout.stride, apart ? moving : vertices.data() + vertex_start,
+                            apart ? format.moving_stride() : format.stride,
                             count, mask.empty() ? nullptr : mask.data(), arrays, bounded, in.array == 0 ? bounds : nullptr};
         if (!column_function(in)(column))
             return restore(VertexError::memory_read, in.kind == Input::color ? "GX indexed color unavailable" : "GX indexed vertex data unavailable");
@@ -598,10 +637,20 @@ StreamResult append_stream_records(const State& state, const Draw& draw, MemoryR
 }
 
 std::size_t StreamGeometry::bytes() const {
-    std::size_t size = sizeof(*this) + vertices_.capacity() + flattened_.capacity() + disabled_.capacity() +
+    std::size_t size = sizeof(*this) + vertices_.capacity() + moving_.capacity() + flattened_.capacity() + disabled_.capacity() +
                        indices_.capacity() * sizeof(std::uint32_t);
     for (const auto& array : arrays_) size += array.bytes.capacity();
     return size;
+}
+
+const std::vector<std::uint8_t>& StreamGeometry::vertices() {
+    if (behind_ && result_.vertices) {
+        const std::size_t stride = vertices_.size() / result_.vertices, part = moving_.size() / result_.vertices;
+        for (std::size_t i = 0; i < result_.vertices; ++i)
+            std::memcpy(vertices_.data() + i * stride, moving_.data() + i * part, part);
+        behind_ = false;
+    }
+    return vertices_;
 }
 
 std::string StreamGeometry::describe_sources(const State& state, MemoryReader& memory) const {
@@ -675,21 +724,22 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
     }
     // A writer may change an array while it is converted. The snapshot is the bytes before the
     // conversion, so the cache never holds a snapshot newer than the vertices it describes.
-    struct Before { std::vector<std::uint8_t> bytes; std::uint64_t generation = 0; bool read = false; };
+    struct Before { std::uint64_t generation = 0; bool read = false; };
     std::array<Before, 12> before;
     for (unsigned i = 0; i < arrays_.size(); ++i) {
-        const auto& old = arrays_[i];
+        auto& old = arrays_[i];
         if (!(changed_ & (1u << i)) || old.span.first == old.span.end) continue;
         const auto base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
         const auto view = memory.array_view(base);
         if (!view.bytes.data || old.span.end > view.bytes.size) continue;
         before[i].generation = memory.range_generation(view, base + old.span.first, old.span.end - old.span.first);
-        before[i].bytes.assign(view.bytes.data + old.span.first, view.bytes.data + old.span.end);
+        old.bytes.assign(view.bytes.data + old.span.first, view.bytes.data + old.span.end);
         before[i].read = true;
     }
     StreamArraySpans spans;
     if (!valid_) {
         vertices_.clear(); indices_.clear();
+        behind_ = false;
         result_ = append_stream_vertices(state, draw, memory, format, vertices_, indices_, 0, &spans, &bounds_);
         if (result_) {
             flattened_.clear();
@@ -710,6 +760,10 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
                 remap.push_back(inserted.first->second);
             }
             vertices_.resize(tuples.size() * format.stride);
+            const std::size_t part = format.moving_stride();
+            moving_.resize(tuples.size() * part);
+            for (std::size_t i = 0; i < tuples.size(); ++i)
+                std::memcpy(moving_.data() + i * part, vertices_.data() + i * format.stride, part);
             for (auto& index : indices_) index = remap[index];
             result_.vertices = static_cast<std::uint32_t>(tuples.size());
             disabled_.assign(result_.vertices, 1);
@@ -719,7 +773,9 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
     } else if (changed_ || format.matrices) {
         std::vector<std::uint8_t> disabled;
         const auto result = convert_records(state, flat, memory, format, vertices_, &spans, disabled, changed_, true,
-                                            &known_spans, &disabled_, changed_ & 1 ? &bounds_ : nullptr, result_.vertices);
+                                            &known_spans, &disabled_, changed_ & 1 ? &bounds_ : nullptr, result_.vertices,
+                                            moving_.data());
+        behind_ |= (changed_ & 3) != 0;
         if (!result) result_ = result;
     }
     valid_ = bool(result_) && spans.viewed;
@@ -728,21 +784,23 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         auto& out = arrays_[i];
         const auto previous = out.span;
         out.span = spans.arrays[i];
-        out.bytes.clear();
         out.untrusted = false;
-        if (out.span.first == out.span.end) continue;
+        if (out.span.first == out.span.end) { out.bytes.clear(); continue; }
         out.base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
         out.stride = state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255;
         const auto view = memory.array_view(out.base);
         if (!view.bytes.data || out.span.end > view.bytes.size) { valid_ = false; continue; }
         out.generation = memory.range_generation(view, out.base + out.span.first, out.span.end - out.span.first);
-        out.bytes.assign(view.bytes.data + out.span.first, view.bytes.data + out.span.end);
         // Unchanged bytes across the conversion prove it read them. Without an earlier read of
         // this range, a tracked array's reported writes still bump its generation; an untracked
         // one is converted again by the next update, which then has the earlier read.
         const bool same_range = before[i].read && previous.first == out.span.first && previous.end == out.span.end;
-        if (same_range && before[i].bytes == out.bytes) out.generation = before[i].generation;
-        else if (same_range || !out.generation) out.untrusted = true;
+        if (same_range && !std::memcmp(view.bytes.data + out.span.first, out.bytes.data(), out.bytes.size())) {
+            out.generation = before[i].generation;
+            continue;
+        }
+        out.bytes.assign(view.bytes.data + out.span.first, view.bytes.data + out.span.end);
+        if (same_range || !out.generation) out.untrusted = true;
     }
     return result_;
 }

@@ -358,12 +358,14 @@ latch travels in `GXTransform` and its presence is program identity.
 ### State plans and programs
 
 - Programs use an incremental register hash with exact word comparisons on a hit; `direct_program_words` runs on
-  misses. State plans use a bounded 2,048-entry cache of register-group hashes and exact keys, including the konst
-  bank, viewport and host texture extents. Regular TEV colours are refreshed from the draw state on a cache hit.
+  misses. State plans use a bounded 4,096-entry cache (2,048 two-way sets) of register-group hashes and exact keys,
+  including the konst bank, viewport and host texture extents. Regular TEV colours are refreshed from the draw state
+  on a cache hit. The indirect matrices (BP 06-0E) belong to a key only when the program samples an indirect map.
 - State plans retain one immutable state index per segment, including returns to an interleaved state. Independent
   bounded raster and texture planning caches compare all consumed input words, so changing an alpha reference or
-  texture binding does not replan unrelated raster state. Program eviction invalidates all three caches. CI texture
-  resolutions still check palette generations.
+  texture binding does not replan unrelated raster state. Texture results are shared by pointer between the caches
+  and the recorded draws; a replaced one is freed after the segments that read it ran. Program eviction invalidates
+  all three caches. CI texture resolutions still check palette generations.
 - Every draw validates its current vertices, uniforms and canonical shader key. GLSL source is generated only on a
   compiled-program cache miss; a warm cache never bypasses input validation.
 - Projective coordinates first use the original-vertex proof. If that is inconclusive, a bounded homogeneous clipper
@@ -422,9 +424,9 @@ every consumed array span is unchanged.
   named with the write stamp it had when copied.
 - An entry is named by its source, geometry key and payload size, so a list drawn from several vertex arrays finds
   the entry for its arrays in one lookup.
-- A source whose new entries go unused until its next insert, twice in a row, is streamed and retried every 64
-  frames. Resident Evil 4 draws skinned models from arrays the CPU rewrites at another address every frame;
-  caching those inserted about 25 entries a frame that never hit.
+- A source whose new entries are drawn in fewer than four later frames, twice in a row, is streamed and retried
+  after 64 frames, doubling up to 2,048 while it stays unused. Resident Evil 4 draws skinned models from arrays the
+  CPU rewrites at another address every frame; caching those inserted about 25 entries a frame that never hit.
 - Without a source name, an entry is found by two 64-bit hashes of the payload (and its key) and the payload size.
   The entry's own copy of the payload and key is compared once every 64 frames per entry, like the spans.
 - While `MemoryReader::write_epoch` holds a nonzero value, an entry whose spans were all found unchanged is

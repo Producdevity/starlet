@@ -140,8 +140,8 @@ void swaps_and_rejections() {
     check(packet(captured).tev->pipeline.stages[0].texture_swap == std::array<std::uint8_t, 4>{{0, 0, 0, 0}}, "swap table 1 is RRRR");
     check(has(pipeline(plan_gles_draw(packet(captured))).fragment, "gxZTexel=uvec4(samples[0]);"), "exact texel before the swap");
     const auto fast = direct(f, DirectShading::fast);
-    check(fast && has(fast.program->fragment, "gxZLookup=ivec4(texture(uGxTexture0,(gx_tex0.xy/gx_tex0.z)*uGxCoordinateScale[0],"
-                                              "uGxSamplerBias[0])*255.0+0.5);"), "fast texel before the swap");
+    check(fast && has(fast.program->fragment, "gxZLookup=ivec4(texture(uGxTexture0,(gx_tex0.xy/gx_tex0.z)*uGxCoordinateScale[0])"
+                                              "*255.0+0.5);"), "fast texel before the swap");
     {
         Fixture g; jfw_clear_efb(g, {{0, 0, 0, 0}}); g.bp(0xc0, 0x8fff8);
         const auto c = g.capture();

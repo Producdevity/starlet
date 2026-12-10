@@ -103,7 +103,7 @@ bool fast_alpha_test(const TevPipeline& tev) {
 std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot& indirect, std::uint8_t maps,
                                  bool early_depth, bool constant_alpha, bool batched, std::uint8_t affine,
                                  std::uint8_t fog, std::uint8_t wide_registers, const ZTextureProgram& z_texture,
-                                 bool zero_alpha, bool vertex_fog) {
+                                 bool zero_alpha, bool vertex_fog, std::uint8_t biased_maps) {
     std::ostringstream f;
     f << "#version 310 es\n";
     if (early_depth) f << "layout(early_fragment_tests) in;\n";
@@ -124,7 +124,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     if (batched) for (unsigned i = 0; i < 4; ++i) f << "flat in mediump vec4 gx_register" << i << ";\n";
     else f << "uniform vec4 uGxTevRegisters[4];\n";
     f << "uniform vec4 uGxTevKonst[4];\nuniform highp ivec2 uGxTevAlphaRef;\n"
-         "uniform highp vec2 uGxCoordinateScale[16];\nuniform float uGxSamplerBias[8];\n";
+         "uniform highp vec2 uGxCoordinateScale[16];\n";
+    if (biased_maps) f << "uniform float uGxSamplerBias[8];\n";
     // x: the constant, y: keep TEV alpha, z: blend source factor applied here (1: a, 2: 1-a).
     if (constant_alpha) f << "uniform vec3 uGxConstantAlpha;\n";
     const unsigned fog_type = fog & 7;
@@ -146,7 +147,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     f << z_glsl.reference;
     if (z_code) f << "    highp ivec4 gxZLookup;\n";
     auto sample = [&](unsigned map, const std::string& uv) {
-        return "texture(uGxTexture" + std::to_string(map) + "," + uv + ",uGxSamplerBias[" + std::to_string(map) + "])";
+        const auto n = std::to_string(map);
+        return "texture(uGxTexture" + n + "," + uv + ((biased_maps >> map) & 1 ? ",uGxSamplerBias[" + n + "])" : ")");
     };
     for (unsigned i = 0; i < 4; ++i) if (indirect.lookup_mask & (1u << i)) {
         const auto& lookup = indirect.lookups[i];
@@ -191,9 +193,10 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
             auto sampled = sample(stage.texture_map, uv);
             if (indirect_coordinate(s) && s.lod_unmodified) {
                 const auto unmodified = uv_of(stage.texture_coord) + "*uGxCoordinateScale[" + std::to_string(i) + "]";
-                const auto bias = "exp2(uGxSamplerBias[" + std::to_string(unsigned(stage.texture_map)) + "])";
-                sampled = "textureGrad(uGxTexture" + std::to_string(unsigned(stage.texture_map)) + "," + uv + ",dFdx(" + unmodified + ")*" + bias +
-                          ",dFdy(" + unmodified + ")*" + bias + ")";
+                const auto bias = (biased_maps >> stage.texture_map) & 1 ?
+                    "*exp2(uGxSamplerBias[" + std::to_string(unsigned(stage.texture_map)) + "])" : std::string();
+                sampled = "textureGrad(uGxTexture" + std::to_string(unsigned(stage.texture_map)) + "," + uv + ",dFdx(" + unmodified + ")" + bias +
+                          ",dFdy(" + unmodified + ")" + bias + ")";
             }
             if (z_lookup) f << "        gxZLookup=ivec4(" << sampled << "*255.0+0.5);\n        vec4 tex=vec4(0.0);\n";
             else f << "        vec4 tex=" << sampled << "." << swizzle(stage.texture_swap) << ";\n";
