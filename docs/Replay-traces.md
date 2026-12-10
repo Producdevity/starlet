@@ -29,7 +29,7 @@ tools/replay-all.sh --no-cold  # everything but the cold-cache replays
 ```
 
 The shader check (`starlet-replay --shaders`) compiles and links with Mesa every program the
-renderer generates outside draws, on both shading paths: texture copies over FORMAT, HALF, RGBA6,
+renderer generates outside draws, on both shading paths and at half resolution: texture copies over FORMAT, HALF, RGBA6,
 LUMINANCE, DEPTH, FILTER and SPLIT, display copies, presentation, clears and format changes, bloom,
 snapshots, offscreen passes and write-backs. It also builds every program in the program lists of
 the references (`<trace>.ref/programs.list`, fast shading) and in `starlet-traces/programs/*.list`
@@ -41,6 +41,9 @@ aarch64 on Apple silicon). A DIFF names the frames that changed and writes, per 
 actual | amplified difference to `$STARLET_REPLAY_OUT/<trace>/diff-frame-NNN.png`. DIVERGED means the
 decoder made different sink callbacks than the recording (a decoder change); FAILED means the renderer
 failed, the driver rejected a generated program, or the trace is unreadable.
+
+`starlet-replay TRACE --half --dump DIR` replays at half resolution (`GlesLimits::render_divisor = 2`) for a
+look at the pictures; the references are full size.
 
 ## Cold program cache
 

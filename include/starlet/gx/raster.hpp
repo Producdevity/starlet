@@ -8,6 +8,13 @@ struct RasterRect { int x = 0, y = 0, width = 0, height = 0; };
 inline bool operator==(const RasterRect& a, const RasterRect& b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
+// An EFB rectangle in render targets of 1/divisor the EFB's size. Each edge rounds down by itself, so
+// rectangles that share an edge neither overlap nor leave a gap.
+inline RasterRect divide_rect(const RasterRect& r, int divisor) {
+    const auto edge = [divisor](int v) { return (v < 0 ? v - divisor + 1 : v) / divisor; };
+    const int x = edge(r.x), y = edge(r.y);
+    return {x, y, edge(r.x + r.width) - x, edge(r.y + r.height) - y};
+}
 struct RasterViewport {
     std::array<float, 6> xf{}; // sx, sy, sz, ox, oy, oz; original depth units.
     double left = 0, top = 0, width = 0, height = 0;

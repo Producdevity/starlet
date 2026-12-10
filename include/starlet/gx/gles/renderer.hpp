@@ -16,6 +16,9 @@ namespace starlet::gx {
 struct GlesLimits {
     // The game's EFB frame; draws, copies and clears planned for another layout fail.
     EfbLayout efb;
+    // 2 renders the EFB at half its width and height, with fast shading only. The game's coordinates and
+    // the sizes of EFB and XFB copies stay the console's.
+    int render_divisor = 1;
     // The shape the VI output is presented in: 4:3, a game's 16:9 mode, or a port's wider view.
     int aspect_width = 4, aspect_height = 3;
     std::size_t texture_bytes = 32 * 1024 * 1024;

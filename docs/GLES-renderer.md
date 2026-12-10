@@ -97,6 +97,21 @@ frames cost no presentation pass.
   afterwards and the next pass clears it whole. A clear of the whole EFB runs without a scissor test, since Mali's
   r20p0 driver clears under one with a draw that first loads the rest of the pass.
 
+### Half resolution
+
+`GlesLimits::render_divisor = 2` stores the EFB at half its width and height. It needs fast shading; 1 is
+the default.
+
+- Games and plans keep EFB coordinates. `divide_rect` converts viewports, scissors and copy sources at the
+  GL call and rounds each edge on its own, so rectangles that share an edge still meet.
+- Texture and XFB copies keep their console size. A half-size copy reads the rendered EFB 1:1; a full-size
+  one is enlarged, and drawing it back gives the rendered pixels again.
+- Peeks and snapshots answer at the game's coordinates from the rendered pixel that covers them.
+- Lines and points are at least one rendered pixel wide.
+- Draw programs, and so `programs.list`, are the same at both sizes.
+- Presentation scales to the window as at full size. What the host draws afterwards, such as an overlay,
+  keeps the window's resolution.
+
 ## Display and texture copies
 
 - Display copies render into a per-XFB texture that VI presentation samples, so XFB memory is not written. Fast

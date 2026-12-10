@@ -37,7 +37,7 @@ extern bool map_pattern;
 extern int read_pattern_row;
 extern unsigned blits;
 extern GLuint blit_source, blit_destination;
-extern std::array<GLint, 4> blit_rect;
+extern std::array<GLint, 4> blit_rect, viewport, scissor;
 extern unsigned clears, uploads, draws, draw_first, sampler_seen, pack_seen, unpack_seen, pack_pbo_seen, unpack_pbo_seen;
 extern std::size_t pack_required, unpack_required;
 extern std::map<GLuint, GLuint> color_attachments;
@@ -2343,6 +2343,64 @@ void full_resolution_snapshots() {
     try { GlesRenderer invalid(bad); } catch (const std::invalid_argument&) { refused = true; }
     check(refused, "snapshot scales other than 1, 2 and 4 are refused");
 }
+void half_resolution() {
+    using Box = std::array<GLint, 4>;
+    GlesLimits limits; limits.render_divisor = 2;
+    const auto refused = [&] { try { GlesRenderer renderer(limits); } catch (const std::invalid_argument&) { return true; } return false; };
+    check(refused(), "exact shading renders at full size only");
+    limits.direct.shading = DirectShading::fast; limits.render_divisor = 3;
+    check(refused(), "divisors other than 1 and 2 are refused");
+    limits.render_divisor = 2;
+    GlesRenderer renderer(limits); Fixture f;
+    f.bp(0x20, (342u << 12) | 342u); f.bp(0x21, ((342u + 150) << 12) | (342u + 455));
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+    renderer.wait_until_idle();
+    const Box viewport = fake::viewport, left = fake::scissor;
+    f.bp(0x20, ((342u + 151) << 12) | 342u); f.bp(0x21, ((342u + 639) << 12) | (342u + 455));
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
+    check(viewport == Box{0, 0, 320, 228} && left == Box{0, 0, 75, 228} && fake::scissor == Box{75, 0, 245, 228},
+          "draws cover half the pixels, and scissors meeting at an odd column still meet");
+    f.bp(0xf1, 4u << 21); f.bp(0xe8, (1u << 10) | (342u + 320)); // Fog with a range table: 1/256 to 10/256.
+    for (unsigned i = 0; i < 5; ++i) f.bp(0xe9 + i, (2 * i + 2) << 12 | (2 * i + 1));
+    fake::track_uniforms = true;
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
+    const auto uniform = [](const char* name) { return fake::uniform_locations.at({fake::current_program, name}); };
+    const auto table = uniform("uGxFogTable[0]");
+    check(fake::uniform_values[uniform("uGxFogCenter")][0] == 160 && fake::uniform_values[table][0] == 2 / 256.0 &&
+          fake::uniform_values[table + 4][0] == 10 / 256.0 && fake::uniform_values[table + 5][0] == 10 / 256.0,
+          "the fog range table spans the same part of the screen");
+    fake::track_uniforms = false;
+    EfbClear clear; clear.rectangle = {8, 9, 101, 50}; clear.color_write = true;
+    renderer.clear_efb(clear);
+    TextureCopy copy; copy.x = 16; copy.y = 8; copy.width = 64; copy.height = 32; copy.format = 6; copy.stride = 1024;
+    alignas(32) std::array<std::uint8_t, 8192> bytes{};
+    renderer.copy_texture_resident(copy, bytes.data(), bytes.size(), 0x8000); renderer.wait_until_idle();
+    check(fake::blit_rect == Box{8, 208, 40, 224}, "colour copies blit the rendered pixels");
+    copy.depth = true;
+    renderer.copy_texture_resident(copy, bytes.data(), bytes.size(), 0x8000); renderer.wait_until_idle();
+    check(fake::scissor == Box{4, 4, 50, 25}, "clears round their edges as draws do");
+    check(fake::viewport == Box{0, 0, 64, 32}, "a copied texture keeps its size");
+    check(std::any_of(fake::shader_sources.begin(), fake::shader_sources.end(),
+                      [](const std::string& s) { return s.find("texelFetch(image,(pixel)/2,lod)") != std::string::npos; }),
+          "shaders that fetch EFB texels address them by EFB pixel");
+    renderer.present(640, 480);
+    check(fake::blit_rect == Box{0, 0, 320, 228}, "presentation scales up the rendered pixels");
+    const int depth = renderer.request_depth_readback();
+    check(depth >= 0 && fake::pack_required == 320u * 228 * 4, "depth readbacks take the rendered pixels");
+    fake::map_pattern = true;
+    renderer.wait_depth_readback(depth);
+    std::uint32_t value = 0;
+    const auto at = ((227 - 7 / 2) * 320 + 13 / 2) * 4;
+    check(renderer.depth_readback_value(depth, 13, 7, value) &&
+          value == std::uint32_t(at % 251 << 16 | (at + 1) % 251 << 8 | (at + 2) % 251), "depth readbacks answer EFB pixels");
+    fake::read_pattern_row = 320;
+    check(renderer.peek_color(13, 7) == std::uint32_t((at + 3) % 251 << 24 | at % 251 << 16 | (at + 1) % 251 << 8 | (at + 2) % 251),
+          "peeks read the rendered pixel an EFB pixel lies in");
+    fake::map_pattern = false; fake::read_pattern_row = 0;
+    const int snapshot = renderer.snapshot_efb_exact({0, 0, 640, 456});
+    check(snapshot >= 0 && fake::pack_required == 640u * 228 * 4, "exact snapshots hold every rendered pixel");
+    renderer.release_snapshots();
+}
 // Exact snapshots (EFB peeks outside draw-sync callbacks) are full resolution where draw-sync
 // snapshots are quarter resolution, never share a slot with those, and a slot reused at the
 // other resolution reads back at its new one.
@@ -2941,6 +2999,7 @@ int main() {
         shared_depth_snapshots();
         snapshot_layout();
         full_resolution_snapshots();
+        half_resolution();
         exact_snapshots();
         frames_in_flight(); skipped_frames();
         region_snapshots(); panfrost_readback(); idle_snapshot_publication();

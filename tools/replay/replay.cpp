@@ -164,6 +164,8 @@ constexpr int surface_width = 1280, surface_height = 960;
 struct Options {
     std::string trace, dump;
     bool quiet = false;
+    // Renders at half resolution; the frames then differ from a trace's reference.
+    bool half = false;
     // Cold-cache mode: the program builder on, an empty program cache, the trace's frames replayed
     // until no draw waits for a program or limit seconds pass. profile names the unready-link and
     // builder settings; list is a program list the builder prebuilds first.
@@ -183,6 +185,7 @@ public:
         auto limits = header_.renderer;
         limits.direct.background_programs = false;
         limits.direct.program_lists.clear();
+        if (options_.half) limits.render_divisor = 2;
         if (options_.cold) configure_cold(limits.direct);
         // A fresh cache: fast shading lists every program it links there (programs.list).
         if (cache.empty()) {
@@ -1019,6 +1022,7 @@ int main(int argc, char** argv) {
         }
         if (a == "--dump" && i + 1 < argc) options.dump = argv[++i];
         else if (a == "--quiet") options.quiet = true;
+        else if (a == "--half") options.half = true;
         else if (a == "--cold" && i + 1 < argc) { options.cold = true; options.profile = argv[++i]; }
         else if (a == "--list" && i + 1 < argc) options.list = argv[++i];
         else if (a == "--limit" && i + 1 < argc) options.limit = std::atof(argv[++i]);
@@ -1028,7 +1032,7 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "replay: unexpected argument %s\n", a.c_str()); return 2; }
     }
     if (options.trace.empty()) {
-        std::fprintf(stderr, "usage: starlet-replay TRACE|- [--dump DIR] [--quiet]\n"
+        std::fprintf(stderr, "usage: starlet-replay TRACE|- [--dump DIR] [--quiet] [--half]\n"
                              "       starlet-replay TRACE|- --cold default|waker|eager [--list PROGRAM_LIST] [--limit SECONDS] [--pace MS] [--link-delay MS] [--dump DIR]\n"
                              "       starlet-replay --shaders [PROGRAM_LIST...]\n"
                              "       starlet-replay --compare REFERENCE.png ACTUAL.png DIFF.png\n");

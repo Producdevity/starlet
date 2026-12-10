@@ -102,6 +102,8 @@ unsigned draws_at_blit = 0;
 // The last blit's read framebuffer, draw framebuffer and source rectangle (x0, y0, x1, y1).
 GLuint blit_source = 0, blit_destination = 0;
 std::array<GLint, 4> blit_rect{};
+// The viewport and scissor box as last set.
+std::array<GLint, 4> viewport{}, scissor{};
 // Capabilities other than the depth test, for glIsEnabled.
 std::set<GLenum> enabled;
 std::vector<GLuint> written_targets() {
@@ -455,7 +457,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
 void glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) {}
 void glSamplerParameteri(GLuint sampler, GLenum pname, GLint param) {}
 void glSamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {}
-void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) {}
+void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) { fake::scissor = {x, y, width, height}; }
 void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length) {
     std::string source;
     for (GLsizei i = 0; i < count; ++i) source += length && length[i] >= 0 ? std::string(string[i], length[i]) : std::string(string[i]);
@@ -506,5 +508,5 @@ void glUseProgram(GLuint program) { fake::current_program=program; }
 void glVertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer) {}
 void glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride,
                            const void *pointer) {}
-void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {}
+void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) { fake::viewport = {x, y, width, height}; }
 }

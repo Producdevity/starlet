@@ -176,6 +176,8 @@ public:
         std::function<void(std::function<void()>, bool wait)> execute;
         // The EFB rows below the displayed frame, for draws whose scissor lies there.
         unsigned strip_framebuffer = 0;
+        // The framebuffers are 1/divisor of the EFB's size; see GlesLimits::render_divisor.
+        int divisor = 1;
     };
     GlesDirect(GlesDirectLimits, FramebufferFetch, Target);
     ~GlesDirect();

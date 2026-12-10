@@ -46,8 +46,10 @@ public:
     Check() : memory_(static_cast<std::uint8_t*>(std::aligned_alloc(64, size_))) { std::memset(memory_.get(), 0, size_); }
 
     int run(const std::vector<std::string>& lists) {
-        for (auto shading : {DirectShading::exact, DirectShading::fast}) {
+        const std::array<std::pair<DirectShading, int>, 3> modes = {{{DirectShading::exact, 1}, {DirectShading::fast, 1}, {DirectShading::fast, 2}}};
+        for (const auto& [shading, divisor] : modes) {
             shading_ = shading;
+            divisor_ = divisor;
             fresh();
             copies();
             efb_programs();
@@ -66,10 +68,11 @@ private:
     static constexpr std::size_t size_ = 8 << 20;
     static constexpr std::uint32_t token_ = 0x00100000;
 
-    const char* shading_name() const { return shading_ == DirectShading::fast ? "fast" : "exact"; }
+    const char* shading_name() const { return divisor_ == 2 ? "half" : shading_ == DirectShading::fast ? "fast" : "exact"; }
     void fresh() {
         GlesLimits limits;
         limits.efb = efb_;
+        limits.render_divisor = divisor_;
         limits.direct.shading = shading_;
         limits.direct.background_programs = false;
         renderer_ = std::make_unique<GlesRenderer>(limits);
@@ -266,6 +269,7 @@ private:
 
     EfbLayout efb_;
     DirectShading shading_ = DirectShading::exact;
+    int divisor_ = 1;
     std::unique_ptr<GlesRenderer> renderer_;
     std::unique_ptr<std::uint8_t, Free> memory_;
     bool rgba6_ = false;

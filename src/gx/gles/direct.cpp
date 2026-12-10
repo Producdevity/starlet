@@ -2694,7 +2694,9 @@ struct GlesDirect::Impl {
         }
         Program* p = batched_program(base, state, draw);
         if (!p) return false;
-        const auto setup = expanded ? line_point_setup(state, *p->plan, draw.primitive) : LinePointSetup{};
+        auto setup = expanded ? line_point_setup(state, *p->plan, draw.primitive) : LinePointSetup{};
+        // A line thinner than a rendered pixel would break up.
+        if (target.divisor > 1) setup.size = std::max(setup.size, float(target.divisor));
         std::uint32_t planned_index;
         const auto status = plan_state(state, *p, cmpr, planned_index, expanded);
         if (!status) {
@@ -3066,8 +3068,14 @@ struct GlesDirect::Impl {
         }
         const auto& viewport = lower ? r.strip_viewport : r.viewport;
         const auto& scissor = lower ? r.strip_scissor : r.scissor;
-        if (fresh || !same(gl.viewport, viewport)) { glViewport(viewport.x, viewport.y, viewport.width, viewport.height); gl.viewport = viewport; }
-        if (fresh || !same(gl.scissor, scissor)) { glScissor(scissor.x, scissor.y, scissor.width, scissor.height); gl.scissor = scissor; }
+        if (fresh || !same(gl.viewport, viewport)) {
+            const auto v = divide_rect(viewport, target.divisor);
+            glViewport(v.x, v.y, v.width, v.height); gl.viewport = viewport;
+        }
+        if (fresh || !same(gl.scissor, scissor)) {
+            const auto v = divide_rect(scissor, target.divisor);
+            glScissor(v.x, v.y, v.width, v.height); gl.scissor = scissor;
+        }
         if (fresh || gl.depth_range != r.depth_range) { glDepthRangef(r.depth_range[0], r.depth_range[1]); gl.depth_range = r.depth_range; }
         if (fresh || gl.depth_mask != r.depth_write) { glDepthMask(r.depth_write); gl.depth_mask = r.depth_write; }
         if (fresh || gl.depth_test != r.depth_test) { if (r.depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); gl.depth_test = r.depth_test; }
@@ -3133,7 +3141,7 @@ struct GlesDirect::Impl {
             }
         }
     }
-    static void apply_fast_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
+    void apply_fast_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
         if (changes & tev_colors) for (unsigned i = 0; i < 4; ++i) {
             const auto& r = s.tev.registers[i]; const auto& k = s.tev.konst[i];
             if (p.registers[i].update(r)) glUniform4f(p.registers[i].location, r[0] / 255.0f, r[1] / 255.0f, r[2] / 255.0f, r[3] / 255.0f);
@@ -3147,8 +3155,12 @@ struct GlesDirect::Impl {
             const auto& fog = s.raster.fog;
             if (p.fog.update(fog.parameters)) glUniform4fv(p.fog.location, 1, fog.parameters.data());
             if (p.fog_color.update(fog.color)) glUniform3fv(p.fog_color.location, 1, fog.color.data());
-            if (p.fog_center.update({{fog.center}})) glUniform1f(p.fog_center.location, fog.center);
-            if (p.fog_table.update(fog.table)) glUniform1fv(p.fog_table.location, 10, fog.table.data());
+            // Programs read a table entry every 32 rendered pixels.
+            const float center = fog.center / target.divisor;
+            std::array<float, 10> table;
+            for (int i = 0; i < 10; ++i) table[i] = fog.table[std::min((i + 1) * target.divisor - 1, 9)];
+            if (p.fog_center.update({{center}})) glUniform1f(p.fog_center.location, center);
+            if (p.fog_table.update(table)) glUniform1fv(p.fog_table.location, 10, table.data());
         }
         if (changes & coordinate_scales) for (unsigned i = 0; i < 16; ++i) if (p.scales[i].update(s.coordinate_scale[i]))
             glUniform2f(p.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
@@ -3163,7 +3175,7 @@ struct GlesDirect::Impl {
         if (changes & lod_bias) for (unsigned map = 0; map < 8; ++map) if ((p.plan->biased_maps & (1u << map)) && p.bias[map].update({{s.sampler_lod[map][0]}}))
             glUniform1f(p.bias[map].location, s.sampler_lod[map][0]);
     }
-    static void apply_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
+    void apply_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
         if (p.plan->fast) return apply_fast_uniforms(p, s, changes);
         for (unsigned i = 0; i < 4; ++i) {
             const auto& r = s.tev.registers[i]; const auto& k = s.tev.konst[i];
