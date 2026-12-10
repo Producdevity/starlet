@@ -1,7 +1,7 @@
 From d2b05d74e60afb4556856539b04133a0912acdf5 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 14:52:49 +0100
-Subject: [PATCH 1/6] Add an AURORA_RENDERER=starlet path without Dawn
+Subject: [PATCH 1/7] Add an AURORA_RENDERER=starlet path without Dawn
 
 With AURORA_STARLET_DIR set, AURORA_RENDERER=starlet makes Aurora create
 its SDL3 window with SDL_WINDOW_OPENGL and OpenGL ES 3.1 attributes,
@@ -518,7 +518,7 @@ index 2a4aadf..4984dfd 100644
 From e091a7bb4f9d93fa684e766ed14a39c799455998 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 21:24:53 +0100
-Subject: [PATCH 2/6] Offer SDL events to the Starlet overlay and build it when
+Subject: [PATCH 2/7] Offer SDL events to the Starlet overlay and build it when
  STARLET_OVERLAY_DIR is set
 
 ---
@@ -596,7 +596,7 @@ index 4984dfd..92cd435 100644
 From 18a5cfebde56f2260fee46d67bfe4c10f498ed4a Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Fri, 27 Nov 2026 00:05:24 +0100
-Subject: [PATCH 3/6] Draw RmlUi through the Starlet bridge under
+Subject: [PATCH 3/7] Draw RmlUi through the Starlet bridge under
  AURORA_RENDERER=starlet
 
 ---
@@ -756,7 +756,7 @@ index af0ff30..1cc235f 100644
 From cec48c47e56d57e40e6a41a6017ba93970391501 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Sat, 5 Dec 2026 01:12:53 +0100
-Subject: [PATCH 4/6] Report the console EFB model to game code
+Subject: [PATCH 4/7] Report the console EFB model to game code
 
 AuroraConsoleEfb() is true under AURORA_RENDERER=starlet, which reproduces the console EFB: game code takes its console EFB and copy paths, and dl::optimize leaves display lists unchanged for Starlet to decode.
 ---
@@ -849,7 +849,7 @@ index eb5b137..2d1a815 100644
 From a7c749fa6a69215fb44f6a5b694871a24ab1a137 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Mon, 7 Dec 2026 02:42:29 +0100
-Subject: [PATCH 5/6] Answer GXPeekZ from the Starlet bridge's depth readback
+Subject: [PATCH 5/7] Answer GXPeekZ from the Starlet bridge's depth readback
 
 ---
  lib/dolphin/gx/GXCpu2Efb.cpp                 | 5 ++++-
@@ -897,7 +897,7 @@ index 1cc235f..33e052a 100644
 From 3885b1e52be1374941687227fda9a91f593f562d Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Mon, 7 Dec 2026 02:50:17 +0100
-Subject: [PATCH 6/6] Report DC cache writes to the Starlet bridge
+Subject: [PATCH 6/7] Report DC cache writes to the Starlet bridge
 
 ---
  cmake/aurora_gx.cmake      |  2 ++
@@ -950,6 +950,43 @@ index 7d8815c..f869f85 100644
  void DCZeroRange(void* addr, u32 nBytes) {
    if (nBytes != 0) {
      std::memset(addr, 0, nBytes);
+-- 
+2.56.0
+
+From e762b9158e7e8cc75dbc3bb9a9b6cfe23be52d68 Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Thu, 10 Dec 2026 17:01:38 +0100
+Subject: [PATCH 7/7] Pass the frame buffer scale to the Starlet bridge
+
+---
+ lib/starlet_stub/starlet_backend/backend.hpp | 1 +
+ lib/window.cpp                               | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
+index 33e052a..db29b74 100644
+--- a/lib/starlet_stub/starlet_backend/backend.hpp
++++ b/lib/starlet_stub/starlet_backend/backend.hpp
+@@ -18,6 +18,7 @@ inline void set_gl_attributes() {}
+ inline bool initialize() { return false; }
+ inline void shutdown() {}
+ inline bool peek_depth(std::uint16_t, std::uint16_t, std::uint32_t&) { return false; }
++inline void set_frame_buffer_scale(float) {}
+ inline const void* texture_data(const void* data, std::size_t) { return data; }
+ inline void note_display_list(const void*, std::size_t) {}
+ inline bool overlay_event(const union SDL_Event&) { return false; }
+diff --git a/lib/window.cpp b/lib/window.cpp
+index 92cd435..a567f53 100644
+--- a/lib/window.cpp
++++ b/lib/window.cpp
+@@ -606,6 +606,7 @@ void set_frame_buffer_scale(float scale) {
+     return;
+   }
+   g_frameBufferScale = scale;
++  starlet_backend::set_frame_buffer_scale(scale);
+   request_frame_buffer_resize();
+ }
+ 
 -- 
 2.56.0
 

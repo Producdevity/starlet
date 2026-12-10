@@ -352,6 +352,7 @@ struct Backend {
 
 std::atomic<Backend*> instance{nullptr};
 std::atomic<bool> skip_requested{false};
+std::atomic<int> render_divisor{1};
 std::once_flag created;
 
 #if STARLET_AURORA_UPSTREAM
@@ -538,6 +539,7 @@ Backend* backend() {
     }
     starlet::gx::GlesLimits limits;
     limits.efb = layout;
+    limits.render_divisor = render_divisor;
     limits.direct.shading = starlet::gx::DirectShading::fast;
     // Aurora's own renderer clips at the viewport; game scissors may reach past it.
     limits.direct.guard_band = starlet::gx::GuardBand::clip_to_viewport;
@@ -579,6 +581,9 @@ Backend* backend() {
     Log.info("Starlet draws the GX stream: frame {}x{}, game memory {} at {} bytes", size.x, layout.height,
              static_cast<const void*>(MEM1Start),
              static_cast<std::size_t>(static_cast<std::uint8_t*>(MEM1End) - static_cast<std::uint8_t*>(MEM1Start)));
+    if (limits.render_divisor > 1) {
+      Log.info("Starlet renders the frame at half resolution");
+    }
   });
   return instance.load();
 }
@@ -596,6 +601,8 @@ bool peek_depth(std::uint16_t x, std::uint16_t y, std::uint32_t& value) {
   auto* b = instance.load();
   return b && b->efb_target.peek_depth(x, y, value);
 }
+
+void set_frame_buffer_scale(float scale) { render_divisor = scale == .5f ? 2 : 1; }
 
 std::uint64_t feed_microseconds() {
   auto* b = instance.load();

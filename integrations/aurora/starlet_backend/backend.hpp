@@ -39,6 +39,9 @@ void shutdown();
 // Game thread, from GXPeekZ: the packed depth at an EFB pixel as of the latest readback that
 // arrived. False before the first one, and on trees without Aurora's depth snapshot command.
 bool peek_depth(std::uint16_t x, std::uint16_t y, std::uint32_t& value);
+// Main thread, before the first drain: Aurora's frame buffer scale (VISetFrameBufferScale). 0.5
+// renders the EFB at half its width and height; other values change nothing.
+void set_frame_buffer_scale(float scale);
 // Microseconds spent decoding and recording drained buffers so far.
 std::uint64_t feed_microseconds();
 // Upstream tree, main thread, from Aurora's SDL event loop: offers an event to the optional

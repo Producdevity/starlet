@@ -57,6 +57,7 @@ All of them are gated by `starlet_backend::enabled()`.
 |---|---|
 | `cmake/aurora_gx.cmake` | Adds the bridge sources and `starlet::gx_gles`, or the stubs in `lib/starlet_stub` |
 | `lib/window.cpp` | Window with `SDL_WINDOW_OPENGL` and ES 3.1 attributes; no WebGPU surface |
+| `lib/window.cpp`, `set_frame_buffer_scale` | Passes the scale to the bridge (`3227d76`; see Half resolution) |
 | `lib/aurora.cpp`, init | Skips Dawn, `gfx::initialize`, the render worker and ImGui |
 | `lib/rmlui.cpp`, `initialize` | Uses the bridge's RmlUi render interface instead of the WebGPU one |
 | `lib/aurora.cpp`, `end_frame()` | `rmlui::record_starlet_frame()` updates the RmlUi context and records its draws |
@@ -167,6 +168,18 @@ AURORA_RENDERER=starlet ./game
   build in the background, and their draws are skipped until they are ready.
 - Upstream Aurora's Dawn path has no surface on KMS/DRM or the muOS SDL shim, so ports built on it
   have no non-Starlet renderer on those handhelds.
+
+### Half resolution
+
+`VISetFrameBufferScale(0.5f)` before the first frame renders the game at half the EFB's width and
+height ([GLES renderer](GLES-renderer.md#half-resolution)); the log then says `Starlet renders the
+frame at half resolution`. Other scales keep the full size. RmlUi and the overlay stay at window
+resolution. The hook is in the `3227d76` patch; other trees add this line to
+`aurora::window::set_frame_buffer_scale`:
+
+```cpp
+starlet_backend::set_frame_buffer_scale(scale);
+```
 
 ### Testing on a host
 
