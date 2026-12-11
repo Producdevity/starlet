@@ -37,7 +37,7 @@ extern bool map_pattern;
 extern int read_pattern_row;
 extern unsigned blits;
 extern GLuint blit_source, blit_destination;
-extern std::array<GLint, 4> blit_rect, viewport, scissor;
+extern std::array<GLint, 4> blit_rect, viewport, scissor, last_ivec4;
 extern unsigned clears, uploads, draws, draw_first, sampler_seen, pack_seen, unpack_seen, pack_pbo_seen, unpack_pbo_seen;
 extern std::size_t pack_required, unpack_required;
 extern std::map<GLuint, GLuint> color_attachments;
@@ -2401,6 +2401,30 @@ void half_resolution() {
     check(snapshot >= 0 && fake::pack_required == 640u * 228 * 4, "exact snapshots hold every rendered pixel");
     renderer.release_snapshots();
 }
+// A depth copy of part of the EFB packs and reads only the rendered pixels under it.
+void partial_depth_reads() {
+    for (const int divisor : {1, 2}) {
+        GlesLimits limits; limits.render_divisor = divisor; limits.direct.shading = DirectShading::fast;
+        GlesRenderer renderer(limits);
+        TextureCopy copy; copy.x = 17; copy.y = 9; copy.width = 14; copy.height = 6; copy.format = 6; copy.stride = 256; copy.depth = true;
+        const int bottom = 456 - copy.y - copy.height;
+        const int left = copy.x / divisor, low = bottom / divisor;
+        const int columns = (copy.x + copy.width - 1) / divisor - left + 1, rows = (bottom + copy.height - 1) / divisor - low + 1;
+        alignas(32) std::array<std::uint8_t, 1024> bytes{}, expected{};
+        fake::map_pattern = true; fake::read_pattern_row = columns;
+        renderer.copy_texture(copy, bytes.data(), bytes.size());
+        fake::map_pattern = false; fake::read_pattern_row = 0;
+        check(fake::viewport == std::array<GLint, 4>{0, 0, columns, rows} &&
+              fake::last_ivec4 == std::array<GLint, 4>{left, low, 1, columns} && fake::pack_required == std::size_t(columns) * rows * 4,
+              "partial depth reads pack only the rendered pixels under them");
+        std::vector<std::uint8_t> pixels(std::size_t(copy.width) * copy.height * 4);
+        for (int row = 0; row < copy.height; ++row) for (int column = 0; column < copy.width; ++column) for (int k = 0; k < 4; ++k)
+            pixels[(std::size_t(row) * copy.width + column) * 4 + k] = std::uint8_t(
+                ((((bottom + row) / divisor - low) * columns + (copy.x + column) / divisor - left) * 4 + k) % 251);
+        encode_texture_copy(copy, {pixels.data(), pixels.size()}, expected.data(), expected.size());
+        check(bytes == expected, "partial depth reads return the rendered pixel each EFB pixel lies in");
+    }
+}
 // Exact snapshots (EFB peeks outside draw-sync callbacks) are full resolution where draw-sync
 // snapshots are quarter resolution, never share a slot with those, and a slot reused at the
 // other resolution reads back at its new one.
@@ -3000,6 +3024,7 @@ int main() {
         snapshot_layout();
         full_resolution_snapshots();
         half_resolution();
+        partial_depth_reads();
         exact_snapshots();
         frames_in_flight(); skipped_frames();
         region_snapshots(); panfrost_readback(); idle_snapshot_publication();

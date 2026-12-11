@@ -1908,7 +1908,9 @@ void GlesRenderer::Impl::read_depth(int x, int y, int width, int height, std::ui
         return;
     } else {
         copy_surface();
-        pack_efb(copy_framebuffer, 0, 0, render_width, render_height);
+        const int left = x / divisor, bottom = y / divisor;
+        pack_efb(copy_framebuffer, left, bottom, (x + width - 1) / divisor - left + 1, (y + height - 1) / divisor - bottom + 1);
+        x -= left * divisor; y -= bottom * divisor;
     }
     glBindBuffer(GL_PIXEL_PACK_BUFFER,0);glPixelStorei(GL_PACK_ALIGNMENT,1);
     glPixelStorei(GL_PACK_ROW_LENGTH,0);glPixelStorei(GL_PACK_SKIP_ROWS,0);glPixelStorei(GL_PACK_SKIP_PIXELS,0);
