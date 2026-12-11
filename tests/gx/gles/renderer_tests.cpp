@@ -684,7 +684,9 @@ void large_texture_working_set() {
     };
     check(uploads({}) == count, "a frame's textures stay cached while they fit the byte budget");
     GlesLimits small; small.direct.texture_bytes = 4096;
-    check(uploads(small) > count, "the byte budget still evicts");
+    check(uploads(small) == count, "textures drawn every frame stay cached past the byte budget");
+    small.direct.texture_bytes_in_use = 4096;
+    check(uploads(small) > count, "the budget for textures in use still evicts");
 }
 void direct_draw_path() {
     GlesRenderer renderer; Fixture f; const auto command=f.command();

@@ -320,13 +320,14 @@ struct Backend {
     const auto gl_us = gl_task_us.load();
     Log.info("[starlet] per frame: gx_draws={:.0f} recorded={:.0f} batched={:.0f} zero_area={:.0f} segments={:.1f} "
              "submissions={:.1f} geometry_hits={:.0f} misses={:.0f} validated_kb={:.0f} texture_uploads={:.1f} "
-             "texture_hash_kb={:.0f} programs_missed={:.1f} unready={:.0f} culled={:.0f} feed_ms={:.1f} gl_ms={:.1f} resident_copies={:.2f} resident_hits={:.2f} materialized={:.2f}",
+             "texture_hash_kb={:.0f} texture_kb={} programs_missed={:.1f} unready={:.0f} culled={:.0f} feed_ms={:.1f} gl_ms={:.1f} resident_copies={:.2f} resident_hits={:.2f} materialized={:.2f}",
              (sink.draws - last_draws) / n, (d.draws - last_direct.draws) / n, (d.batched_draws - last_direct.batched_draws) / n,
              (d.zero_area - last_direct.zero_area) / n, (d.segments - last_direct.segments) / n,
              (d.submissions - last_direct.submissions) / n, (d.geometry_hits - last_direct.geometry_hits) / n,
              (d.geometry_misses - last_direct.geometry_misses) / n,
              (d.geometry_validated_bytes - last_direct.geometry_validated_bytes) / n / 1024,
              (d.texture_uploads - last_direct.texture_uploads) / n, (d.texture_hash_bytes - last_direct.texture_hash_bytes) / n / 1024,
+             d.texture_bytes / 1024,
              (d.program_misses - last_direct.program_misses) / n, (d.unready_draws - last_direct.unready_draws) / n,
              (d.culled_draws - last_direct.culled_draws) / n, (feed_us - last_feed_us) / n / 1000,
              (gl_us - last_gl_us) / n / 1000, (d.resident_copies - last_direct.resident_copies) / n,

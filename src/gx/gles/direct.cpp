@@ -805,6 +805,8 @@ struct GlesDirect::Impl {
         return {};
     }
     std::uint64_t segment = 1, frame = 1, sequence = 0;
+    // The last frame in which every texture was found in use.
+    std::uint64_t textures_in_use = 0;
     // Keyed by the BP revision that ignores TEV colour writes, which most draws make, and
     // the CP revision that ignores array bindings, which most draws change.
     struct { bool valid = false; std::uint64_t bp = 0, cp = 0, xf = 0; std::uint32_t registers = 0; std::uint8_t vat = 0;
@@ -1977,10 +1979,13 @@ struct GlesDirect::Impl {
     }
     void evict_textures() {
         while (textures.size() > limits.textures || stats.texture_bytes > limits.texture_bytes) {
+            const bool in_use_fits = textures.size() <= limits.textures && stats.texture_bytes <= limits.texture_bytes_in_use;
+            if (in_use_fits && textures_in_use == frame) return;
             auto oldest = textures.end();
             for (auto it = textures.begin(); it != textures.end(); ++it)
                 if ((*it)->segment != segment && (oldest == textures.end() || (*it)->used < (*oldest)->used)) oldest = it;
             if (oldest == textures.end()) return; // Everything is pending; evict after submission.
+            if ((*oldest)->validated + 1 >= frame && in_use_fits) { textures_in_use = frame; return; }
             const auto range = texture_index.equal_range((*oldest)->key_hash);
             for (auto it = range.first; it != range.second; ++it) if (it->second == oldest->get()) { texture_index.erase(it); break; }
             retire_texture((*oldest)->name);

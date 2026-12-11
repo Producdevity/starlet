@@ -16,7 +16,9 @@
 namespace starlet::gx {
 
 struct GlesDirectLimits {
-    std::size_t texture_bytes = 32 * 1024 * 1024;
+    // Decoded textures kept for later frames. Those drawn in this frame or the previous one stay
+    // up to texture_bytes_in_use: evicting them would decode and upload them again every frame.
+    std::size_t texture_bytes = 32 * 1024 * 1024, texture_bytes_in_use = 96 * 1024 * 1024;
     std::size_t textures = 1024;
     std::size_t programs = 256;
     // Pending segment payload before an implicit submission.
