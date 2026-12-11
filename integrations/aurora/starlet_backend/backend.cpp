@@ -1,6 +1,7 @@
 #include "backend.hpp"
 
 #include "aurora_stream.hpp"
+#include "direct_limits.hpp"
 #include "host_memory.hpp"
 #include "issues.hpp"
 #include "overlay.hpp"
@@ -541,9 +542,7 @@ Backend* backend() {
     starlet::gx::GlesLimits limits;
     limits.efb = layout;
     limits.render_divisor = render_divisor;
-    limits.direct.shading = starlet::gx::DirectShading::fast;
-    // Aurora's own renderer clips at the viewport; game scissors may reach past it.
-    limits.direct.guard_band = starlet::gx::GuardBand::clip_to_viewport;
+    configure_direct(limits.direct);
     limits.direct.program_cache = data_directory();
     limits.direct.program_lists = program_lists(limits.direct.program_cache);
     std::unique_ptr<starlet::gx::GlesRenderer> renderer;
