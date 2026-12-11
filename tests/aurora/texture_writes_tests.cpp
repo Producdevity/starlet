@@ -95,6 +95,27 @@ void textures_rewritten_every_frame_stop_being_kept() {
     check(writes.copies == 12, "each rewrite is copied");
 }
 
+void a_texture_that_settles_is_kept_again() {
+    TextureWrites writes;
+    auto data = texture(4096, 7);
+    for (unsigned frame = 0; frame < 12; ++frame) {
+        data[frame] ^= 1;
+        writes.note(data.data(), data.size());
+        writes.load(data.data(), data.size(), false);
+        writes.end_frame();
+    }
+    for (unsigned frame = 0; frame < TextureWrites::refresh_retry_period; ++frame) {
+        check(same(writes.load(data.data(), data.size(), false), data), "a settled texture is read as written");
+        writes.end_frame();
+    }
+    const auto copies = writes.copies;
+    for (unsigned frame = 0; frame < 32; ++frame) {
+        check(same(writes.load(data.data(), data.size(), false), data), "its kept copy has the same bytes");
+        writes.end_frame();
+    }
+    check(writes.copies == copies, "a texture that is no longer rewritten is kept again");
+}
+
 void a_full_pool_falls_back_to_frame_copies() {
     TextureWrites writes;
     std::vector<std::vector<std::uint8_t>> textures;
@@ -120,6 +141,7 @@ int main() {
         an_unreported_write_is_found_by_the_comparison();
         neighbours_do_not_replace_a_copy();
         textures_rewritten_every_frame_stop_being_kept();
+        a_texture_that_settles_is_kept_again();
         a_full_pool_falls_back_to_frame_copies();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
