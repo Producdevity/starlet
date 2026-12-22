@@ -3586,11 +3586,25 @@ struct GlesDirect::Impl {
         glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(seg.uniforms.size()), seg.uniforms.data(), GL_STREAM_DRAW);
         phase.reset();
         phase.emplace("seg: draws");
-        const bool depth = std::any_of(records.begin(), records.end(), [&](const Record& r) {
-            const auto& raster = seg.raster_states[states[r.state].raster].raster;
-            return raster.depth_test && (raster.depth_compare != 7 || raster.depth_write);
-        });
-        fixed_state(depth, tile.framebuffer);
+        bool tests_depth = false, needs_depth = false;
+        for (const auto& record : records) {
+            const auto& raster = seg.raster_states[states[record.state].raster].raster;
+            if (!raster.depth_test) continue;
+            tests_depth = true;
+            if (raster.depth_compare != 7 || raster.depth_write) {
+                needs_depth = true;
+                break;
+            }
+        }
+        // An always-pass test without writes can keep an attached depth buffer.
+        // Changing to the colour-only target would split a tiler's render pass.
+        bool keep_depth = false;
+        if (tests_depth && !needs_depth && !tile.framebuffer && target.color_framebuffer) {
+            GLint draw = 0;
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+            keep_depth = GLuint(draw) == target.framebuffer;
+        }
+        fixed_state(needs_depth || keep_depth, tile.framebuffer);
         const Program* program = nullptr;
         GLuint bound_vao = vao;
         std::uint32_t run = ~0u, state = ~0u;
@@ -3612,7 +3626,7 @@ struct GlesDirect::Impl {
             }
             const bool in_order = last_issued == &r - 1 || last_issued == &r;
             last_issued = &r;
-            if (!r.program->plan->fast && target.format(r.program->plan->rgba6)) { fixed_state(depth, 0); fresh = true; }
+            if (!r.program->plan->fast && target.format(r.program->plan->rgba6)) { fixed_state(needs_depth, 0); fresh = true; }
             if (fresh) {
                 program = nullptr; run = state = ~0u; bound_blocks = {no_block, no_block, no_block}; latches = {{~0u, ~0u, ~0u}};
                 bound_vao = vao;

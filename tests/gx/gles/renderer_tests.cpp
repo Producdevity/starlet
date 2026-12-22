@@ -414,6 +414,31 @@ void waiting_clears() {
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
     check(fake::clears==before+2 && fake::draws==draws+1,"the EFB's clear runs before the next draw into it");
 }
+void direct_depth_pass() {
+    GlesRenderer renderer;
+    Fixture f;
+    const auto draw = [&](unsigned mode) {
+        f.bp(0x40, mode);
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+        renderer.wait_until_idle();
+        GLint bound = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &bound);
+        return GLuint(bound);
+    };
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    const auto colour = draw(0);
+    check(fake::color_attachments[colour] && !fake::depth_attachments[colour], "a fresh colour draw needs no depth");
+    const auto depth = draw(0x17);
+    check(fake::depth_attachments[depth] && fake::color_attachments[colour] == fake::color_attachments[depth],
+          "a depth draw needs both EFB attachments");
+    check(draw(0x0f) == depth && fake::enabled.count(GL_DEPTH_TEST) && !fake::depth_mask,
+          "always-pass depth testing keeps the pass without writing depth");
+    check(draw(0) == colour, "a segment with depth testing off uses the colour target");
+    check(draw(0x17) == depth, "depth writes restore the depth attachment");
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    check(draw(0x0f) == colour, "a change of target ends the depth pass");
+}
+
 // A renderer serves one EFB layout; work planned for another frame height is refused.
 void efb_layout_boundary() {
     GlesLimits limits; limits.efb = EfbLayout{480};
@@ -3301,6 +3326,7 @@ void direct_source_geometry() {
     check(renderer.stats().direct.geometry_misses == misses + 2, "a list that keeps moving is tried again less often");
 }
 int main() {
+    direct_depth_pass();
     explicit_completion();
     slow_retirement_is_a_hitch();
     try {
