@@ -7,11 +7,10 @@
 
 namespace starlet::disc {
 
-// FIPS 180-4 SHA-1, for checking disc images and extracted files against pinned digests.
 class Sha1 {
 public:
     void update(const void* data, std::size_t size);
-    // Both end the hash; the object is not reused afterwards.
+    // Both end the hash; the object cannot be reused.
     std::array<std::uint8_t, 20> finish();
     std::string hex();
 
@@ -23,7 +22,7 @@ private:
     std::uint64_t length_ = 0;
 };
 
-// Lowercase hex SHA-1 of one buffer.
+// Lowercase.
 std::string sha1_hex(const void* data, std::size_t size);
 
 } // namespace starlet::disc

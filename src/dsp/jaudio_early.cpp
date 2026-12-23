@@ -1,23 +1,12 @@
-// Mailbox protocol of the early JAudio DSP microcode that Luigi's Mansion uploads
-// (GLME01, 6112 bytes, IRAM hash 0x64d75375), and Animal Crossing's (GAFE01, 6656 bytes,
-// 0xc94d7207); the signal path is jaudio_dsp.cpp.
+// Mailbox protocol of the early JAudio microcode (Luigi's Mansion, Animal Crossing).
 //
-// The microcode greets with 0x88881111. Commands are a header mail, whose bits 24-30 pick
-// the handler, and operands: 0x80 nop (1 mail), 0x81 setup (5: voice count, voice table,
-// render tables, ADPCM coefficients, effect lines), 0x82 frame (3: sub-frames and Q4.12
-// mixer level, left and right PCM buffers), 0x8B table load (2). Animal Crossing's 0x8A and
-// 0x8D take no operands and 0x8C (GBA key exchange, not modelled) one. Each is acked with
-// 0x80000000 | its handler's address, 0x62 + 2 * command; a frame is acked with its
-// sub-frame count instead, and 0x83 is not acked.
-// Inside a frame, each mail renders the next 80-sample sub-frame and raises the DSP
-// interrupt without a mail; the CPU answers with the next 0 after updating its voices.
-// The microcode prepares each sub-frame, effect-ring reads included, before it waits for
-// that sub-frame's mail: after the frame's ack, then after each sub-frame but the last.
-// The render runs on a DSP thread, in parallel with the CPU as on the console, and the
-// interrupt follows its end; Options::render_inline runs it on the mail thread. Each side
-// wakes the other only when it is blocked: a futex wake per sub-frame costs the CPU thread
-// more than the render. The CPU thread spins briefly before blocking; the render thread
-// only while sub-frames follow each other quickly (render_wait.hpp).
+// A command is a header mail, with the command in bits 24-30, then its operands. The ack is
+// 0x80000000 | the handler's address (0x62 + 2 * command), or the sub-frame count for a frame.
+// Each mail after a frame's ack renders one 80-sample sub-frame and raises the interrupt without a
+// mail. The microcode prepares a sub-frame, effect-ring reads included, before it waits for its mail.
+//
+// Each thread wakes the other only when it is blocked: a futex wake per sub-frame costs the CPU
+// thread more than the render does.
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
 #include "render_wait.hpp"
@@ -32,6 +21,9 @@
 
 namespace starlet::dsp {
 namespace {
+
+constexpr std::uint32_t kCmdNop = 0x00, kCmdSetup = 0x01, kCmdFrame = 0x02, kCmdNoAck = 0x03, kCmdLoadTable = 0x0B;
+constexpr std::uint32_t kCmdGbaKeyExchange = 0x0C;
 
 class JaudioEarly final : public Microcode {
 public:
@@ -70,28 +62,28 @@ public:
 private:
     static std::size_t length(std::uint32_t opcode, bool crossing) {
         switch (opcode) {
-        case 0x01: return 5;
-        case 0x02: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return 3;
-        case 0x0C: return crossing ? 2 : 3;
+        case kCmdSetup: return 5;
+        case kCmdFrame: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return 3;
+        case kCmdGbaKeyExchange: return crossing ? 2 : 3;
         case 0x0A: return crossing ? 1 : 2;
-        case 0x0B: return 2;
+        case kCmdLoadTable: return 2;
         default: return 1;
         }
     }
     void execute() {
         const std::uint32_t command = (words_[0] >> 24) & 0x7F;
         switch (command) {
-        case 0x01: dsp_.setup(words_[0] & 0xFFFF, words_[1], words_[2], words_[3], words_[4]); break;
-        case 0x02:
+        case kCmdSetup: dsp_.setup(words_[0] & 0xFFFF, words_[1], words_[2], words_[3], words_[4]); break;
+        case kCmdFrame:
             subframes_ = (words_[0] >> 16) & 0xFF;
             next_ = 0;
             dsp_.begin_frame(words_[1], words_[2], words_[0] & 0xFFFF);
             host_.send_mail(0x80000000u | subframes_, false);
             prepare_next();
             return;
-        case 0x03: return;
-        case 0x00:
-        case 0x0B:
+        case kCmdNoAck: return;
+        case kCmdNop:
+        case kCmdLoadTable:
             break;
         case 0x0A:
         case 0x0D:
@@ -163,8 +155,8 @@ private:
     const bool inline_, crossing_;
     std::mutex mutex_;
     std::condition_variable wake_, idle_;
-    // Sequentially consistent: a side sets its blocked flag, then checks the other's flag
-    // under the mutex, so a wake is never lost between a spin and a block.
+    // Sequentially consistent: a thread sets its blocked flag, then checks the other's flag under the
+    // mutex, so no wake is lost between a spin and a block.
     std::atomic<bool> job_{false}, worker_blocked_{false}, cpu_blocked_{false};
     bool stop_ = false;
     std::thread worker_;

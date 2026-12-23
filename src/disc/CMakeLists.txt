@@ -1,5 +1,4 @@
-# RVZ groups are Zstandard frames. The pinned decoder is linked statically, since some
-# handheld firmware ships no libzstd.
+# For RVZ groups. Linked statically, since some handheld firmware ships no libzstd.
 set(STARLET_ZSTD_DIR "${PROJECT_SOURCE_DIR}/third_party/zstd/lib")
 if(NOT EXISTS "${STARLET_ZSTD_DIR}/zstd.h")
     message(FATAL_ERROR "third_party/zstd is missing; run git submodule update --init third_party/zstd")

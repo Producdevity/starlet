@@ -16,12 +16,12 @@ std::int16_t signed16(const View& bytes, std::size_t at) {
     return result;
 }
 
-// One channel's ADPCM: 8-byte frames of a predictor and scale byte, then 14 four-bit samples. The
-// arithmetic is the SDK's THPAudioDecode: 64-bit, rounded at bit 16 and clamped to 32 bits.
 struct Channel {
     std::int16_t coefficients[8][2];
     std::int16_t yn1, yn2;
 };
+// 8-byte frames: a predictor and scale byte, then 14 four-bit samples. The 64-bit arithmetic, rounding and
+// clamp are those of the SDK's THPAudioDecode.
 void decode_channel(const std::uint8_t* data, const Channel& channel, unsigned samples, std::int16_t* first,
                     std::int16_t* second, std::size_t step) {
     unsigned predictor = (data[0] & 0x70) >> 4, scale = data[0] & 0xf, nibbles = 2;
@@ -151,7 +151,6 @@ unsigned decode_audio(const std::uint8_t* record, std::size_t size, std::int16_t
     left_channel.yn2 = signed16(source, 74);
     right_channel.yn1 = signed16(source, 76);
     right_channel.yn2 = signed16(source, 78);
-    // Right then left: interleaved pairs, or all right samples followed by all left ones.
     std::int16_t* right_out = output;
     std::int16_t* left_out = planar ? output + samples : output + 1;
     const std::size_t step = planar ? 1 : 2;

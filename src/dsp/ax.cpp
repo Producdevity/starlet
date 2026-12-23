@@ -1,27 +1,10 @@
-// The AX DSP microcode that the GameCube SDK's AX library uploads (axDspSlave, 0xF80 words,
-// IRAM hash 0x3ea5d488), and its early version (0xCF0 words, IRAM hash 0x64bc6168, Dolphin's
-// 0x4e8a8b21, which MusyX games such as Mario Party 4 upload), at the mailbox, run from its
-// command lists. Arithmetic follows the microcode instruction by instruction as Dolphin's DSP
-// interpreter runs it, with Dolphin's free DSP ROM (mixing routines, coefficient tables), and a
-// mirror of the 4K-word data memory so that stale pointers and reads of scratch areas reproduce.
+// The GameCube SDK's AX microcode (axDspSlave) and its early version, which MusyX games upload
+// (0x4e8a8b21 in Dolphin). It keeps the 4K-word data memory, so that stale pointers and reads of
+// scratch areas give what the microcode gives.
 //
-// Mails: the microcode greets with DCD10000. A list is two mails, BABE plus its length in
-// bytes and then its address (bit 31 clear); any other first mail stalls the microcode for
-// good. Command 0xF ends the list with DCD10002 and waits for one mail whose low half picks
-// the next step: 0 resumes (DCD10001, then the next list), 3 waits for the next list, 1 (task
-// switch) and 2 (boot ROM) are not modelled.
-//
-// Commands, with their 16-bit operands in the list: 0 studio (address), 2 first voice
-// (address), 3 render the voices, 4/5 aux A/B (send, receive), 6 copy the main buses out
-// (address), 7 / 0x11 stereo / surround sbuffer (address), 9 aux B receive (address), 0xA-0xC
-// nothing, 0xD next list (address, length), 0xE output (sbuffer, output), 0xF end, 0x10 Dolby
-// Pro Logic II aux B (send, receive), 0x12 compressor (threshold, release frames, gain table),
-// 0x13 Dolby Pro Logic II aux A (two sends, four receives). Commands 1 and 8 are not modelled.
-//
-// The early version has no commands 0x12 and 0x13 (its 0x12 runs a mixing routine), no voice
-// low-pass filter (the parameter block is two words shorter and its stream loop counter
-// moves up), a two-tap linear resampler, a single mixing routine per voice picked by the
-// whole mixer control, and its scratch area four words lower.
+// Mails: DCD10000 greets. A list is BABE plus its length in bytes, then its address. DCD10002 ends
+// it and waits for a mail whose low half is 0 (answered with DCD10001, then the next list), 3 (the
+// next list), 1 (task switch) or 2 (boot ROM).
 #include "accelerator.hpp"
 #include "jaudio.hpp"
 #include "starlet/dsp/coef_rom.hpp"
@@ -45,23 +28,22 @@ using s32 = std::int32_t;
 using s64 = std::int64_t;
 
 constexpr u32 kDramWords = 0x1000;
+// Word addresses in data memory; kPb* are the fields of the parameter block.
 constexpr u16 kList = 0xC00;
 constexpr u16 kPb = 0xB80;
 constexpr u16 kUpdates = 0x3C0;
 constexpr u16 kItd = 0xCC0;
 constexpr u16 kSamples = 0xCE0;
 constexpr u16 kSrcTable = 0xD80;
-// A bound on a voice chain, so that a cycle in it cannot hang the host.
+// Stops a voice chain that contains a cycle.
 constexpr int kMaxVoices = 4096;
 constexpr u16 kBusStart[9] = {0x000, 0x140, 0x280, 0x400, 0x540, 0x680, 0x7C0, 0x900, 0xA40};
 
-// Data memory variables.
 constexpr u16 kMsLeft = 0xE04, kUpdatePtr = 0xE05, kUpdateCount = 0xE06, kListPtr = 0xE07, kBusPtr = 0xE08;
 constexpr u16 kMainMixer = 0xE14, kSrc = 0xE15, kCoefBase = 0xE16, kItdSource = 0xE1C;
 constexpr u16 kInL = 0xE40, kInR = 0xE41, kSrcOut = 0xE42, kInMono = 0xE43;
 constexpr u16 kCompressorFrames = 0xE44, kCompressorList = 0xE45, kAuxAMixer = 0xE46, kAuxBMixer = 0xE47;
 
-// Parameter block fields.
 constexpr u16 kPbNext = 0xB80, kPbAddr = 0xB82, kPbSrcSelect = 0xB84, kPbCoefSelect = 0xB85, kPbMixerCtrl = 0xB86;
 constexpr u16 kPbState = 0xB87, kPbType = 0xB88, kPbItdFlag = 0xB9B, kPbItdBuffer = 0xB9C, kPbItdShiftL = 0xB9E;
 constexpr u16 kPbItdShiftR = 0xB9F, kPbItdTargetL = 0xBA0, kPbItdTargetR = 0xBA1, kPbUpdateCounts = 0xBA2;
@@ -69,9 +51,15 @@ constexpr u16 kPbUpdateData = 0xBA7, kPbVolume = 0xBB2, kPbLoop = 0xBB7, kPbAddr
 constexpr u16 kPbSrcRatio = 0xBD3, kPbSrcFrac = 0xBD5, kPbLastSamples = 0xBD6, kPbLoopPredScale = 0xBDA;
 constexpr u16 kPbLpfOn = 0xBDD, kPbLpfY1 = 0xBDE, kPbLpfA0 = 0xBDF, kPbLpfB0 = 0xBE0;
 
-// IRAM tables the microcode indexes with parameter-block fields.
+constexpr u16 kCmdStudio = 0x0, kCmdFirstVoice = 0x2, kCmdRenderVoices = 0x3, kCmdAuxA = 0x4, kCmdAuxB = 0x5;
+constexpr u16 kCmdUploadMain = 0x6, kCmdSbuffer = 0x7, kCmdAuxBReceive = 0x9, kCmdNextList = 0xD, kCmdOutput = 0xE;
+constexpr u16 kCmdEnd = 0xF, kCmdDpl2AuxB = 0x10, kCmdSurroundSbuffer = 0x11, kCmdCompressor = 0x12;
+constexpr u16 kCmdDpl2AuxA = 0x13;
+// The compressor's gain table: attack frames, then release frames.
+constexpr u32 kAttackFrames = 11;
+
 constexpr u16 kCoefBases[3] = {0x1000, 0x1200, 0x1400};
-// The mixing routines by the main, aux A and aux B fields of the mixer control.
+// IRAM addresses of the mixing routines, by the mixer control's main, aux A and aux B fields.
 constexpr u16 kMainMixers[16] = {0x0875, 0x0876, 0x0882, 0x088E, 0x08A0, 0x08AC, 0x08C3, 0x08DA,
                                  0x0875, 0x08F7, 0x0904, 0x0911, 0x0924, 0x0931, 0x094A, 0x0963};
 constexpr u16 kAuxAMixers[32] = {0x0875, 0x0982, 0x098E, 0x099A, 0x0875, 0x09AC, 0x09B9, 0x09C6,
@@ -86,7 +74,7 @@ constexpr u16 kAuxBMixers[64] = {0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE,
                                  0x0AEB, 0x0BFB, 0x0C08, 0x0C15, 0x0AEB, 0x0C22, 0x0C2F, 0x0C3C,
                                  0x0875, 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB, 0x0BE8,
                                  0x0B45, 0x0C49, 0x0C57, 0x0C65, 0x0B45, 0x0C73, 0x0C81, 0x0C8F};
-// The early version's mixing routines by mixer control.
+// By the whole mixer control.
 constexpr u16 kEarlyMixers[32] = {0x0768, 0x077A, 0x079D, 0x07C0, 0x07F4, 0x0811, 0x0844, 0x0877,
                                   0x08C6, 0x08D9, 0x08FE, 0x0923, 0x095A, 0x0979, 0x09AF, 0x09E5,
                                   0x0A39, 0x0A5B, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768, 0x0768,
@@ -104,7 +92,7 @@ struct Version {
 constexpr Version kAx{"AX", 0xE48, 0x62, 0xBE1, 0x13, {0x069E, 0x0753, 0x0814}, false};
 constexpr Version kAxEarly{"early AX", 0xE44, 0x60, 0xBDD, 0x12, {0x05A8, 0x065D, 0x0707}, true};
 
-// The table index of a routine, or n when it is not one of them.
+// Returns n for a routine outside the table.
 template <std::size_t n>
 u16 mixer_index(const u16 (&table)[n], u16 routine) {
     for (std::size_t i = 0; i < n; ++i)
@@ -115,17 +103,17 @@ u16 mixer_index(const u16 (&table)[n], u16 routine) {
 s64 wrap40(s64 v) { return static_cast<s64>(static_cast<u64>(v) << 24) >> 24; }
 s32 hilo(u16 hi, u16 lo) { return static_cast<s32>((static_cast<u32>(hi) << 16) | lo); }
 
-// An accumulator's middle word as the microcode reads it in 40-bit mode.
+// An accumulator's middle word read in 40-bit mode, which saturates.
 u16 mid40(s64 acc) {
     acc = wrap40(acc);
     if (acc != static_cast<s32>(acc)) return acc > 0 ? 0x7FFF : 0x8000;
     return static_cast<u16>(acc >> 16);
 }
 
-// The product register with the multiplier doubling its result (m2).
+// Rounds to the high part, ties to even.
 s64 rounded_product(s64 prod) { return (prod & 0x10000) ? (prod + 0x8000) & ~s64(0xFFFF) : (prod + 0x7FFF) & ~s64(0xFFFF); }
 
-// The version is a template argument so that its addresses stay constants in the mixing loops.
+// A template so that the version's addresses stay constants in the mixing loops.
 template <bool Early>
 class Ax final : public Microcode {
 public:
@@ -230,45 +218,44 @@ private:
                 return;
             }
             switch (command) {
-            case 0x0: studio(); break;
-            case 0x2: load_voice(next_address()); break;
-            case 0x3: render_voices(); break;
-            case 0x4: aux(0x400); break;
-            case 0x5: aux(0x7C0); break;
-            case 0x6: dma_out(0x000, next_address(), 0x780, DmaData::table); break;
-            case 0x7: sbuffer(false); break;
-            case 0x9: aux_receive(0x7C0, next_address()); break;
+            case kCmdStudio: studio(); break;
+            case kCmdFirstVoice: load_voice(next_address()); break;
+            case kCmdRenderVoices: render_voices(); break;
+            case kCmdAuxA: aux(0x400); break;
+            case kCmdAuxB: aux(0x7C0); break;
+            case kCmdUploadMain: dma_out(0x000, next_address(), 0x780, DmaData::table); break;
+            case kCmdSbuffer: sbuffer(false); break;
+            case kCmdAuxBReceive: aux_receive(0x7C0, next_address()); break;
             case 0xA:
             case 0xB:
             case 0xC: break;
-            case 0xD: {
+            case kCmdNextList: {
                 const u32 address = next_address();
                 const u16 length = static_cast<u16>((next_word() + 3) & 0xFFF0);
                 dma_in(kList, address, length, DmaData::samples);
                 ar0_ = kList;
                 break;
             }
-            case 0xE: output(); break;
-            case 0xF:
+            case kCmdOutput: output(); break;
+            case kCmdEnd:
                 wait_ = Wait::resume;
                 host_.send_mail(0xDCD10002u, true);
                 return;
-            case 0x10: dpl2_aux_b(); break;
-            case 0x11: sbuffer(true); break;
-            case 0x12:
+            case kCmdDpl2AuxB: dpl2_aux_b(); break;
+            case kCmdSurroundSbuffer: sbuffer(true); break;
+            case kCmdCompressor:
                 if (v_.early) {
                     unsupported("command 12 (a mixing routine)");
                     return;
                 }
                 compressor();
                 break;
-            case 0x13: dpl2_aux_a(); break;
+            case kCmdDpl2AuxA: dpl2_aux_a(); break;
             default: unsupported("command %x", command); return;
             }
         }
     }
 
-    // Command 0: each of the nine buses starts at a 32-bit value and steps by a 16-bit delta.
     void studio() {
         dma_in(kScratch, next_address(), 0x40, DmaData::samples);
         const u16* params = dram_ + kScratch;
@@ -289,8 +276,7 @@ private:
         }
     }
 
-    // Commands 7 and 0x11: the main left and right buses take a mono buffer, the right one
-    // negated for surround; the surround bus clears.
+    // A mono buffer into the main buses; surround negates the left one.
     void sbuffer(bool surround) {
         const u16 saved = static_cast<u16>(ar0_ + 2);
         dma_in(kScratch, next_address(), 0x280, DmaData::table);
@@ -312,7 +298,6 @@ private:
         }
     }
 
-    // Adds 160 received 32-bit values to a run of bus values in place: sum = bus + received.
     void add_buses(u16 bus, u16 received, int count, bool subtract = false) {
         for (int i = 0; i < count; ++i) {
             const s64 b = hilo(dram_[bus + i * 2], dram_[bus + i * 2 + 1]);
@@ -323,18 +308,16 @@ private:
         }
     }
 
-    // Receives 480 values of an aux return into `dsp` and adds them to the main buses.
     void aux_receive(u16 dsp, u32 address) {
         dma_in(dsp, address, 0x780, DmaData::table);
         add_buses(0x000, dsp, 480);
-        // Where the tenth 0xC0-byte part would have come from and gone.
+        // The microcode receives 0xC0 bytes at a time and leaves the next part's addresses here.
         const u32 end = address + 0x780;
         dram_[kScratch] = static_cast<u16>(end >> 16);
         dram_[kScratch + 1] = static_cast<u16>(end);
         dram_[kScratch + 2] = static_cast<u16>(dsp + 0x3C0);
     }
 
-    // Commands 4 and 5: send an aux bus's left, right and surround, receive its return.
     void aux(u16 dsp) {
         dma_out(dsp, next_address(), 0x780, DmaData::table);
         aux_receive(dsp, next_address());
@@ -356,9 +339,6 @@ private:
         }
     }
 
-    // Command 0x12: when any main left or right value reaches the threshold, the gain frame
-    // at the release counter applies and the counter restarts; otherwise the counter runs down
-    // through frames 11 and up.
     void compressor() {
         const u16 threshold = next_word();
         bool triggered = false;
@@ -380,7 +360,7 @@ private:
             }
             const u16 left = mid40((static_cast<s64>(static_cast<s16>(frames)) << 16) - 1);
             dram_[kCompressorFrames] = left;
-            offset = static_cast<u32>(left) * 0x140 + 0xDC0;
+            offset = static_cast<u32>(left) * 0x140 + kAttackFrames * 0x140;
             next_word();
         }
         const s64 address = wrap40(static_cast<s32>(next_address()) + static_cast<s64>(offset));
@@ -399,8 +379,7 @@ private:
         }
     }
 
-    // Command 0xE: the surround bus goes out as 32-bit values; left and right as 16-bit pairs,
-    // right first, staged a millisecond at a time over aux A's left bus.
+    // Left and right are staged over aux A's left bus, as in the microcode.
     void output() {
         dma_out(0x280, next_address(), 0x280, DmaData::table);
         u32 out = next_address();
@@ -450,7 +429,6 @@ private:
         }
     }
 
-    // Command 3 after command 2: five milliseconds of each voice in the chain.
     void render_voices() {
         dram_[kListPtr] = ar0_;
         for (int voices = 0;; ++voices) {
@@ -459,7 +437,7 @@ private:
                 ar0_ = dram_[kListPtr];
                 return;
             }
-            // The millisecond counter and the update pointers live in data memory between steps.
+            // The microcode keeps this counter and the update pointers in data memory between steps.
             dram_[kMsLeft] = 5;
             u16 update_ptr = kUpdates;
             u16 count_ptr = kPbUpdateCounts;
@@ -526,7 +504,6 @@ private:
         return mid40(wrap40(shift + base));
     }
 
-    // Accelerator setup from the parameter block, and its state written back.
     void load_accelerator() {
         Accelerator<AramMemory>& a = accel_;
         a.format = dram_[kPbAddrFormat];
@@ -548,7 +525,6 @@ private:
         dram_[0xBBD] = static_cast<u16>(accel_.current >> 16);
     }
 
-    // A sample from the accelerator; its end-of-sample exception runs before the next read.
     u16 sample() {
         const u16 v = accel_.sample();
         if (accel_.overflow) {
@@ -682,8 +658,7 @@ private:
         dram_[kSrcOut] = out;
     }
 
-    // The early linear resampler: each output sample interpolates between the two input
-    // samples around its position, with the last two of the previous call before the first.
+    // The early version's linear resampler; it starts from the previous call's last two samples.
     void src_two_tap() {
         load_accelerator();
         const s64 ratio = hilo(dram_[kPbSrcRatio], dram_[kPbSrcRatio + 1]);
@@ -733,8 +708,7 @@ private:
         save_history(out, 0);
     }
 
-    // The voice volume ramps by its delta per sample; the product of the 16-bit ramp and the
-    // sample is signed.
+    // The ramp is signed here and unsigned in the bus mixes.
     void volume() {
         const u16 vol = dram_[kPbVolume], delta = dram_[kPbVolume + 1];
         const u16 at = dram_[kInMono];
@@ -747,7 +721,7 @@ private:
         dram_[kPbVolume] = static_cast<u16>(vol + 32 * delta);
     }
 
-    // One-pole low-pass: y = a0 * x + b0 * y1, a0 unsigned and b0 signed.
+    // y = a0 * x + b0 * y1, a0 unsigned and b0 signed.
     void lowpass() {
         const u16 at = dram_[kInMono];
         const s64 a0 = dram_[kPbLpfA0];
@@ -763,8 +737,7 @@ private:
         dram_[kPbLpfY1] = last;
     }
 
-    // The boot ROM's mixing routine: 32 samples times the volume (or its ramp) into a bus kept
-    // as 24-bit values; returns the last product's middle word for the depop fields.
+    // The boot ROM's mixing routine. Returns the depop value: the last product's middle word.
     u16 mix(u16 input_field, u16 volume_field, u16 bus_field, bool ramp) {
         const u16 vol = dram_[volume_field];
         if (ramp) {
@@ -806,10 +779,8 @@ private:
         dram_[dpop_2] = b;
     }
 
-    // Every early routine mixes main left and right. With bit 4 (Dolby Pro Logic II) aux B
-    // left and right take the mono input, and with bit 0 aux A and its surround follow; without
-    // it bits 0 and 1 add aux A and aux B, bit 2 the surrounds of main and those, and bit 3
-    // ramps the volumes. Routine 0xF feeds aux A left from the right input.
+    // Index bits: 1 aux A, 2 aux B, 4 surrounds, 8 volume ramps, 0x10 Dolby Pro Logic II, where aux B
+    // takes the mono input. The microcode's routine 0xF feeds aux A left from the right input.
     void mix_early(u16 index) {
         if (index >= 32) return unsupported("mixer %04x", dram_[kMainMixer]);
         const bool ramp = index & 8;

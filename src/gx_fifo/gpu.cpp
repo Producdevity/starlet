@@ -37,11 +37,8 @@ namespace {
 using namespace starlet::gx;
 using os::host_allocation_scope;
 
-// Every GX address is a native address the game can hand to the GPU: game memory as starlet::os
-// knows it. Memory holds canonical (big-endian) GX bytes. Arrays the game fills with native numbers
-// for the GX (shadow geometry) are registered by their owners; everything else in game memory is
-// file data or bytes, which the GX reads as stored. Used by the GPU thread only: registrations are
-// posted to it in FIFO order.
+// Arrays registered with their byte order. Used by the GPU thread only: registrations are posted to it
+// in FIFO order.
 class HostOrderArrays {
 public:
     void add(std::uintptr_t begin, std::size_t bytes) { ranges_[begin] = begin + bytes; }
@@ -54,7 +51,7 @@ public:
         --it;
         return address < it->second ? std::make_pair(it->first, it->second) : std::make_pair(std::uintptr_t{0}, std::uintptr_t{0});
     }
-    // Byte-swaps the 32-bit words of [address, address + size) that lie in registered ranges.
+    // Byte-swaps the 32-bit words that lie in registered ranges.
     void to_canonical(std::uintptr_t address, std::uint8_t* bytes, std::size_t size) const {
         if (ranges_.empty()) return;
         auto it = ranges_.upper_bound(address);
@@ -82,8 +79,7 @@ HostOrderArrays& host_order_arrays() {
     return *arrays;
 }
 
-// GpuSetup::arrays_host_order: arrays are host order unless registered here as canonical bytes.
-bool arrays_host_order = false;
+bool arrays_host_order = false;  // GpuSetup::arrays_host_order
 HostOrderArrays& big_endian_arrays() {
     static HostOrderArrays* arrays = [] {
         host_allocation_scope host;
@@ -92,11 +88,8 @@ HostOrderArrays& big_endian_arrays() {
     return *arrays;
 }
 
-// Write generations of the arena's 4 KiB pages. Console code must flush the data cache (DCFlushRange,
-// DCStoreRange) before the GPU reads what the CPU wrote, and every DMA into memory (disc, ARAM, card,
-// THP) reports its range, so a page's generation changes whenever bytes the GPU reads can have
-// changed. Starlet then hashes a texture's source only when its pages changed (and every 16th frame
-// regardless).
+// Write generations of the arena's pages. Data cache flushes and DMA report every write the GPU can read,
+// so a texture's source is hashed again only when its pages changed.
 class PageGenerations {
 public:
     static PageGenerations& get() {
@@ -141,7 +134,6 @@ private:
 
 void note_cpu_write(const void* data, std::size_t bytes) { PageGenerations::get().wrote(data, bytes); }
 
-// Every GX address is a physical address in starlet::os's memory window.
 class GuestMemory final : public MemoryReader {
 public:
     GuestMemory() {
@@ -155,12 +147,11 @@ public:
         host_order_arrays().to_canonical(reinterpret_cast<std::uintptr_t>(source), destination, size);
         return true;
     }
-    // Matrix and light arrays (draw and normal matrices, texture matrices) hold native floats the CPU
-    // computed this frame.
+    // Matrix and light arrays hold native floats.
     bool copy_indexed_xf(std::uint8_t, std::uint32_t address, std::uint8_t* destination, std::size_t size) override {
         const void* source = pointer(address);
         if (!os::game_visible(source, size)) return fail(address, size);
-        // A few words per load, thousands of loads per frame: swapped inline, not through memcpy.
+        // Thousands of loads per frame, a few words each.
         const auto* from = static_cast<const std::uint8_t*>(source);
         std::size_t i = 0;
         for (; i + 4 <= size; i += 4) {
@@ -177,8 +168,8 @@ public:
         if (!os::game_visible(source, size)) return {};
         const auto native = reinterpret_cast<std::uintptr_t>(source);
         const auto range = host_order_arrays().find(native);
-        if (range.second && range.first < native + size) return {};  // Needs conversion: use copy().
-        // Starlet asks for a texture source's generation by its pointer after viewing it.
+        if (range.second && range.first < native + size) return {};  // copy() converts it
+        // source_generation gets only the pointer.
         viewed_[source] = size;
         return {static_cast<const std::uint8_t*>(source), size};
     }
@@ -186,13 +177,10 @@ public:
         const auto found = viewed_.find(data);
         return found == viewed_.end() ? 0 : generation(data, found->second);
     }
-    // Display-list payloads parsed in place: their pages' generation names their bytes.
     SourceIdentity source_identity(const void* bytes, std::size_t size) override { return {bytes, generation(bytes, size)}; }
-    // Vertex array spans a resident geometry consumed.
     std::uint64_t range_generation(const MemoryArrayView&, std::uint32_t address, std::size_t size) override {
         return generation(pointer(address), size);
     }
-    // Display lists are parsed in the game's memory instead of a copy, as the GPU reads them.
     ByteView begin_borrow(std::uint32_t address, std::size_t size) override {
         const void* source = pointer(address);
         if (!os::game_visible(source, size)) return {};
@@ -212,8 +200,7 @@ public:
             v.host_order = true;
             return v;
         }
-        // Host-order arrays need no registration; copy() still reads them as stored, so a vertex read
-        // past this view (none in practice: the view runs to the end of the region) would be wrong.
+        // copy() reads such arrays as stored, so the view has to cover every vertex read.
         if (arrays_host_order && !big_endian_arrays().find(reinterpret_cast<std::uintptr_t>(source)).second) {
             v.bytes = {source, region_rest(source)};
             v.host_order = true;
@@ -225,8 +212,7 @@ public:
 
 private:
     static const void* pointer(std::uint32_t address) { return os::physical_to_native(address); }
-    // The array runs to the end of its region: the arena, the executable image, or another region
-    // of game memory (guest stacks, fixed console regions).
+    // Bytes to the end of the arena, the executable image or another region of game memory.
     static std::size_t region_rest(const std::uint8_t* source) {
         const auto& arena = os::arena();
         if (source >= arena.base && source < arena.base + arena.size) return std::size_t(arena.base + arena.size - source);
@@ -239,7 +225,7 @@ private:
             if (os::game_visible(source, visible + step)) visible += step;
         return visible;
     }
-    // Page generations; unknown (0) for host-order arrays, which native code writes without reporting.
+    // Unknown (0) for host-order arrays, which native code writes without reporting.
     static std::uint64_t generation(const void* data, std::size_t size) {
         const auto native = reinterpret_cast<std::uintptr_t>(data);
         const auto range = host_order_arrays().find(native);
@@ -265,8 +251,8 @@ struct Job {
     std::function<void()> call;
 };
 
-// Command buffers the GPU thread has run, for the guest's next ones: a fresh buffer costs the guest
-// an allocation and clearing it.
+// Recycles the command buffers the GPU thread has run: a fresh one costs the guest an allocation and a
+// clear.
 class BufferPool {
 public:
     std::vector<std::uint8_t> take(std::size_t size) {
@@ -293,25 +279,22 @@ private:
 };
 BufferPool buffer_pool;
 
-// Token values whose draw-sync callback read the EFB, and per token value the pixels it read
-// last time (bit 56 valid, then y1, x1, y0, x0 in 10 bits each above the token). Later tokens
-// of that value snapshot the EFB, reading back that rectangle widened by peek_margin.
+// Token values whose draw-sync callback read the EFB (one bit each), and the pixels it read last time: bit
+// 56 valid, then y1, x1, y0, x0 in 10 bits each above the token.
 std::atomic<std::uint64_t> peek_tokens[1024];
 std::atomic<std::uint64_t> peek_bounds[4096];
 constexpr int peek_margin = 32;
 
 bool token_reads_efb(std::uint16_t token) { return peek_tokens[token >> 6].load(std::memory_order_relaxed) >> (token & 63) & 1; }
 
-// GpuSetup::sync_reads, fixed before the GPU thread starts.
-bool sync_reads = false;
-// GpuSetup::peek_lag: how many frames older than the last one a draw-sync callback may read.
+bool sync_reads = false;  // GpuSetup::sync_reads
+// How many frames older than the last one a draw-sync callback may read.
 unsigned peek_lag = 0;
 constexpr unsigned max_peek_lag = 3;
-// Peek groups and draw-sync callbacks answered from a snapshot one frame earlier, for the stats line.
+// GpuCounters::late_reads.
 std::atomic<std::uint64_t> late_reads{0};
 
-// The guest peek groups' snapshots (gpu_internal.hpp). The GPU thread publishes index, then
-// frame; held is its own record of the snapshot it must release.
+// The GPU thread publishes index, then frame; held is its own record of the snapshot it must release.
 struct GroupSlot {
     std::atomic<int> index{-1};
     std::atomic<std::uint32_t> frame{~0u};
@@ -319,7 +302,7 @@ struct GroupSlot {
 };
 GroupSlot group_slots[peek_group_slots];
 
-// The read-back region for a snapshot at token; empty (the whole EFB) before its callback read a pixel.
+// Empty (the whole EFB) before the token's callback read a pixel.
 EfbRegion token_region(std::uint16_t token) {
     const std::uint64_t b = peek_bounds[token & 4095].load(std::memory_order_relaxed);
     EfbRegion region;
@@ -329,6 +312,8 @@ EfbRegion token_region(std::uint16_t token) {
     }
     return region;
 }
+
+constexpr std::uint8_t bp_draw_done = 0x45, bp_token = 0x47, bp_token_interrupt = 0x48, bp_copy = 0x52;
 
 class Gpu final : public CommandSink {
 public:
@@ -348,8 +333,8 @@ public:
         ++posted_;
         wake_.notify_one();
     }
-    // The console's CPU took interrupts while it waited for the GPU, so a guest thread that waits
-    // here takes pending ones; the audio DMA interrupt would otherwise wait for the whole drain.
+    // A waiting guest thread takes pending interrupts, as the console's CPU does; the audio DMA's cannot
+    // wait for the whole drain.
     void drain() {
         std::unique_lock<std::mutex> lock(mutex_);
         const std::uint64_t target = posted_;
@@ -371,9 +356,7 @@ public:
         try {
             draw_checked(state, draw, memory);
         } catch (const std::exception& error) {
-            // A draw the renderer cannot take is reported and skipped: the console's GPU would draw
-            // something, and the stream after it stays valid. Each kind of failure is reported once,
-            // so a frequent one cannot hide the others.
+            // Reported once per message, so that a frequent failure cannot hide the others.
             ++draw_failures_;
             if (reported_failures_.size() < 64 && reported_failures_.insert(error.what()).second) {
                 auto f = [&](std::uint16_t a) { float v; const auto w = state.xf(a); std::memcpy(&v, &w, 4); return v; };
@@ -394,24 +377,24 @@ public:
         renderer_.draw(state, draw, memory);
     }
     bool observes_bp(std::uint8_t address) const override {
-        return address == 0x45 || address == 0x47 || address == 0x48 || address == 0x52;
+        return address == bp_draw_done || address == bp_token || address == bp_token_interrupt || address == bp_copy;
     }
     bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
         switch (address) {
-        case 0x45:  // Draw done.
+        case bp_draw_done:
             { gx::sync_stats::Context ctx("draw-done-idle"); gx::sync_stats::Wait blocked("draw-done-idle (gpu)"); renderer_.wait_until_idle(); }
             frame_event('D');
             deliver({true, 0, -1});
             break;
-        case 0x47:
+        case bp_token:
             token_.store(std::uint16_t(value), std::memory_order_release);
             break;
-        case 0x48:
+        case bp_token_interrupt:
             token_.store(std::uint16_t(value), std::memory_order_release);
             { gx::sync_stats::Context ctx("draw-sync-idle"); gx::sync_stats::Wait blocked("draw-sync-idle (gpu)"); renderer_.wait_until_idle(); }
             deliver(token_interrupt(std::uint16_t(value)));
             break;
-        case 0x52:
+        case bp_copy:
             copy(state, value);
             break;
         default:
@@ -428,8 +411,7 @@ public:
     bool peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value) const {
         return depth ? renderer_.peek_depth_snapshot(index, x, y, value) : renderer_.peek_color_snapshot(index, x, y, value);
     }
-    // GPU thread: the snapshot's value once read back; a pixel outside its read-back region
-    // comes from the retained snapshot after the queued GL work.
+    // A pixel outside the read-back region comes from the retained snapshot, after the queued GL work.
     std::uint32_t peek_snapshot_wait(int index, bool depth, int x, int y) {
         renderer_.wait_snapshot(index);
         std::uint32_t value = 0;
@@ -446,7 +428,6 @@ public:
     }
     void wait_depth_readback(int handle) { renderer_.wait_depth_readback(handle); }
     void release_depth_readback(int handle) { renderer_.release_depth_readback(handle); }
-    // Guest peek groups (gx_sdk.cpp): the slot's snapshot for a guest frame.
     void take_group_snapshot(int slot, std::uint32_t frame, const EfbRegion& region) {
         auto& s = group_slots[slot];
         s.frame.store(~0u, std::memory_order_relaxed);
@@ -502,7 +483,6 @@ public:
 
     bool on_thread() const { return std::this_thread::get_id() == thread_.get_id(); }
     bool resident_in(const void* data, std::size_t bytes) const { return renderer_.resident_in(data, bytes); }
-    // A transfer's memory as the console has it once the GX has run the commands before it.
     void before_dma(const void* data, std::size_t bytes, bool write) {
         try {
             if (write) renderer_.before_dma_write(data, bytes);
@@ -532,7 +512,6 @@ private:
                     (unsigned long long)state.bp_state_revision(), (unsigned long long)state.xf_register_revision(),
                     (unsigned long long)state.xf_memory_revision(), retraces_, (unsigned long long)state.bp_state_revision(),
                     state.bp(0xe2), state.bp(0xe3));
-        // Which BP registers changed since the previous traced draw.
         std::printf("gx bp changes:");
         for (unsigned a = 0; a < 256; ++a)
             if (state.bp(std::uint8_t(a)) != traced_bp_[a]) {
@@ -555,7 +534,6 @@ private:
                     (unsigned long long)c.lists, (unsigned long long)c.list_bytes);
     }
 
-    // Development: the EFB as RGBA rows, written as a PPM.
     void dump_efb(unsigned retrace) {
         const auto pixels = renderer_.readback();
         const std::string path = diagnostics_.capture_dir + "/efb-" + std::to_string(retrace) + ".ppm";
@@ -583,7 +561,7 @@ private:
             if (dump_pending_) { dump_efb(dump_pending_); dump_pending_ = 0; }
             const auto plan = plan_display_copy(
                 state, {word(0x49, state.bp(0x49)), word(0x4a, state.bp(0x4a)), word(0x4d, state.bp(0x4d)),
-                        // The copy template without its execute bits (clear, to-XFB).
+                        // Without the execute bits (clear, to-XFB).
                         value & 0xffffu & ~((1u << 11) | (1u << 14))},
                 clear);
             const std::size_t bytes = display_copy_bytes(plan);
@@ -628,8 +606,8 @@ private:
             Job job;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                // A token waiting for its snapshot needs later GL work to collect the readback; with
-                // none queued (the guest may be waiting for that token) the GPU thread waits for it.
+                // A token's snapshot is collected by later GL work. With none queued, wait for it here, as
+                // the guest may be waiting for that token.
                 while (!pending_.empty() && jobs_.empty()) {
                     if (wake_.wait_for(lock, std::chrono::milliseconds(1), [&] { return !jobs_.empty(); })) break;
                     lock.unlock();
@@ -665,7 +643,7 @@ private:
                 }
             }
             buffer_pool.give(std::move(job.bytes));
-            // A call (a peek, a snapshot, a presentation) leaves the command stream as it was.
+            // A failed call leaves the command stream as it was, so the decoder needs no recovery.
             try {
                 if (job.call) job.call();
             } catch (const std::exception& error) {
@@ -697,8 +675,8 @@ private:
             return;
         }
     }
-    // A failure with no command boundary after it drops the rest of the submission, but a game
-    // waiting for the draw done that ends it still gets it, as the console's GPU reads on to it.
+    // A failure with no command boundary after it drops the rest of the submission; a game waiting for the
+    // draw done at its end still gets it.
     void run_dropped_draw_done(gx::ByteView bytes) {
         std::size_t end = bytes.size;
         while (end && !bytes.data[end - 1]) --end;
@@ -714,8 +692,7 @@ private:
         if (failure_.empty()) failure_ = message;
     }
 
-    // A requested EFB dump waits for the next display copy, which may clear the EFB.
-    unsigned dump_pending_ = 0;
+    unsigned dump_pending_ = 0;  // the retrace of an EFB dump due before the next display copy
     GpuSetup setup_;
     Renderer& renderer_;
     const Diagnostics& diagnostics_;
@@ -723,10 +700,8 @@ private:
     std::unique_ptr<Decoder> decoder_;
     std::unordered_map<std::uintptr_t, FrameBufferInfo> frame_buffers_;
     GpuEvents events_;
-    // Draw-done and token interrupts in command order; a token with a snapshot holds back
-    // itself and everything after it until its snapshot is read back, or one of its fallbacks:
-    // older snapshots of the same group (peek_lag), newest first. The newest one read back
-    // answers it.
+    // A token with a snapshot holds back itself and every later interrupt until the snapshot or one of its
+    // fallbacks is read back: older snapshots of the same group (peek_lag), newest first.
     struct Interrupt {
         bool draw_done;
         std::uint16_t token;
@@ -734,14 +709,13 @@ private:
         std::array<int, max_peek_lag> fallbacks{{-1, -1, -1}};
     };
     std::deque<Interrupt> pending_;
-    // Draw-sync callbacks that read the EFB, by token value and its ordinal among that value's
-    // tokens in the frame (display copies end frames): the snapshot taken at it in its frame.
+    // The last snapshot taken at a token whose callback reads the EFB, by token value and its ordinal among
+    // that value's tokens in the frame.
     struct TokenGroup {
         std::uint16_t token;
         unsigned ordinal, frame;
         int snapshot;
-        // With peek_lag: the snapshots of the frames before, newest first, held by the group;
-        // past_frames their frames.
+        // With peek_lag: the snapshots of the frames before, newest first.
         std::array<int, max_peek_lag> past{{-1, -1, -1}};
         std::array<unsigned, max_peek_lag> past_frames{};
         void drop_past(Renderer& renderer) {
@@ -752,13 +726,8 @@ private:
     std::vector<TokenGroup> token_groups_;
     std::vector<std::pair<std::uint16_t, unsigned>> token_counts_;
     unsigned display_frame_ = 0;
-    // The CPU wrote EFB pixels in this frame.
-    bool poked_ = false;
-    // A token whose callback reads the EFB carries the snapshot it reads, which the guest
-    // releases. With sync_reads, a snapshot taken at the token. Otherwise the snapshot the same
-    // token took one frame earlier, read back long since; the first time, after a frame without
-    // it, and after a CPU write into the EFB, the token's own snapshot (another reference to the
-    // one kept for the next frame). Either way the token takes a snapshot for the next frame.
+    bool poked_ = false;  // the CPU wrote EFB pixels in this frame
+    // Draw-sync EFB reads: docs/OS-and-GX-FIFO.md, EFB peeks.
     Interrupt token_interrupt(std::uint16_t token) {
         if (!events_.token || !token_reads_efb(token)) return {false, token, -1};
         const EfbRegion region = token_region(token);
@@ -773,10 +742,6 @@ private:
         const int current = renderer_.snapshot_efb(region);
         Interrupt i{false, token, -1};
         if (peek_lag && group->snapshot >= 0 && group->frame + 1 == display_frame_ && !poked_) {
-            // The callback gets the last frame's snapshot and, as fallbacks, the group's ones from
-            // up to peek_lag frames before it: the newest one read back answers it, so the token
-            // waits for the GPU only when the GPU is further behind than that. The group then
-            // keeps the last frame's snapshot as its newest past one.
             i.snapshot = group->snapshot;
             renderer_.retain_snapshot(group->snapshot);
             for (unsigned k = 0; k < peek_lag && group->past[k] >= 0 && group->past_frames[k] + 2 + k == display_frame_; ++k) {
@@ -808,7 +773,7 @@ private:
         group->snapshot = current;
         return i;
     }
-    // A display copy ends the frame; snapshots of tokens that did not recur are released.
+    // Releases the snapshots of tokens that did not recur.
     void next_display_frame() {
         ++display_frame_;
         token_counts_.clear();
@@ -837,8 +802,8 @@ private:
         pending_.push_back(i);
         pump();
     }
-    // An interrupt is ready once its snapshot or a fallback is read back; the newest such one
-    // answers it and the others are released.
+    // False while neither the snapshot nor a fallback is read back. Otherwise the newest one becomes the
+    // snapshot and the others are released.
     bool settle(Interrupt& i) {
         static const char* const answered[max_peek_lag + 1] = {
             "token: answered from last frame's snapshot", "token: answered from the snapshot two frames back",
@@ -859,8 +824,7 @@ private:
         return true;
     }
     void pump() {
-        // Copies into written-back memory that have been read back since are written now; no
-        // interrupt waits for them.
+        // No interrupt waits for written-back copies.
         renderer_.land_write_backs(renderer_.write_backs_issued(), false);
         while (!pending_.empty() && settle(pending_.front())) {
             const Interrupt i = pending_.front();
@@ -868,7 +832,7 @@ private:
             raise(i);
         }
     }
-    // The snapshot the front interrupt can be answered from soonest: its oldest fallback.
+    // The oldest one is read back soonest.
     int awaited_snapshot() const {
         const Interrupt& i = pending_.front();
         for (unsigned k = max_peek_lag; k > 0; --k)
@@ -896,10 +860,7 @@ std::unique_ptr<Gpu> gpu;
 void (*dirty_state)() = nullptr;
 std::string last_failure;
 
-// os::before_dma_read and before_dma_write, on any thread. Only a range that may hold resident
-// results waits for the GPU thread: the commands queued before the transfer run first, then the
-// renderer settles the range. A read waits for the GL thread's readback too. The GPU and GL
-// threads never wait for a guest or DMA thread, so the wait ends.
+// Runs on any thread. The GPU and GL threads never wait for a guest or DMA thread, so the wait ends.
 void note_dma(const void* data, std::size_t bytes, bool write) {
     Gpu* g = gpu.get();
     if (!g || !bytes || !g->resident_in(data, bytes)) return;
@@ -919,7 +880,6 @@ void start_gpu(GpuSetup setup) {
     const char* exact = std::getenv("STARLET_GX_SYNC_READS");
     sync_reads = setup.sync_reads || (exact && std::strcmp(exact, "1") == 0);
     const char* lag = std::getenv("STARLET_GX_PEEK_LAG");
-    // STARLET_GX_PEEK_LAG=N allows N frames (1 to 3); 1 is GpuSetup::peek_lag's default.
     const unsigned lag_frames = lag && lag[0] >= '1' && lag[0] <= '3' && !lag[1] ? unsigned(lag[0] - '0') : 0;
     peek_lag = sync_reads ? 0 : std::max(lag_frames, setup.peek_lag ? std::clamp(setup.peek_lag_frames, 1u, max_peek_lag) : 0u);
     const char* ahead = std::getenv("STARLET_GX_FRAME_AHEAD");

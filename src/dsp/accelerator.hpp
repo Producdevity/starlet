@@ -1,5 +1,4 @@
-// The audio accelerator, as Dolphin's DSPAccelerator.cpp, over the memory it reads: ARAM on
-// the GameCube, main memory on the Wii.
+// The audio accelerator, as in Dolphin's DSPAccelerator.cpp.
 #pragma once
 
 #include "starlet/dsp/microcode.hpp"
@@ -13,8 +12,7 @@ struct AramMemory {
     std::uint8_t read(std::uint32_t address) const { return bytes[address & (kAramBytes - 1)]; }
 };
 
-// Byte addresses with bit 28 set read MEM2, the others MEM1, as Dolphin's ReadARAM in Wii mode.
-// Missing memory reads zero.
+// As Dolphin's ReadARAM in Wii mode. Missing memory reads zero.
 struct WiiMemory {
     static constexpr std::uint32_t kMem1Bytes = 0x01800000, kMem2Bytes = 0x04000000;
     const std::uint8_t* mem1 = nullptr;
@@ -34,7 +32,7 @@ struct Accelerator {
     std::int16_t gain = 0, yn1 = 0, yn2 = 0;
     std::int16_t coefs[16] = {};
     bool stopped = false;
-    // The end-of-sample exception, for the caller to take before the next read.
+    // The end-of-sample exception; the caller handles it before the next read.
     bool overflow = false;
 
     std::uint8_t read(std::uint32_t address) const { return memory.read(address); }

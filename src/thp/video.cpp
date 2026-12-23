@@ -12,19 +12,19 @@ inline void require(bool value, const char *message) {
         fail(message);
 }
 
-// Coefficients are stored transposed, at column * 8 + row, so that both IDCT passes
-// work across contiguous lanes. This maps coding order (ITU-T T.81 figure A.6) there.
+// Coding order (ITU-T T.81 figure A.6) to column * 8 + row, so that both IDCT passes work across
+// contiguous lanes.
 constexpr std::array<std::uint8_t, 64> transposed_order{
     0,  8,  1,  2,  9,  16, 24, 17, 10, 3,  4,  11, 18, 25, 32, 40, 33, 26, 19, 12, 5,  6,
     13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7,  15, 22, 29, 36, 43, 50, 57, 58,
     51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63};
 
-// AAN scale factors, sqrt(2) cos(k pi / 16) with 1 for k = 0. Folding them into the
-// quantization tables leaves the IDCT with five multiplications per pass.
+// sqrt(2) cos(k pi / 16), and 1 for k = 0. Folded into the quantization tables, they leave the IDCT
+// with five multiplications per pass.
 constexpr std::array<float, 8> aan_scale{1.0f,         1.387039845f, 1.306562965f, 1.175875602f,
                                          1.0f,         0.785694958f, 0.541196100f, 0.275899379f};
 
-// One-dimensional inverse DCT of eight AAN-scaled coefficients, eight times too large.
+// The result is eight times too large.
 inline void idct8(float *v, std::size_t stride) {
     const float x0 = v[0], x1 = v[stride], x2 = v[2 * stride], x3 = v[3 * stride];
     const float x4 = v[4 * stride], x5 = v[5 * stride], x6 = v[6 * stride], x7 = v[7 * stride];
@@ -47,8 +47,7 @@ inline void idct8(float *v, std::size_t stride) {
     v[4 * stride] = e3 - o4;
 }
 
-// Two-dimensional inverse DCT of a transposed block (column * 8 + row) into row-major
-// samples: rows first, as columns of the transposed block, then columns.
+// c is transposed (column * 8 + row); the samples are row-major.
 void inverse_dct(std::array<float, 64> &c, std::array<std::uint8_t, 64> &samples) {
     for (unsigned row = 0; row < 8; ++row)
         idct8(c.data() + row, 8);
@@ -64,15 +63,15 @@ void inverse_dct(std::array<float, 64> &c, std::array<std::uint8_t, 64> &samples
 
 constexpr unsigned lookup_bits = 9;
 
-// A symbol that a lookup_bits prefix resolves. When its code and the coefficient bits
-// that follow both fit, value holds that coefficient and skip covers both.
+// A symbol that a lookup_bits prefix resolves. If the coefficient bits after it fit too, value holds the
+// coefficient and skip covers both.
 struct FastSymbol {
     std::int16_t value;
     std::uint8_t skip;
     std::uint8_t symbol;
 };
 
-// Canonical Huffman table (T.81 annex C, decoding as in F.2.2.3).
+// T.81 annex C, decoded as in F.2.2.3.
 struct Huffman {
     std::array<std::int32_t, 17> max_code{};
     std::array<std::int32_t, 17> offset{};
@@ -84,13 +83,13 @@ int extend(unsigned bits, unsigned size) {
     return bits < (1u << (size - 1)) ? int(bits) - (1 << size) + 1 : int(bits);
 }
 
-// THP's entropy-coded data has neither 0xFF00 stuffing nor restart markers; a restart
-// interval only realigns to the next byte. Bits are kept MSB-first in a 64-bit cache.
+// THP's entropy-coded data has neither 0xFF00 stuffing nor restart markers; a restart interval only
+// realigns to the next byte.
 class BitReader {
   public:
     explicit BitReader(View data) : data_(data.data()), size_(data.size()) { refill(); }
-    // Keeps at least 32 bits cached, enough for one coefficient. Bytes past the end read
-    // as zero; check() rejects a frame that consumed them.
+    // Caches at least 32 bits, enough for one coefficient. Bytes past the end read as zero; check()
+    // rejects a frame that consumed them.
     [[gnu::always_inline]] void refill() {
         if (available_ < 32)
             load();
@@ -135,8 +134,7 @@ struct Coefficient {
     int value;
 };
 
-// Reads a run/size symbol and the coefficient its size announces. The cache must hold
-// at least 31 bits.
+// The cache must hold at least 31 bits.
 [[gnu::always_inline]] inline Coefficient next_coefficient(BitReader &bits, const Huffman &table) {
     unsigned symbol;
     if (const auto entry = table.fast[bits.peek(lookup_bits)]; entry.skip) {
@@ -193,8 +191,8 @@ struct VideoDecoder::Impl {
     std::array<std::uint8_t, 3> quantization_selector{};
     std::array<const Huffman *, 3> dc{}, ac{};
     unsigned restart_interval = 0;
-    // GX I8 layout: 8x4 texel tiles in row-major tile order, so an 8x8 block is two
-    // 32-byte runs one tile row apart. Planes cover whole MCU rows.
+    // GX I8: 8x4 texel tiles in row-major order, so an 8x8 block is two 32-byte runs one tile row apart.
+    // Planes cover whole MCU rows.
     std::array<std::vector<std::uint8_t>, 3> plane;
     std::array<unsigned, 3> plane_width{};
 
@@ -284,8 +282,7 @@ struct VideoDecoder::Impl {
         const auto difference = next_coefficient(bits, *dc[component]);
         require(difference.symbol < 16, "invalid THP DC difference size");
         prediction += difference.value;
-        // The IDCT output is eight times too large: 1028 in the DC term level-shifts it by
-        // 128 and rounds the truncating conversion below.
+        // At the IDCT's scale of eight, 1028 is the level shift by 128 plus 0.5 for the truncation below.
         alignas(16) std::array<float, 64> c{};
         c[0] = float(prediction) * q[0] + 1028.0f;
         bool detail = false;
@@ -370,8 +367,7 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
     d.quantization_valid = {};
     d.huffman_valid = {};
     d.restart_interval = 0;
-    // Marker handling follows the SDK's THPVideoDecode: fill bytes are skipped and the
-    // frame ends at its scan header, whose entropy-coded data runs to the packet's end.
+    // As in the SDK's THPVideoDecode, fill bytes are skipped and the scan runs to the packet's end.
     bool frame = false;
     for (std::size_t at = 0;;) {
         require(at < source.size() && source.u8(at) == 0xff, "THP video frame lacks a marker");
@@ -402,7 +398,7 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
             throw Error("unsupported THP video marker");
         }
     }
-    // The tiled planes start with the visible rows; the rest is the last MCU row's overhang.
+    // What follows the visible rows is the last MCU row's overhang.
     for (unsigned i = 0; i < 3; ++i)
         std::memcpy(planes[i].data, d.plane[i].data(), std::size_t(width >> (i != 0)) * (height >> (i != 0)));
 }

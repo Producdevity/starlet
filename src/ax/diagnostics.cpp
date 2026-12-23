@@ -44,7 +44,7 @@ u64 byte_address(u32 address, u16 format) {
 }
 
 struct Record {
-    std::uint64_t clock = 0;  // the frame (at 32 kHz) the voice started on
+    std::uint64_t clock = 0;  // in 32 kHz frames
     double seconds = 0;
     int index = 0;
     std::uint32_t flags = 0;
@@ -62,10 +62,10 @@ struct State {
     RateLimiter severe{8, frames_per_second};
     RateLimiter info{3, frames_per_second};
     unsigned severe_lines = 0, info_lines = 0;
-    // The counters of the second in progress, and the totals.
+    // Of the second in progress, then in total.
     std::uint64_t sat_main = 0, sat_a = 0, sat_b = 0, past_end = 0;
     std::uint64_t total_sat_main = 0, total_sat_a = 0, total_sat_b = 0, total_past_end = 0, starts = 0;
-    // The output counters as last seen and at the start of the second in progress.
+    // As last seen, and at the start of the second in progress.
     OutputTotals output, output_second;
     unsigned clips = 0;
     std::string directory;
@@ -219,7 +219,6 @@ bool write_wav(const std::string& path, const s16* interleaved, std::size_t fram
     put16(16);
     ok = ok && std::fwrite("data", 1, 4, file) == 4;
     put32(std::uint32_t(data_bytes));
-    // Little-endian samples whatever the host is.
     for (std::size_t i = 0; ok && i < frames * channels;) {
         unsigned char block[4096];
         std::size_t n = 0;
@@ -243,8 +242,7 @@ void reset() {
         global.store(s);
         return;
     }
-    // Re-initialisation keeps the clip window and the directory: the game's AXQuit/AXInit between
-    // scenes does not clear what happened just before.
+    // The clip ring stays, as games call AXQuit and AXInit between scenes.
     std::lock_guard<std::mutex> lock(s->mutex);
     std::memset(s->last_flags, 0, sizeof s->last_flags);
 }

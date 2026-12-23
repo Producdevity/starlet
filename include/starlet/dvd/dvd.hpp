@@ -5,21 +5,19 @@
 
 namespace starlet::dvd {
 
-// One disc of the game as setup installed it: sys/ (boot.bin, fst.bin) and the file roots its FST
-// paths are looked up in, in order. A later disc's root usually lists only the files that differ
-// from the first disc, followed by the first disc's root.
+// An installed disc of the game.
 struct Disc {
-    std::string sys;
+    std::string sys;                  // the folder of boot.bin and fst.bin
+    // Searched in order for each FST path. A later disc usually has the files that differ from the first
+    // disc's, then the first disc's root.
     std::vector<std::string> roots;
 };
 
-// Serves the discs through the DVD SDK calls, starting with discs[0] in the drive. Each disc's file
-// table keeps the disc's own entry numbers, offsets and lengths; reads run in order on one drive
-// thread and complete as interrupts. The first disc's FST is copied below the arena's top, where the
-// apploader leaves it (DVDGetFSTLocation), sized for the largest table. Needs starlet::os set up.
+// Starts with discs[0] in the drive and takes the FST's memory from the arena's top. Needs starlet::os
+// set up.
 void initialize(const std::vector<Disc>& discs);
 
-// The disc in the drive, 0 for the first.
+// An index into the discs.
 int current_disc();
 
 }

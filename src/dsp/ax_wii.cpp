@@ -1,28 +1,11 @@
-// The Wii SDK's AX microcode at the mailbox, run from its command lists and mixed as Dolphin's AX
-// HLE mixes it (AXWii.cpp, AXVoice.h) for Dolphin's microcode 0x4cc52064: parameter blocks
-// without per-millisecond updates and with a biquad filter. A list renders a 3 ms frame of 96
-// samples at 32 kHz on twelve 32-bit buses (main, aux A, aux B, aux C; each left, right and
-// surround) and eight Wii Remote buses of 18 samples. Polyphase resampling uses the coefficient
-// ROM's tables (coef_rom.hpp).
+// The Wii SDK's AX microcode, mixed as Dolphin's AX HLE does (AXWii.cpp, AXVoice.h; 0x4cc52064
+// there). The mails are the GameCube AX microcode's (ax.cpp).
 //
-// The mails are the GameCube AX microcode's (ax.cpp): DCD10000 greets; a list is BABE plus its
-// length in bytes, then its address; the list's end answers DCD10002 and waits for one mail
-// whose low half picks the next step: 0 resumes (DCD10001), 3 waits for the next list.
+// A list can render while the CPU goes on: the SDK reads the results only after DCD10002, and the aux
+// buffers it hands back belong to an earlier frame.
 //
-// Commands, with their 16-bit operands in the list: 0 setup (address of the buses' starting
-// values), 1/2/3 add or subtract a CPU buffer into main left and right (address), 4 process the
-// voice chain (address), 5/6/7 aux A/B/C: the bus goes to the CPU and the CPU's answer is mixed
-// into main (volume, send address, receive address), 8/9 aux A/B with aux C (volume, six
-// addresses), 0xA compressor (threshold, release frames, gain table), 0xB/0xC output, 0xC also
-// sending aux C left (volume, surround address, left/right address), 0xD Wii Remote output (four
-// addresses), 0xE end.
-//
-// Without Options::render_inline a list renders on the model's thread while the CPU goes on, as
-// on the console, and DCD10002 comes from there: the SDK reads the buses' and voices' results
-// only after it, and the aux buffers it hands back belong to an earlier frame.
-//
-// Not modelled, as in Dolphin: the initial time delay and Dolby Pro Logic II mixing. The voices'
-// Wii Remote mix is not modelled either: the Wii Remote buses go out with their setup values.
+// Not modelled: the initial time delay and Dolby Pro Logic II mixing (nor are they in Dolphin), and
+// the voices' Wii Remote mix, so the Wii Remote buses go out with their setup values.
 #include "accelerator.hpp"
 #include "jaudio.hpp"
 #include "render_wait.hpp"
@@ -51,7 +34,7 @@ using s16 = std::int16_t;
 using s32 = std::int32_t;
 using s64 = std::int64_t;
 
-// Bound on a voice chain, so that a cycle in it cannot hang the host.
+// Stops a voice chain that contains a cycle.
 constexpr int kMaxVoices = 4096;
 constexpr u32 kSamples = 96;
 constexpr u32 kRemoteSamples = 18;
@@ -59,7 +42,7 @@ constexpr u32 kRemoteSamples = 18;
 enum Bus { main_l, main_r, main_s, aux_a_l, aux_a_r, aux_a_s, aux_b_l, aux_b_r, aux_b_s, aux_c_l, aux_c_r, aux_c_s, kBuses };
 constexpr int kRemoteBuses = 8;
 
-// Parameter block fields (AXPBWii without updates), in bytes.
+// Byte offsets in the parameter block (Dolphin's AXPBWii, without the updates).
 constexpr u32 kPbNext = 0x00, kPbSrcType = 0x08, kPbCoefSelect = 0x0A, kPbMixerControl = 0x0C, kPbRunning = 0x10;
 constexpr u32 kPbIsStream = 0x12, kPbDpop = 0x52, kPbVolume = 0x6A, kPbVolumeDelta = 0x6C, kPbLooping = 0x6E;
 constexpr u32 kPbFormat = 0x70, kPbLoopAddr = 0x72, kPbEndAddr = 0x76, kPbCurAddr = 0x7A, kPbCoefs = 0x7E;
@@ -69,10 +52,9 @@ constexpr u32 kPbLoopYn2 = 0xB8, kPbLpf = 0xBA, kPbBiquad = 0xC2, kPbRemoteDpop 
 constexpr u32 kDpopBytes = 24, kRemoteDpopBytes = 16;
 constexpr u16 kSrcPolyphase = 0, kSrcLinear = 1;
 
-// Each bus's mixer volume (then its ramp delta) and its pop value in the parameter block.
 struct Route {
     Bus bus;
-    u32 volume;
+    u32 volume;   // parameter block offset; the ramp delta follows
     u32 dpop;
 };
 constexpr Route kRoutes[kBuses] = {
@@ -80,14 +62,14 @@ constexpr Route kRoutes[kBuses] = {
     {aux_a_r, 0x20, 0x5C}, {aux_a_s, 0x38, 0x64}, {aux_b_l, 0x24, 0x56}, {aux_b_r, 0x28, 0x5E},
     {aux_b_s, 0x3C, 0x66}, {aux_c_l, 0x2C, 0x58}, {aux_c_r, 0x30, 0x60}, {aux_c_s, 0x40, 0x68},
 };
-// Mixer control: each group (main, aux A, aux B, aux C) from its bit: 1 left, 2 right, 4 left and
-// right with ramps, 8 surround, 0x10 surround with ramp.
+// The mixer control's bits for main, aux A, aux B and aux C, each: 1 left, 2 right, 4 left and right with
+// ramps, 8 surround, 0x10 surround with ramp.
 constexpr int kGroupShift[4] = {0, 16, 21, 26};
 
 constexpr u16 kCmdSetup = 0x0, kCmdAddAdd = 0x1, kCmdSubAdd = 0x2, kCmdAddSub = 0x3, kCmdProcess = 0x4;
 constexpr u16 kCmdMixAuxA = 0x5, kCmdMixAuxB = 0x6, kCmdMixAuxC = 0x7, kCmdUploadAuxA = 0x8, kCmdUploadAuxB = 0x9;
 constexpr u16 kCmdCompressor = 0xA, kCmdOutput = 0xB, kCmdOutputDpl2 = 0xC, kCmdRemoteOutput = 0xD, kCmdEnd = 0xE;
-// Argument words of each command.
+// Argument words, by command.
 constexpr int kCommandWords[kCmdEnd] = {2, 2, 2, 2, 2, 5, 5, 5, 13, 13, 4, 5, 5, 8};
 // The compressor's gain table: attack frames, then release frames.
 constexpr u32 kAttackFrames = 11;
@@ -106,7 +88,7 @@ s16 clamp16(s64 v) { return static_cast<s16>(std::clamp<s64>(v, -0x8000, 0x7FFF)
 s32 wrap32(s64 v) { return static_cast<s32>(static_cast<u32>(v)); }
 s64 magnitude(s32 v) { return v < 0 ? -s64(v) : v; }
 
-// A volume moving from `from` to `to` over a frame, in Dolphin's float steps.
+// Float steps, as in Dolphin.
 void volume_ramp(u16 (&out)[kSamples], u16 from, u16 to) {
     float current = from;
     for (u32 i = 0; i < kSamples; ++i) {
@@ -190,8 +172,7 @@ private:
         wake_.notify_one();
     }
 
-    // Waits for the list in flight. The SDK sends nothing before its DCD10002, so this returns
-    // at once but for a reset.
+    // The SDK sends nothing before DCD10002, so only a reset waits here.
     void finish() {
         const auto done = [this] { return !busy_.load(); };
         if (done() || spin(done)) return;
@@ -202,8 +183,7 @@ private:
     void work() {
         os::name_thread("dsp-render");
 #if defined(__linux__)
-        // Woken on the guest CPU's core, a batch thread waits for that core instead of
-        // preempting the guest mid-frame.
+        // A batch thread woken on the guest CPU's core does not preempt the guest.
         sched_param param{};
         pthread_setschedparam(pthread_self(), SCHED_BATCH, &param);
 #endif
@@ -278,7 +258,6 @@ private:
         }
     }
 
-    // Twenty (value, delta) triples: the twelve buses, then the Wii Remote buses.
     void setup(u32 address) {
         const u8* p = ram(address, (kBuses + kRemoteBuses) * 6);
         if (!p) return;
@@ -291,7 +270,6 @@ private:
         for (int b = 0; b < kRemoteBuses; ++b) fill(remote_[b], kRemoteSamples, p + (kBuses + b) * 6);
     }
 
-    // A CPU buffer goes into main right and, with this sign, into main left.
     void add_to_main(u32 address, int left_sign) {
         const u8* p = ram(address, kSamples * 4);
         if (!p) return;
@@ -334,8 +312,6 @@ private:
         for (int k = 0; k < 3; ++k) mix_in(receive + k * kSamples * 4, bus_[main_l + k], ramp);
     }
 
-    // Aux A or B goes up, with aux C right (A) or surround (B); four CPU buffers come back into
-    // main left, right, surround and aux C left.
     void upload_aux_lrsc(int aux, const u32 (&addresses)[6], u16 volume) {
         const int first = aux_a_l + aux * 3;
         for (int k = 0; k < 3; ++k) upload(addresses[0] + k * kSamples * 4, bus_[first + k]);
@@ -369,8 +345,6 @@ private:
         }
     }
 
-    // Surround goes out as 32-bit values (aux C left after it with Dolby Pro Logic II); left and
-    // right as 16-bit pairs, right first.
     void output(u16 volume, u32 surround, u32 out, bool dpl2) {
         u16 ramp[kSamples];
         volume_ramp(ramp, last_main_volume_, volume);
@@ -470,8 +444,6 @@ private:
         for (int k = 0; k < 4; ++k) put16(f + 2 + k * 2, static_cast<u16>(h[k]));
     }
 
-    // The voice's frame through the accelerator and its sample-rate converter, which keeps the
-    // last four samples read.
     void read_samples(u8* pb, s16 (&out)[kSamples]) {
         Accelerator<WiiMemory>& a = accel_;
         a.format = be16(pb + kPbFormat);
@@ -499,7 +471,7 @@ private:
         };
         const u16 type = be16(pb + kPbSrcType);
         if (type == kSrcPolyphase || type == kSrcLinear) {
-            // Bounds the work per frame: a voice plays at most four times faster.
+            // At most four times faster, which bounds the work per frame.
             const u32 ratio = std::min<u32>(be32(pb + kPbSrcRatio), 0x40000);
             u32 position = be16(pb + kPbSrcFrac);
             const s16* coefs = coef_ + std::min<u16>(be16(pb + kPbCoefSelect), 2) * 0x200;
@@ -529,8 +501,7 @@ private:
         put16(pb + kPbPredScale, a.pred_scale);
     }
 
-    // The accelerator's end exception: the address is back at the loop address; a looping
-    // voice reloads its loop decoder state, any other stops.
+    // The accelerator is already back at the loop address.
     void end_of_sample(u8* pb) {
         Accelerator<WiiMemory>& a = accel_;
         if (be16(pb + kPbLooping) == 0) {
@@ -573,7 +544,7 @@ private:
     u16 last_main_volume_ = 0x8000;
     u16 last_aux_volume_[3] = {0x8000, 0x8000, 0x8000};
     u32 compressor_frames_ = 0;
-    // The list for the render thread; busy_ until it has run.
+    // The list for the render thread; busy_ holds until it has run.
     u32 job_ = 0;
     std::atomic<bool> busy_{false};
     bool stop_ = false;

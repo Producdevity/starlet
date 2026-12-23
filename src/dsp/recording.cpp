@@ -6,6 +6,13 @@
 
 namespace starlet::dsp {
 
+namespace {
+
+// What known_ holds for a byte.
+enum : std::uint8_t { byte_unknown, byte_in_replay, byte_touched_in_step };
+
+} // namespace
+
 Recorder::Recorder(std::uint32_t main_size) : mask_(main_size) {}
 
 Recorder::~Recorder() { close(); }
@@ -89,7 +96,7 @@ void Recorder::microcode(std::uint32_t hash, std::uint32_t address, std::uint32_
     u16(entry);
 }
 
-// Bytes already touched in this step are the model's own: only the others are inputs.
+// Bytes the model already touched in this step are its own work; only the others are inputs.
 void Recorder::main_access(std::uint32_t address, const std::uint8_t* data, std::uint32_t size) {
     if (!file_ || !data || !size) return;
     address &= 0x3FFFFFFF;
@@ -101,10 +108,10 @@ void Recorder::main_access(std::uint32_t address, const std::uint8_t* data, std:
     while (i < size) {
         auto fresh = [&](std::uint32_t k) {
             std::uint32_t a = address + k;
-            return known_[a] != 2 && (!known_[a] || image_[a] != data[k]);
+            return known_[a] != byte_touched_in_step && (known_[a] == byte_unknown || image_[a] != data[k]);
         };
         if (!fresh(i)) {
-            if (known_[address + i] != 2) known_[address + i] = 2;
+            if (known_[address + i] != byte_touched_in_step) known_[address + i] = byte_touched_in_step;
             ++i;
             continue;
         }
@@ -112,13 +119,12 @@ void Recorder::main_access(std::uint32_t address, const std::uint8_t* data, std:
         while (end < size && fresh(end)) ++end;
         block(Event::Main, address + i, data + i, end - i);
         std::memcpy(&image_[address + i], data + i, end - i);
-        std::memset(&known_[address + i], 2, end - i);
+        std::memset(&known_[address + i], byte_touched_in_step, end - i);
         i = end;
     }
     touched_.push_back({address, size, data, {}});
 }
 
-// known_ is 1 for bytes the replay holds, 2 while they are touched in the current step.
 void Recorder::cpu_event() {
     for (const Touch& t : touched_) {
         block(Event::Check, t.address, nullptr, t.size);
@@ -135,7 +141,7 @@ void Recorder::cpu_event() {
             i = end;
         }
     }
-    for (const Touch& t : touched_) std::memset(&known_[t.address], 1, t.size);
+    for (const Touch& t : touched_) std::memset(&known_[t.address], byte_in_replay, t.size);
     touched_.clear();
 }
 

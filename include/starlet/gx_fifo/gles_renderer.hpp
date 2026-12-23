@@ -6,8 +6,7 @@
 
 namespace starlet::gx_fifo {
 
-// Starlet's OpenGL ES renderer behind the GPU thread, on its direct path (draw_direct, resident
-// texture copies). The port links starlet::gx_gles.
+// Starlet's OpenGL ES renderer behind the GPU thread. The port links starlet::gx_gles.
 class GlesBackend final : public Renderer {
 public:
     explicit GlesBackend(gx::GlesRenderer& renderer, gx::TextureCmprModel cmpr = gx::TextureCmprModel::gx_candidate_v1)

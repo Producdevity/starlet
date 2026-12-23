@@ -60,8 +60,7 @@ void run() {
         frame_event('r');
         os::raise_interrupt(retrace);
         next += retrace_period;
-        // After a long stall (debugger, suspend) resume at the current time instead of delivering a
-        // burst of retraces.
+        // After a long stall (debugger, suspend), no burst of retraces.
         const auto now = clock::now();
         if (now - next > retrace_period * 8) next = now + retrace_period;
     }
@@ -144,7 +143,7 @@ VIRetraceCallback VISetPostRetraceCallback(VIRetraceCallback callback) {
     return previous;
 }
 
-// Progressive scan: every retrace is a whole frame on field 1 of an interlaced count.
+// Progressive scan: every retrace is a whole frame on field 1.
 u32 VIGetNextField() { return 1; }
 u32 VIGetCurrentLine() { return 0; }
 u32 VIGetTvFormat() { return VI_NTSC; }

@@ -1,35 +1,10 @@
-// Mailbox protocol of the later JASystem DSP microcode, as The Wind Waker (GZLE01, IRAM hash
-// 0xb7f560f5), Pikmin 2 (GPVE01, 0x7d3da25c), Twilight Princess (GZ2E01, 0x395266e1) and
-// Super Mario Galaxy (RMGE01, 0x3591f8b3) upload it; the signal path is jaudio_dsp.cpp.
-// Behaviour follows the uploaded words, checked against Dolphin's DSP LLE, and the games'
-// CPU side (dspproc.c, dsptask.c, osdsp_task.c).
+// Mailbox protocol of the later JASystem microcode (The Wind Waker, Pikmin 2, Twilight Princess, Super
+// Mario Galaxy), read from the uploaded words and the games' CPU side (dspproc.c, dsptask.c,
+// osdsp_task.c).
 //
-// DSP to CPU: as Sunshine's (jasystem.cpp): DCD10000 booted, DCD10004 sync, DCD10005 frame
-// end raise the DSP interrupt; 0000 and 0004 are followed by an F355xxxx mail without one.
-// CPU to DSP: a mail N > 0 is followed by N command words; a mail 0 by one release word,
-// group in bits 16-19 and the group's 16-voice map below. A release lets the voice loop
-// run up to the end of that group: the microcode renders voice v once a release of group
-// v / 16 or later has come during the block.
-// Commands, by bits 8-13 of the first word's high half: 1 setup, 2 render (sub-frames in
-// the low byte of the high half, unsigned Q4.12 mixer level in the low half). Every other
-// command, Dolby delay included (its words are not read again), is acknowledged with
-// DCD10004 and F355 plus the command's high half. Twilight Princess's and Galaxy's microcode
-// reads two more render words (four-channel output addresses, zero for stereo); its command 13
-// (four-channel setup) is not modelled. Galaxy's adds command 14, the main-memory base of
-// sample addresses.
-// Render, per 80-sample block: prepare buses and effect lines, render the voices as
-// releases allow, report DCD10004 / F355FF<block>, then mix and write the block. After the
-// last block: DCD10005, then wait for the task action (CDD10003: continue).
-//
-// By default the whole protocol runs on a render thread, which also sends the DSP's mails, so
-// voices render while the CPU prepares the next group, as on the console. The thread that
-// delivers the mails queues each complete unit, and waits until a command other than a render
-// has run: the CPU spins on a flag that the command's acknowledgement interrupt clears
-// (dspproc.c), and the guest CPU takes interrupts only where its code calls in, as at that last
-// mail. A render is acknowledged only after its voices. A release that leaves voices of the
-// block unreleased does not wake a blocked render thread: the wake costs the guest CPU about
-// 40 us on a Cortex-A53, and the thread cannot end the block before the last release anyway.
-// Options::render_inline runs everything on the mail thread.
+// The mails are Sunshine's (jasystem.cpp), but a mail 0 is followed by one release word: a group in bits
+// 16-19 and its 16-voice map. Voice v renders once a release of group v / 16 or later has come during
+// the block.
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
 #include "render_wait.hpp"
@@ -52,6 +27,8 @@
 
 namespace starlet::dsp {
 namespace {
+
+constexpr std::uint32_t kCmdFourChannel = 13, kCmdSampleBase = 14;
 
 class JasystemLater final : public Microcode {
 public:
@@ -116,8 +93,10 @@ private:
     void deliver(Unit unit) {
         if (inline_) return apply(unit);
         const std::uint32_t first = unit.words[0];
-        const bool acknowledged = unit.kind == Unit::Command && ((first >> 24) & 0x3F) != 2;
-        if (unit.kind == Unit::Command && ((first >> 24) & 0x3F) == 1) voices_ = first & 0xFFFF;
+        const bool acknowledged = unit.kind == Unit::Command && ((first >> 24) & 0x3F) != kJasystemRender;
+        if (unit.kind == Unit::Command && ((first >> 24) & 0x3F) == kJasystemSetup) voices_ = first & 0xFFFF;
+        // The block cannot end before its last release, and a wake costs the guest about 40 us on a
+        // Cortex-A53, so earlier releases wake nobody.
         const bool wake = unit.kind != Unit::Release || (((first >> 16) & 0xF) + 1u) * 16u >= voices_;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -126,15 +105,16 @@ private:
         if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
         queued_.fetch_add(1);
         if (wake && worker_blocked_.load()) {
-            // Once the lock has been free, a blocked worker waits on wake_; notifying after it
-            // spares the worker blocking again on the mutex.
+            // Once the lock has been free, a blocked worker waits on wake_. Notifying outside the lock
+            // spares it a second block on the mutex.
             { std::lock_guard<std::mutex> lock(mutex_); }
             wake_.notify_one();
         }
+        // The CPU spins on a flag that the acknowledgement's interrupt clears (dspproc.c), and the guest
+        // takes interrupts only where its code calls in, as here.
         if (acknowledged) drain();
     }
 
-    // Waits until the render thread has applied every queued unit.
     void drain() {
         const std::uint32_t n = queued_.load(std::memory_order_relaxed);
         auto ready = [&] { return applied_.load() == n; };
@@ -146,8 +126,7 @@ private:
     void work() {
         os::name_thread("dsp-render");
 #if defined(__linux__)
-        // Woken on the guest CPU's core, a batch thread waits for that core instead of
-        // preempting the guest mid-frame.
+        // A batch thread woken on the guest CPU's core does not preempt the guest.
         sched_param param{};
         pthread_setschedparam(pthread_self(), SCHED_BATCH, &param);
 #endif
@@ -188,7 +167,7 @@ private:
             commands_.push_back(std::move(unit.words));
         } else {
             const std::uint32_t value = unit.words[0];
-            if (state_ != State::WaitTaskAction || (value & 0xFFFF) != 3) {
+            if (state_ != State::WaitTaskAction || (value & 0xFFFF) != kActionContinue) {
                 if (reported_++ < 8) logf(host_, "DSP: JASystem task mail %08x not modelled", value);
                 return;
             }
@@ -227,10 +206,10 @@ private:
         auto arg = [&](std::size_t i) { return i < w.size() ? w[i] : 0u; };
         if (verbosity_ > 1) logf(host_, "DSP: JASystem command %08x (%zu words)", w[0], w.size());
         switch ((high >> 8) & 0x3F) {
-        case 1:
+        case kJasystemSetup:
             dsp_.setup(extra, arg(1), arg(2), arg(3), arg(4));
             break;
-        case 2:
+        case kJasystemRender:
             ++frames_;
             blocks_left_ = high & 0xFF;
             block_index_ = 0;
@@ -242,10 +221,10 @@ private:
             dsp_.begin_frame(arg(1), arg(2), extra);
             begin_block();
             return;
-        case 13:
+        case kCmdFourChannel:
             if (four_channel() && reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
-        case 14:
+        case kCmdSampleBase:
             if (galaxy()) dsp_.set_sample_base(arg(1));
             break;
         case 0: case 10: case 11: case 12: case 15:
@@ -254,13 +233,13 @@ private:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
         }
-        send_task(4);
+        send_task(kTaskSync);
         send_audio(high);
     }
 
     void begin_block() {
         if (blocks_left_ == 0) {
-            send_task(5);
+            send_task(kTaskFrameEnd);
             state_ = State::WaitTaskAction;
             return;
         }
@@ -272,7 +251,7 @@ private:
 
     void end_block() {
         released_ = 0;
-        send_task(4);
+        send_task(kTaskSync);
         send_audio(static_cast<std::uint16_t>(0xFF00 | block_index_));
         --blocks_left_;
         dsp_.finish_block();
@@ -284,7 +263,6 @@ private:
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
         return std::uint64_t(t.tv_sec) * 1000000000ull + std::uint64_t(t.tv_nsec);
     }
-    // Verbosity 1: the model's CPU time per audio frame, every 10 s.
     void report_cost(std::uint64_t ns) {
         cost_ns_ += ns;
         const auto now = std::chrono::steady_clock::now();
@@ -314,8 +292,8 @@ private:
     bool cost_started_ = false;
     std::uint32_t frames_ = 0;
     int reported_ = 0;
-    // Units from the mail thread to the render thread. Sequentially consistent: each side sets
-    // its blocked flag, then checks the other's counter under the mutex.
+    // Units from the mail thread to the render thread. Sequentially consistent: a thread sets its
+    // blocked flag, then checks the other's counter under the mutex.
     std::deque<Unit> queue_;
     std::atomic<std::uint32_t> queued_{0}, applied_{0};
     std::atomic<bool> worker_blocked_{false};

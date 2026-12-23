@@ -19,8 +19,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// How long a finished block waits for the game to program the next one before the DMA replays
-// the previous block.
+// How long the DMA waits for a newly programmed block before it replays the last one.
 constexpr auto late_wait = std::chrono::milliseconds(12);
 
 [[noreturn]] void fail(const char* message, unsigned a = 0, unsigned b = 0) {
@@ -31,7 +30,7 @@ constexpr auto late_wait = std::chrono::milliseconds(12);
     std::abort();
 }
 
-// A programmed block, copied when it is programmed. Samples are right channel first.
+// Samples are right channel first.
 struct Block {
     std::vector<std::int16_t> samples;
     std::size_t frames = 0;
@@ -95,7 +94,7 @@ struct State {
     Block blocks[3];
     int active = -1, pending = -1;
     bool fresh = false;  // programmed since the last latch
-    // AIINT, set by a finished block and cleared when the interrupt handler starts.
+    // AIINT: set by a finished block, cleared when the interrupt handler starts.
     bool interrupt_flag = false;
     bool latch_interrupts = false;
     std::size_t offset = 0;
@@ -104,7 +103,6 @@ struct State {
 };
 State state;
 
-// The game's DMA callback runs as the AI interrupt.
 DmaCallback dma_callback = nullptr;
 
 void dma_interrupt() {
@@ -153,7 +151,7 @@ void pull(void*, std::int16_t* out, std::size_t frames) noexcept {
     s.capture.write(out, frames);
 }
 
-// Opens the device at the selector's rate. Called with the DMA stopped.
+// Called with the DMA stopped.
 void open_output(State& s) {
     s.rate = output_rate(s.selector);
     s.capture.open(s.rate);
@@ -168,7 +166,7 @@ void resize_block(void* context) {
     request->first->samples.resize(request->second / 2);
 }
 
-// register_address is what AIGetDMAStartAddr returns: the guest's address, or the host pointer's low bits.
+// register_address is what AIGetDMAStartAddr returns.
 void program(const void* data, std::uint32_t bytes, std::uint32_t register_address) {
     const auto address = reinterpret_cast<std::uintptr_t>(data);
     if (!data || (address & 31) || !bytes || (bytes & 31) || bytes > 0x7FFFu * 32)

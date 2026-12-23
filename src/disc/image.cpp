@@ -156,8 +156,7 @@ struct WiaImage::State {
         read_at(fd, offset, output, size);
     }
 
-    // One complete Zstandard frame of at most limit bytes, into output's first bytes; output
-    // only grows, so group loads reuse it.
+    // output only grows, so that group loads reuse it.
     std::size_t decompress(const std::uint8_t* data, std::size_t size, std::size_t limit, std::vector<std::uint8_t>& output) {
         if (ZSTD_isError(ZSTD_DCtx_reset(zstd, ZSTD_reset_session_only))) throw DiscError("Zstandard reset failed");
         // One spare byte lets the decoder finish a frame that fills the limit exactly.
@@ -200,8 +199,8 @@ struct WiaImage::State {
         return decoded;
     }
 
-    // data_offset is where the group starts: on the disc for raw data, within the partition
-    // data for a partition. RVZ padding is generated relative to it.
+    // data_offset is where the group starts, on the disc or within the partition data; RVZ padding is
+    // generated relative to it.
     const std::vector<std::uint8_t>& group(std::uint32_t index, bool partition, std::uint64_t data_offset,
                                            std::size_t expected) {
         if (index == cached_index) return cached;

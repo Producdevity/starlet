@@ -18,10 +18,8 @@ struct FstEntry {
     bool directory = false;
 };
 
-// The file system table (sys/fst.bin): big-endian 12-byte records, then the name table.
-// Wii tables store file offsets divided by 4; shift is 2 for them and 0 for GameCube
-// (GameVolume::shift()). Throws DiscError on a malformed table, including sibling names
-// that differ only in case, which a FAT card cannot hold side by side.
+// The file system table (sys/fst.bin). shift is GameVolume::shift(). Throws DiscError on a malformed
+// table, including sibling names that differ only in case, which a FAT card cannot hold side by side.
 class FileTable {
 public:
     FileTable(const std::uint8_t* data, std::size_t size, unsigned shift);
@@ -29,9 +27,9 @@ public:
 
     std::uint32_t size() const noexcept { return static_cast<std::uint32_t>(entries_.size()); }
     const FstEntry& entry(std::uint32_t index) const;
-    // "/dir/name" from the stored names; "/" for the root.
+    // From the stored names; "/" for the root.
     std::string path(std::uint32_t index) const;
-    // The same path from host_name() components: where extraction writes the entry under files/.
+    // From host_name() components: where extraction writes the entry under files/.
     std::string host_path(std::uint32_t index) const;
     // The DVD SDK's lookup: ASCII case-insensitive, with "." and "..", and a '/' at the start
     // of any component returns to the root. Relative paths start at cwd, a directory.
@@ -41,10 +39,9 @@ private:
     std::vector<FstEntry> entries_;
 };
 
-// The name a disc file gets on the host. FST names are bytes, and some discs carry
-// Shift-JIS names. Every byte outside printable ASCII, each of "*:<>?\|% and a final '.' or
-// ' ' becomes %XX (uppercase hex), so names are ASCII, valid on FAT, exFAT and APFS, and map
-// back uniquely.
+// The name a disc file gets on the host. Every byte outside printable ASCII (some discs have Shift-JIS
+// names), each of "*:<>?\|% and a final '.' or ' ' becomes %XX, so names are valid on FAT, exFAT and
+// APFS and map back uniquely.
 std::string host_name(std::string_view fst_name);
 
 } // namespace starlet::disc

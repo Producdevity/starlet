@@ -1,5 +1,4 @@
-// The SDK's AI functions, on the model in ai.cpp. Ports whose SDK takes host pointers bind the
-// model themselves (starlet::ai_model).
+// Ports whose SDK takes host pointers bind the model themselves (starlet::ai_model).
 #include "starlet/ai/ai.hpp"
 
 #include "starlet/ai/platform.hpp"
@@ -24,7 +23,7 @@ void AIInit(u8*) { starlet::ai::initialize(); }
 
 BOOL AICheckInit() { return starlet::ai::initialized(); }
 
-// As the SDK: AIInit initializes again afterwards; the DMA and the output keep running.
+// As in the SDK, the DMA and the output keep running.
 void AIReset() { starlet::ai::reset(); }
 
 AIDCallback AIRegisterDMACallback(AIDCallback callback) { return starlet::ai::register_dma_callback(callback); }
@@ -48,7 +47,6 @@ u32 AIGetDMABytesLeft() { return starlet::ai::dma_bytes_left(); }
 u32 AIGetDSPSampleRate() { return starlet::ai::sample_rate_selector(); }
 void AISetDSPSampleRate(u32 rate) { starlet::ai::set_sample_rate(rate); }
 
-// Disc audio streaming has no source here: the registers keep their values and the stream is silent.
 void AISetStreamPlayState(u32 play) {
     if (play == AI_STREAM_START && !warned_stream.exchange(true, std::memory_order_relaxed))
         std::fprintf(stderr, "starlet: ai: disc audio streaming is not modelled; the stream stays silent\n");

@@ -7,8 +7,7 @@
 
 namespace starlet::dsp {
 
-// A record of what the CPU hands the audio DSP and what a DSP model returned, for replay through
-// another model or Dolphin's DSP LLE interpreter (tools/dsp_replay, docs/DSP-replay.md).
+// What the CPU hands the audio DSP and what a model returned, for replay (docs/DSP-replay.md).
 //
 // The file is "SDSPREC1" then events: a type byte and little-endian fields.
 //   MailIn    u32 mail             the CPU wrote the DSP's mailbox
@@ -66,8 +65,8 @@ private:
     struct Free {
         void operator()(std::uint8_t* p) const;
     };
-    // Main memory as a replay holds it: every byte a Main or Result event set. Zeroed by calloc,
-    // so a large main size costs only the pages the model touches.
+    // Main memory as a replay holds it, and which of its bytes an event has set. From calloc, so that a
+    // large main size costs only the pages the model touches.
     std::unique_ptr<std::uint8_t[], Free> image_, known_;
     std::vector<Touch> touched_;
 };

@@ -5,12 +5,12 @@
 
 namespace starlet::ar {
 
-// ARAM contents, for a DSP model (the DSP reads samples from ARAM directly).
+// ARAM's contents, for a DSP model.
 std::uint8_t* memory();
 std::size_t bytes();
 
-// Called after each transfer from main memory into ARAM, on the posting thread, with the
-// bytes as ARAM now holds them (DSP recording). nullptr stops it.
+// Called on the posting thread after each transfer into ARAM, with the bytes ARAM now holds. nullptr
+// stops it.
 using WriteObserver = void (*)(std::uint32_t address, const std::uint8_t* data, std::uint32_t size);
 void observe_writes(WriteObserver);
 
