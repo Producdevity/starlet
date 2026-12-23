@@ -2,8 +2,8 @@
 #include "starlet/gx/efb_format.hpp"
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
+#include "gl_util.hpp"
 
-#include <GLES3/gl31.h>
 #if defined(__linux__)
 #include <pthread.h>
 #endif
@@ -30,6 +30,7 @@
 #endif
 
 namespace starlet::gx {
+using namespace gl;
 namespace {
 bool signalled(GLenum status) { return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED; }
 // Mali builds a draw's programs while submitting it, so work behind uncached programs can take seconds.
@@ -45,60 +46,8 @@ bool retired(GLsync sync, GLbitfield flags, const char* what) {
     }
     return false;
 }
-void gl_check(const char* operation) {
-    const auto error = glGetError();
-    if (error != GL_NO_ERROR) throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
-}
-GLuint compile_shader(GLenum kind, const std::string& source) {
-    const auto shader = glCreateShader(kind);
-    if (!shader) throw std::runtime_error("GLES shader allocation failed");
-    const char* text = source.c_str(); glShaderSource(shader, 1, &text, nullptr); glCompileShader(shader);
-    GLint ok = 0; glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[4096]{}; glGetShaderInfoLog(shader, sizeof log, nullptr, log); glDeleteShader(shader);
-        throw std::runtime_error(std::string("GLES shader: ") + log);
-    }
-    return shader;
-}
-GLuint link_program(const GlesDrawPipeline& pipeline) {
-    GLuint vertex = 0, fragment = 0, program = 0;
-    try {
-        vertex = compile_shader(GL_VERTEX_SHADER, pipeline.vertex);
-        fragment = compile_shader(GL_FRAGMENT_SHADER, pipeline.fragment);
-        program = glCreateProgram();
-        if (!program) throw std::runtime_error("GLES program allocation failed");
-        glAttachShader(program, vertex); glAttachShader(program, fragment); glLinkProgram(program);
-        GLint ok = 0; glGetProgramiv(program, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[4096]{}; glGetProgramInfoLog(program, sizeof log, nullptr, log);
-            throw std::runtime_error(std::string("GLES link: ") + log);
-        }
-        glDeleteShader(vertex); glDeleteShader(fragment); return program;
-    } catch (...) {
-        if (vertex) glDeleteShader(vertex);
-        if (fragment) glDeleteShader(fragment);
-        if (program) glDeleteProgram(program);
-        throw;
-    }
-}
-GLuint link_compute(const std::string& source) {
-    GLuint shader = 0, program = 0;
-    try {
-        shader = compile_shader(GL_COMPUTE_SHADER, source);
-        program = glCreateProgram();
-        if (!program) throw std::runtime_error("GLES program allocation failed");
-        glAttachShader(program, shader); glLinkProgram(program);
-        GLint ok = 0; glGetProgramiv(program, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[4096]{}; glGetProgramInfoLog(program, sizeof log, nullptr, log);
-            throw std::runtime_error(std::string("GLES link: ") + log);
-        }
-        glDeleteShader(shader); return program;
-    } catch (...) {
-        if (shader) glDeleteShader(shader);
-        if (program) glDeleteProgram(program);
-        throw;
-    }
+GLuint link_pipeline(const GlesDrawPipeline& p) {
+    return link_shaders({{GL_VERTEX_SHADER, p.vertex}, {GL_FRAGMENT_SHADER, p.fragment}});
 }
 struct GpuVertex {
     std::array<float, 3> position;
@@ -108,35 +57,10 @@ struct GpuVertex {
     std::array<std::uint32_t, 3> matrices{};
 };
 static_assert(std::is_standard_layout<GpuVertex>::value && sizeof(GpuVertex) == 132);
-GLenum wrap(TextureWrap value) {
-    switch (value) {
-    case TextureWrap::clamp: return GL_CLAMP_TO_EDGE;
-    case TextureWrap::repeat: return GL_REPEAT;
-    case TextureWrap::mirror: return GL_MIRRORED_REPEAT;
-    }
-    throw std::runtime_error("invalid admitted texture wrap");
-}
-GLenum factor(unsigned value, bool source) {
-    const GLenum factors[] = {GL_ZERO, GL_ONE, static_cast<GLenum>(source ? GL_DST_COLOR : GL_SRC_COLOR),
-        static_cast<GLenum>(source ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR), GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    if (value >= 6) throw std::runtime_error("invalid admitted blend factor");
-    return factors[value];
-}
 std::size_t image_bytes(const TextureSnapshot& image) {
     std::size_t bytes=0;
     for (const auto& level:image.levels()) bytes+=level.rgba.size();
     return bytes;
-}
-GLenum min_filter(TextureMinFilter filter) {
-    switch (filter) {
-    case TextureMinFilter::nearest: return GL_NEAREST;
-    case TextureMinFilter::nearest_mip_nearest: return GL_NEAREST_MIPMAP_NEAREST;
-    case TextureMinFilter::nearest_mip_linear: return GL_NEAREST_MIPMAP_LINEAR;
-    case TextureMinFilter::linear: return GL_LINEAR;
-    case TextureMinFilter::linear_mip_nearest: return GL_LINEAR_MIPMAP_NEAREST;
-    case TextureMinFilter::linear_mip_linear: return GL_LINEAR_MIPMAP_LINEAR;
-    }
-    throw std::runtime_error("invalid texture minification filter");
 }
 bool same_image(const TextureSnapshot& a, const TextureSnapshot& b) {
     if (&a.levels() == &b.levels()) return true;
@@ -308,7 +232,7 @@ struct GlesRenderer::Impl {
     // GL thread. words list the program (GlesDirect::link_internal).
     GLuint link_internal(const GlesDrawPipeline& pipeline, const std::vector<std::uint32_t>& words = {}) const {
         auto* cached = shared_direct.load(std::memory_order_acquire);
-        return cached ? cached->link_internal(words, pipeline.vertex, pipeline.fragment) : link_program(pipeline);
+        return cached ? cached->link_internal(words, pipeline.vertex, pipeline.fragment) : link_pipeline(pipeline);
     }
     // Programs whose first use comes during play. The values are stored in programs.list.
     enum class Internal : std::uint32_t { resident_copy = 1, strip_copy, strip_tiles };
@@ -378,7 +302,7 @@ struct GlesRenderer::Impl {
     // Fast shading keeps XFB copies in RGB, which skips the YUYV encode and the VI decode passes.
     GLuint copy_rgb_program = 0, present_rgb_program = 0, copy_rgb_taps_program = 0;
     GLint copy_rgb_taps = -1;
-    GLint copy_rgb_geometry = -1, copy_rgb_filter = -1, present_rgb_source = -1, present_rgb_destination = -1;
+    GLint copy_rgb_geometry = -1, copy_rgb_filter = -1;
     bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
     std::array<GLint,16> clear_colors{};
     struct Texture {
@@ -464,7 +388,7 @@ struct GlesRenderer::Impl {
     }
     static GlesDrawPipeline tiles_pipeline() {
         GlesDrawPipeline p;
-        p.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        p.vertex = fullscreen_vertex;
         p.fragment = "#version 310 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D uTiles;\nuniform int uShift;\n"
                      "layout(location=0) out vec4 color;\nvoid main(){color=texelFetch(uTiles,ivec2(gl_FragCoord.xy)+ivec2(uShift,0),0);}";
         return p;
@@ -707,7 +631,7 @@ struct GlesRenderer::Impl {
     void begin_packing(const PackTarget& target) {
         if (!pack_program) {
             GlesDrawPipeline pipeline;
-            pipeline.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+            pipeline.vertex = fullscreen_vertex;
             pipeline.fragment = R"GLSL(#version 310 es
 precision highp float;
 precision highp int;
@@ -850,6 +774,7 @@ void main(){
         }
     }
     // Owner thread.
+    template<class Collect, class Arrived> void wait_collected(Collect collect, Arrived arrived, const char* timeout);
     void wait_write_back(std::uint64_t sequence);
     // Owner thread, for a write-back already read back.
     void wait_copied(std::uint64_t sequence) {
@@ -1035,8 +960,10 @@ void main(){
     void draw_presented(const Presentation::Frame& f) const {
         glViewport(f.left, f.bottom, f.width, f.height);
         glUseProgram(f.rgb ? present_rgb_program : present_program);
-        glUniform4i(f.rgb ? present_rgb_source : present_source, f.source_width, f.source_height, 0, 0);
-        glUniform4i(f.rgb ? present_rgb_destination : present_destination, f.left, f.bottom, f.width, f.height);
+        if (!f.rgb) {
+            glUniform4i(present_source, f.source_width, f.source_height, 0, 0);
+            glUniform4i(present_destination, f.left, f.bottom, f.width, f.height);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     void stop_presentation() {
@@ -1114,7 +1041,16 @@ void main(){
         const Usage before = usage();
         const ProgramWork programs = program_work();
     };
-    // GL thread. A failure latches; the recording thread sees it next.
+    // GL thread, in a catch block. The recording thread sees the failure next.
+    void latch_failure() {
+        std::lock_guard<std::mutex> lock(submission.mutex);
+        if (!submission.failure) {
+            submission.failure = std::current_exception();
+            try { throw; } catch (const std::exception& e) { std::fprintf(stderr, "GLES renderer failed: %s\n", e.what()); } catch (...) {}
+        }
+        failed = true;
+    }
+    // GL thread.
     void run_task(std::function<void()>& op) {
         auto& q = submission;
         StallLog stall(*this);
@@ -1124,14 +1060,7 @@ void main(){
             if (depth_readbacks_pending()) collect_depth_readbacks();
             if (!fenced_readbacks.empty()) collect_write_backs();
         }
-        catch (...) {
-            std::lock_guard<std::mutex> lock(q.mutex);
-            if (!q.failure) {
-                q.failure = std::current_exception();
-                try { throw; } catch (const std::exception& e) { std::fprintf(stderr, "GLES renderer failed: %s\n", e.what()); } catch (...) {}
-            }
-            failed = true;
-        }
+        catch (...) { latch_failure(); }
         op = nullptr;
         {
             std::lock_guard<std::mutex> lock(q.mutex);
@@ -1147,14 +1076,7 @@ void main(){
             if (depth_readbacks_pending()) collect_depth_readbacks();
             if (!fenced_readbacks.empty()) collect_write_backs(0, true);
         }
-        catch (...) {
-            std::lock_guard<std::mutex> lock(q.mutex);
-            if (!q.failure) {
-                q.failure = std::current_exception();
-                try { throw; } catch (const std::exception& e) { std::fprintf(stderr, "GLES renderer failed: %s\n", e.what()); } catch (...) {}
-            }
-            failed = true;
-        }
+        catch (...) { latch_failure(); }
         // Readers check snapshot_ready under the mutex: taking it orders the publication before their wait.
         { std::lock_guard<std::mutex> lock(q.mutex); }
         q.done.notify_all();
@@ -1217,6 +1139,10 @@ void main(){
         for (const auto& t : pack_targets) { glDeleteFramebuffers(1, &t.framebuffer); glDeleteTextures(1, &t.texture); }
         if (pack_program) glDeleteProgram(pack_program);
         for (const auto& b : spare_packs) glDeleteBuffers(1, &b.first);
+        for (const auto& d : depth_readbacks) {
+            if (d.fence) glDeleteSync(d.fence);
+            if (d.pack) glDeleteBuffers(1, &d.pack);
+        }
         for (const auto& d : snapshots) {
             if (d.ready) glDeleteSync(d.ready);
             glDeleteBuffers(1, &d.pack); glDeleteFramebuffers(1, &d.framebuffer); glDeleteTextures(1, &d.texture);
@@ -1371,7 +1297,7 @@ void main(){
         const auto source = plan_gles_draw(packet, fetch);
         if (!source || source.pipeline.key != pipeline.key)
             throw std::runtime_error("GX shader source does not match validated pipeline key");
-        p.name = link_program(source.pipeline);
+        p.name = link_pipeline(source.pipeline);
         try {
             const auto block = glGetUniformBlockIndex(p.name, "GXTransform");
             if (block == GL_INVALID_INDEX) throw std::runtime_error("missing GX transform uniform block");
@@ -1494,7 +1420,7 @@ void main(){
     // Packs texels as glReadPixels would; offset and stride count texels.
     void store_texels(GLuint texture, GLuint buffer, int x, int y, int width, int height, int offset, int stride) {
         if (!store_program) {
-            store_program = link_compute(R"GLSL(#version 310 es
+            const std::string source = R"GLSL(#version 310 es
 precision highp float;precision highp int;
 layout(local_size_x=64)in;
 uniform highp sampler2D uImage;
@@ -1504,7 +1430,8 @@ layout(std430,binding=0)writeonly buffer Pack{highp uint texels[];};
 void main(){
 ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(p.x>=uSource.z)return;
 texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0));
-})GLSL");
+})GLSL";
+            store_program = link_shaders({{GL_COMPUTE_SHADER, source}});
             ++stats.shader_compiles;
             glUseProgram(store_program);
             glUniform1i(glGetUniformLocation(store_program, "uImage"), 0);
@@ -1582,7 +1509,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         copy_surface();
         if (!format_program) {
             GlesDrawPipeline p;
-            p.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+            p.vertex = fullscreen_vertex;
             p.fragment = "#version 310 es\nprecision highp float;precision highp int;\nuniform sampler2D uImage;uniform bool uFromRgba6;layout(location=0)out vec4 color;\n";
             p.fragment += efb_format_glsl();
             p.fragment += "void main(){uvec4 c=uvec4(floor(texelFetch(uImage,ivec2(gl_FragCoord.xy),0)*255.0+0.5));color=vec4(gx_reinterpret_efb(c,uFromRgba6))/255.0;}";
@@ -1613,8 +1540,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         if (name)
             return;
         GlesDrawPipeline pipeline;
-        pipeline.vertex = "#version 310 es\nvoid main(){vec2 "
-                          "p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        pipeline.vertex = fullscreen_vertex;
         if (copy)
             pipeline.fragment = R"GLSL(#version 310 es
 precision highp float;
@@ -1677,8 +1603,7 @@ void main(){
     void rgb_display_programs() {
         if (copy_rgb_program) return;
         GlesDrawPipeline copy, present;
-        copy.vertex = present.vertex = "#version 310 es\nvoid main(){vec2 "
-                          "p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        copy.vertex = present.vertex = fullscreen_vertex;
         copy.fragment = R"GLSL(#version 310 es
 precision mediump float;
 precision highp int;
@@ -1727,8 +1652,6 @@ void main(){
         copy_rgb_filter = glGetUniformLocation(copy_rgb_program, "uFilter");
         glUseProgram(present_rgb_program);
         glUniform1i(glGetUniformLocation(present_rgb_program, "uImage"), 0);
-        present_rgb_source = glGetUniformLocation(present_rgb_program, "uSource");
-        present_rgb_destination = glGetUniformLocation(present_rgb_program, "uDestination");
         gl_check("native RGB display-copy/presentation shader");
     }
     // Copies the colour without quantizing channels to 4, 5 or 6 bits.
@@ -1910,7 +1833,7 @@ vec4 decode(ivec4 c){
         const TextureCopy p = copy_of_mode(mode);
         const bool fast = mode & copy_mode_fast, below = p.split;
         GlesDrawPipeline pipeline;
-        pipeline.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        pipeline.vertex = fullscreen_vertex;
         // Mirrors decode_texture_copy.
         if (fast) pipeline.fragment = fast_copy_fragment(p);
         else pipeline.fragment = "#version 310 es\nprecision highp float;\nprecision highp int;\n#define FORMAT " + std::to_string(int(p.format)) +
@@ -2064,7 +1987,7 @@ ivec4 pair(int x,int y){
     GlesDrawPipeline strip_pipeline(std::uint32_t mode, unsigned count) const {
         const TextureCopy p = copy_of_mode(mode);
         GlesDrawPipeline pipeline;
-        pipeline.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        pipeline.vertex = fullscreen_vertex;
         std::string outputs, body;
         for (unsigned i = 0; i < count; ++i) {
             const auto n = std::to_string(i);
@@ -2124,8 +2047,7 @@ ivec4 pair(int x,int y){
     // Targets are reused across formats and keep the swizzle of their last use.
     static void plain_swizzle(GLuint texture) {
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+        set_swizzle(GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA);
     }
     void set_copy_swizzle(const TextureCopy& p, GLuint texture) {
         const GLint alpha = p.rgba6 ? GL_ALPHA : GL_ONE;
@@ -2133,8 +2055,7 @@ ivec4 pair(int x,int y){
         if (p.format == 7) std::fill(swizzle, swizzle + 4, alpha);
         else if (p.format == 1 || p.format >= 8) std::fill(swizzle, swizzle + 4, p.format == 9 ? GL_GREEN : p.format == 10 ? GL_BLUE : GL_RED);
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, swizzle[0]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, swizzle[1]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, swizzle[2]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, swizzle[3]);
+        set_swizzle(swizzle[0], swizzle[1], swizzle[2], swizzle[3]);
     }
     // Adds outputs 1 to count - 1 with the same value.
     static std::string with_outputs(std::string fragment, unsigned count) {
@@ -2320,7 +2241,7 @@ void GlesRenderer::Impl::pack_efb(GLuint target, int x, int y, int width, int he
                                   GLuint depth_texture, GLuint color_texture) {
     if (!depth_read_program) {
         GlesDrawPipeline p;
-        p.vertex="#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        p.vertex=fullscreen_vertex;
         p.fragment="#version 310 es\nprecision highp float;precision highp int;uniform highp sampler2D uDepth;uniform highp sampler2D uColor;"
             "uniform ivec4 uPosition;layout(location=0)out vec4 color;\n"
             "void main(){ivec2 p=ivec2(gl_FragCoord.xy);"
@@ -2486,8 +2407,7 @@ void GlesRenderer::Impl::bloom_resources() {
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("native bloom framebuffer is incomplete");
     }
-    const std::string vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
-                               "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+    const std::string vertex = fullscreen_vertex;
     const std::string header = "#version 310 es\nprecision highp float;\nuniform highp sampler2D uImage;\n"
                                "layout(location=0) out vec4 color;\n";
     // The 4x4 box of an EFB block, kept where its I8 luminance exceeds the threshold.
@@ -2595,7 +2515,7 @@ void GlesRenderer::Impl::fill_by_alpha_gl(const EfbAlphaFill& p) {
     if (!f.program) {
         const bool arm = fetch == FramebufferFetch::arm;
         GlesDrawPipeline pipeline;
-        pipeline.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        pipeline.vertex = fullscreen_vertex;
         pipeline.fragment = std::string("#version 310 es\n#extension ") + (arm ? "GL_ARM_shader_framebuffer_fetch" : "GL_EXT_shader_framebuffer_fetch") +
             " : require\nprecision highp float;\nuniform vec4 uColor;\nuniform float uThreshold;\nlayout(location=0) " +
             (arm ? "out" : "inout") + " vec4 color;\nvoid main(){\n if(" + (arm ? "gl_LastFragColorARM" : "color") +
@@ -2649,7 +2569,7 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
 void GlesRenderer::Impl::draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile) {
     if (!clear_program) {
         GlesDrawPipeline p;
-        p.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+        p.vertex = fullscreen_vertex;
         p.fragment = "#version 310 es\nprecision highp float;precision highp int;\nuniform ivec4 uClear[16];layout(location=0) out vec4 color;\nvoid main(){ivec2 p=ivec2(gl_FragCoord.xy);int i=((GX_EFB_TOP-p.y)&3)*4+(p.x&3);color=vec4(uClear[i])/255.0;}";
         clear_program = link_efb_program(p, false);
         for (unsigned i = 0; i < 16; ++i)
@@ -2690,7 +2610,7 @@ void GlesRenderer::Impl::clear_efb_now(const EfbClear& operation, bool waited) {
                 glBindFramebuffer(GL_FRAMEBUFFER,g.strip_framebuffer); glEnable(GL_SCISSOR_TEST); scissor(s);
                 glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); glBindFramebuffer(GL_FRAMEBUFFER,g.framebuffer);
             }
-            gl_check("MainLoop constant EFB clear");if (!waited) g.rgba6=operation.rgba6;return;
+            gl_check("constant EFB clear");if (!waited) g.rgba6=operation.rgba6;return;
         }
         if(operation.depth_write) glClear(GL_DEPTH_BUFFER_BIT);
         g.draw_clear(operation.tile);
@@ -2699,7 +2619,7 @@ void GlesRenderer::Impl::clear_efb_now(const EfbClear& operation, bool waited) {
             if(operation.depth_write) glClear(GL_DEPTH_BUFFER_BIT);
             g.draw_clear(operation.tile); glBindFramebuffer(GL_FRAMEBUFFER,g.framebuffer);
         }
-        gl_check("MainLoop EFB clear"); if (!waited) g.rgba6=operation.rgba6;
+        gl_check("EFB clear"); if (!waited) g.rgba6=operation.rgba6;
     } catch (...) { g.failed = true; throw; }
 }
 void GlesRenderer::draw_direct(const State& state, const Draw& command, MemoryReader& memory, TextureCmprModel cmpr) {
@@ -2794,7 +2714,7 @@ void GlesRenderer::Impl::submit(const DrawPacket& packet,const GlesDrawPipeline&
         glColorMask(p.raster.color_write, p.raster.color_write, p.raster.color_write, p.alpha_write || (!p.rgba6_copy && p.full_replacement));
         if (p.raster.blend) {
             glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD);
-            glBlendFuncSeparate(factor(p.raster.source_factor, true), factor(p.raster.destination_factor, false), GL_ONE, GL_ZERO);
+            glBlendFuncSeparate(blend_factor(p.raster.source_factor, true), blend_factor(p.raster.destination_factor, false), GL_ONE, GL_ZERO);
         } else glDisable(GL_BLEND);
         glDrawElements(GL_TRIANGLES, indices.size(), GL_UNSIGNED_SHORT, nullptr);
         gl_check("GX draw"); g.rgba6=p.rgba6_copy; g.stats.draws+=logical_draws; ++g.stats.submissions;
@@ -3003,7 +2923,7 @@ void GlesRenderer::copy_texture(const TextureCopy& p, std::uint8_t* destination,
             }
         };
         // Direct draws run on the GL thread, so the readback follows them there.
-        sync_stats::Context ctx_2029("copy-texture-readback");
+        sync_stats::Context ctx("copy-texture-readback");
         if (g.direct) { g.direct->flush(); g.execute(read, true); }
         else read();
         encode_texture_copy(p,{pixels.data(),pixels.size()},destination,capacity);
@@ -3137,24 +3057,29 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     } catch (...) { g.failed = true; throw; }
     return true;
 }
-void GlesRenderer::Impl::wait_write_back(std::uint64_t sequence) {
+// Waits for a readback the GL thread collects, leaving later GL work queued. A GL thread the host owns runs collect as a task.
+template<class Collect, class Arrived> void GlesRenderer::Impl::wait_collected(Collect collect, Arrived arrived, const char* timeout) {
     auto& q = submission;
     if (!q.running || q.post || std::this_thread::get_id() == q.id) {
-        execute([&] { try { collect_write_backs(sequence); } catch (...) { failed = true; throw; } }, true);
+        execute([&] { try { collect(); } catch (...) { failed = true; throw; } }, true);
         return;
     }
     std::unique_lock<std::mutex> lock(q.mutex);
     if (q.failure) std::rethrow_exception(q.failure);
     q.poll_now = true;
     q.ready.notify_one();
-    bool arrived;
+    bool done;
     {
         sync_stats::Wait blocked(sync_stats::context("gl-sync-other"));
-        arrived = q.done.wait_for(lock, std::chrono::seconds(2), [&] {
-            return read_write_backs.load(std::memory_order_acquire) >= sequence || q.failure; });
+        done = q.done.wait_for(lock, std::chrono::seconds(2), [&] { return arrived() || q.failure; });
     }
     if (q.failure) std::rethrow_exception(q.failure);
-    if (!arrived) throw std::runtime_error("texture-copy write-back did not arrive within two seconds");
+    if (!done) throw std::runtime_error(timeout);
+}
+void GlesRenderer::Impl::wait_write_back(std::uint64_t sequence) {
+    wait_collected([&] { collect_write_backs(sequence); },
+                   [&] { return read_write_backs.load(std::memory_order_acquire) >= sequence; },
+                   "texture-copy write-back did not arrive within two seconds");
 }
 void GlesRenderer::release_resident(std::uint32_t token, std::size_t bytes) {
     STARLET_GX_TRACE_RENDERER(release_resident, [&](trace::Encoder& e) { e.w.u32(token); e.w.u64(bytes); });
@@ -3270,7 +3195,7 @@ void GlesRenderer::wait_until_idle() {
     auto& g = *impl_; g.require_ready();
     // Direct draws consume their inputs when recorded and copies stay on the GPU, so GL command order is enough.
     if (g.direct) return;
-    sync_stats::Context ctx_2156("wait-until-idle");
+    sync_stats::Context ctx("wait-until-idle");
     g.execute([&g] {
         GLsync fence = nullptr;
         try {
@@ -3413,27 +3338,12 @@ void GlesRenderer::wait_snapshot(int index) {
         throw std::out_of_range("unknown EFB snapshot");
     if (g.snapshot_ready(index)) return;
     ++g.stats.peek_waits;
-    sync_stats::Context ctx_2295("snapshot-wait");
+    sync_stats::Context ctx("snapshot-wait");
     g.wait_readback(index);
 }
-// Waits for the GPU work up to the snapshot, leaving later GL work queued. A GL thread the host owns runs a collection task.
 void GlesRenderer::Impl::wait_readback(int index) {
-    auto& q = submission;
-    if (!q.running || q.post || std::this_thread::get_id() == q.id) {
-        execute([&] { try { collect_snapshots(index); } catch (...) { failed = true; throw; } }, true);
-        return;
-    }
-    std::unique_lock<std::mutex> lock(q.mutex);
-    if (q.failure) std::rethrow_exception(q.failure);
-    q.poll_now = true;
-    q.ready.notify_one();
-    bool arrived;
-    {
-        sync_stats::Wait blocked(sync_stats::context("gl-sync-other"));
-        arrived = q.done.wait_for(lock, std::chrono::seconds(2), [&] { return snapshot_ready(index) || q.failure; });
-    }
-    if (q.failure) std::rethrow_exception(q.failure);
-    if (!arrived) throw std::runtime_error("EFB snapshot readback did not arrive within two seconds");
+    wait_collected([&] { collect_snapshots(index); }, [&] { return snapshot_ready(index); },
+                   "EFB snapshot readback did not arrive within two seconds");
 }
 namespace {
 std::uint32_t packed_depth(const std::uint8_t* p) { return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2]; }
@@ -3607,13 +3517,13 @@ const std::uint8_t* GlesRenderer::Impl::peek_snapshot(int x, int y, bool color) 
     if (snapshot < 0) return nullptr;
     if (!snapshot_ready(snapshot)) {
         ++stats.peek_waits;
-        sync_stats::Context ctx_2423("peek-snapshot-wait");
+        sync_stats::Context ctx("peek-snapshot-wait");
         wait_readback(snapshot);
     }
     if (!snapshot_region[std::size_t(snapshot)].contains(x, y)) {
         // The retained snapshot still holds what was not read back.
         ++stats.region_misses;
-        sync_stats::Context ctx_2427("peek-region-miss");
+        sync_stats::Context ctx("peek-region-miss");
         execute([&] {
             try {
                 const int scale = snapshots[std::size_t(snapshot)].scale;
@@ -3642,7 +3552,7 @@ std::uint32_t GlesRenderer::peek_depth(int x, int y) {
     // Points tested in a row (RE4's lens flares test 12 each) wait for queued GL work once: the first reads the whole depth.
     if (g.live_depth_writes != g.efb_writes) {
         g.live_depth.resize(std::size_t(g.efb_width) * g.efb_height * 4);
-        sync_stats::Context ctx_2454("live-depth-peek");
+        sync_stats::Context ctx("live-depth-peek");
         g.execute([&] {
             try { g.read_depth(0,0,g.efb_width,g.efb_height,g.live_depth.data(),-1); } catch (...) {g.failed=true;throw;}
         }, true);
@@ -3706,7 +3616,7 @@ void GlesRenderer::wait_depth_readback(int handle) {
     auto& d = g.depth_readbacks[std::size_t(handle)];
     if (d.ready()) return;
     ++g.stats.peek_waits;
-    sync_stats::Context ctx_2516("depth-readback-wait");
+    sync_stats::Context ctx("depth-readback-wait");
     g.execute([&g, &d] {
         try {
             if (d.ready() || !d.fence) return;
@@ -3733,7 +3643,7 @@ std::uint32_t GlesRenderer::peek_color(int x, int y) {
     if (const auto* pixel = g.peek_snapshot(x, y, true)) return argb(pixel);
     ++g.stats.live_peeks;
     std::array<std::uint8_t, 4> pixel{};
-    sync_stats::Context ctx_2540("live-color-peek");
+    sync_stats::Context ctx("live-color-peek");
     g.execute([&] {
         try {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, g.framebuffer);

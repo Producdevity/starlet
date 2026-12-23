@@ -1,0 +1,96 @@
+#pragma once
+
+#include "starlet/gx/texture.hpp"
+
+#include <GLES3/gl32.h>
+#include <functional>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace starlet::gx::gl {
+
+inline constexpr const char* fullscreen_vertex =
+    "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
+
+inline void gl_check(const char* operation) {
+    const auto error = glGetError();
+    if (error != GL_NO_ERROR) throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
+}
+
+inline GLenum wrap(TextureWrap value) {
+    switch (value) {
+    case TextureWrap::clamp: return GL_CLAMP_TO_EDGE;
+    case TextureWrap::repeat: return GL_REPEAT;
+    case TextureWrap::mirror: return GL_MIRRORED_REPEAT;
+    }
+    throw std::runtime_error("invalid admitted texture wrap");
+}
+
+inline GLenum min_filter(TextureMinFilter filter) {
+    switch (filter) {
+    case TextureMinFilter::nearest: return GL_NEAREST;
+    case TextureMinFilter::nearest_mip_nearest: return GL_NEAREST_MIPMAP_NEAREST;
+    case TextureMinFilter::nearest_mip_linear: return GL_NEAREST_MIPMAP_LINEAR;
+    case TextureMinFilter::linear: return GL_LINEAR;
+    case TextureMinFilter::linear_mip_nearest: return GL_LINEAR_MIPMAP_NEAREST;
+    case TextureMinFilter::linear_mip_linear: return GL_LINEAR_MIPMAP_LINEAR;
+    }
+    throw std::runtime_error("invalid texture minification filter");
+}
+
+inline GLenum blend_factor(unsigned value, bool source) {
+    const GLenum factors[] = {GL_ZERO, GL_ONE, static_cast<GLenum>(source ? GL_DST_COLOR : GL_SRC_COLOR),
+        static_cast<GLenum>(source ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR), GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+        GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
+    if (value >= 8) throw std::runtime_error("invalid admitted blend factor");
+    return factors[value];
+}
+
+// Applies to the bound 2D texture.
+inline void set_swizzle(GLint r, GLint g, GLint b, GLint a) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, r); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, g);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, b); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, a);
+}
+
+inline GLuint compile_shader(GLenum kind, const std::string& source) {
+    const auto shader = glCreateShader(kind);
+    if (!shader) throw std::runtime_error("GLES shader allocation failed");
+    const char* text = source.c_str(); glShaderSource(shader, 1, &text, nullptr); glCompileShader(shader);
+    GLint ok = 0; glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[4096]{}; glGetShaderInfoLog(shader, sizeof log, nullptr, log); glDeleteShader(shader);
+        throw std::runtime_error(std::string("GLES shader: ") + log);
+    }
+    return shader;
+}
+
+struct ShaderSource { GLenum kind; const std::string& text; };
+
+inline GLuint link_shaders(std::initializer_list<ShaderSource> sources, const std::function<void(GLuint)>& before_link = {}) {
+    std::vector<GLuint> shaders;
+    GLuint program = 0;
+    const auto delete_shaders = [&] { for (auto shader : shaders) glDeleteShader(shader); };
+    try {
+        for (const auto& source : sources) shaders.push_back(compile_shader(source.kind, source.text));
+        program = glCreateProgram();
+        if (!program) throw std::runtime_error("GLES program allocation failed");
+        for (auto shader : shaders) glAttachShader(program, shader);
+        if (before_link) before_link(program);
+        glLinkProgram(program);
+        GLint ok = 0; glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[4096]{}; glGetProgramInfoLog(program, sizeof log, nullptr, log);
+            throw std::runtime_error(std::string("GLES link: ") + log);
+        }
+    } catch (...) {
+        delete_shaders();
+        if (program) glDeleteProgram(program);
+        throw;
+    }
+    delete_shaders();
+    return program;
+}
+
+} // namespace starlet::gx::gl

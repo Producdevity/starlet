@@ -1,4 +1,5 @@
 #include "starlet/gx/gles/program_cache.hpp"
+#include "gl_util.hpp"
 
 #include <GLES3/gl32.h>
 #include <algorithm>
@@ -316,48 +317,16 @@ GlesProgramCacheStats GlesProgramCache::stats() const {
     return {hits_.load(), misses_.load(), rejected_.load(), stored_.load(), store_failures_.load()};
 }
 
-namespace {
-unsigned compile(GLenum kind, const std::string& source) {
-    const auto shader = glCreateShader(kind);
-    if (!shader) throw std::runtime_error("GLES shader allocation failed");
-    const char* text = source.c_str(); glShaderSource(shader, 1, &text, nullptr); glCompileShader(shader);
-    GLint ok = 0; glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[4096]{}; glGetShaderInfoLog(shader, sizeof log, nullptr, log); glDeleteShader(shader);
-        throw std::runtime_error(std::string("GLES shader: ") + log);
-    }
-    return shader;
-}
-} // namespace
-
 const ProgramWork& program_work() { return work; }
 
 unsigned link_program(const std::string& vertex_source, const std::string& fragment_source, GlesProgramCache& cache) {
     if (const auto cached = cache.load(vertex_source, fragment_source)) return cached;
     Timed timed{work.driver_ms};
     ++work.compiled;
-    GLuint vertex = 0, fragment = 0, program = 0;
-    try {
-        vertex = compile(GL_VERTEX_SHADER, vertex_source);
-        fragment = compile(GL_FRAGMENT_SHADER, fragment_source);
-        program = glCreateProgram();
-        if (!program) throw std::runtime_error("GLES program allocation failed");
-        glAttachShader(program, vertex); glAttachShader(program, fragment);
-        cache.prepare(program); glLinkProgram(program);
-        GLint ok = 0; glGetProgramiv(program, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[4096]{}; glGetProgramInfoLog(program, sizeof log, nullptr, log);
-            throw std::runtime_error(std::string("GLES link: ") + log);
-        }
-        glDeleteShader(vertex); glDeleteShader(fragment);
-        cache.store(program, vertex_source, fragment_source);
-        return program;
-    } catch (...) {
-        if (vertex) glDeleteShader(vertex);
-        if (fragment) glDeleteShader(fragment);
-        if (program) glDeleteProgram(program);
-        throw;
-    }
+    const auto program = gl::link_shaders({{GL_VERTEX_SHADER, vertex_source}, {GL_FRAGMENT_SHADER, fragment_source}},
+                                          [&](GLuint name) { cache.prepare(name); });
+    cache.store(program, vertex_source, fragment_source);
+    return program;
 }
 
 } // namespace starlet::gx
