@@ -176,9 +176,8 @@ from the Super Mario Galaxy port's platform layer. Malformed input throws `starl
 values, native pointers and C linkage, so a game's calls bind by name. A port's decompilation
 declares the same types; it includes Starlet's header first with `STARLET_SDK_TYPES_ONLY` and
 asserts at compile time that its own `AXVPB`, `AXPB`, `AX_AUX_DATA`, `NANDFileInfo`,
-`NANDCommandBlock`, `NANDBanner`, `CARDFileInfo`, `CARDStat` and THP types match (`os.h`'s
-`check_layouts.hpp`). Include the NAND header before the port's own: the SDK defines the `NAND_*`
-constants as macros.
+`NANDCommandBlock`, `NANDBanner`, `CARDFileInfo`, `CARDStat` and THP types match. Include the NAND
+header before the port's own: the SDK defines the `NAND_*` constants as macros.
 
 `starlet/compat/*.h` let game code written for Metrowerks and Gekko compile on AArch64.
 

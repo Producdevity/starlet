@@ -1,4 +1,5 @@
 #include "starlet/host/quit.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <SDL.h>
 
@@ -6,10 +7,6 @@
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
-
-#ifdef __linux__
-#include <pthread.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,14 +62,6 @@ void handle_signal(int signal) {
     const int saved = errno;
     request(signal);
     errno = saved;
-}
-
-void name_thread(const char* name) {
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), name);
-#else
-    (void)name;
-#endif
 }
 
 void wait_on_pipe(int timeout_ms) {
@@ -154,7 +143,7 @@ void exit_after_quit(std::chrono::milliseconds grace) {
     if (watching.exchange(true)) return;
     wake_read_fd();
     std::thread([grace] {
-        name_thread("starlet-quit");
+        os::name_thread("starlet-quit");
         wait_for_quit();
         std::this_thread::sleep_for(grace);
         exit_now(0);

@@ -1,6 +1,7 @@
 #include "async_interrupts.hpp"
 
 #include "fiber.hpp"
+#include "tsan.hpp"
 #include "starlet/os/crash_report.hpp"
 #include "starlet/os/guest_cpu.hpp"
 #include "starlet/os/host_allocation.hpp"
@@ -23,17 +24,9 @@
 #include <mutex>
 #include <thread>
 
-#if defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define STARLET_ASYNC_TSAN 1
-#endif
-#endif
-#if defined(__SANITIZE_THREAD__)
-#define STARLET_ASYNC_TSAN 1
-#endif
 // TSan delays signal handlers but keeps the original context, so the frame check would pass for
 // code that is no longer running.
-#if defined(__aarch64__) && defined(__linux__) && !defined(STARLET_ASYNC_TSAN)
+#if defined(__aarch64__) && defined(__linux__) && !defined(STARLET_TSAN)
 #define STARLET_ASYNC_INTERRUPTS 1
 #endif
 

@@ -1,12 +1,9 @@
 #include "starlet/host/audio_output.hpp"
 
 #include "audio_ring.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <SDL.h>
-
-#ifdef __linux__
-#include <pthread.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -27,14 +24,6 @@ using Clock = std::chrono::steady_clock;
 
 constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
 constexpr unsigned alsa_log_tick = 600;  // 3 s into a pull output
-
-void name_thread(const char* name) {
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), name);
-#else
-    (void)name;
-#endif
-}
 
 enum class Mode { closed, pull, push };
 
@@ -181,7 +170,7 @@ struct AudioOutput::Impl {
     }
 
     void probe_thread() noexcept {
-        name_thread("starlet-aprobe");
+        os::name_thread("starlet-aprobe");
         std::FILE* file = std::fopen(probe.path.c_str(), "wb");
         if (!file) std::fprintf(stderr, "starlet: audio-probe: cannot write %s\n", probe.path.c_str());
         else write_wav_header(file, probe.rate, 0);
@@ -311,7 +300,7 @@ struct AudioOutput::Impl {
     // Pulls one 5 ms slice per tick. The queued slices absorb drift between the device's clock and
     // the host's.
     void feed() noexcept {
-        name_thread("starlet-audio");
+        os::name_thread("starlet-audio");
         SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
         const std::size_t size = rate / 200;
         const std::size_t high = device_frames.load() + 8 * size;
@@ -346,7 +335,7 @@ struct AudioOutput::Impl {
     }
 
     void silent_clock() noexcept {
-        name_thread("starlet-silence");
+        os::name_thread("starlet-silence");
         const std::size_t size = rate / 200;
         std::vector<std::int16_t> buffer(size * 2);
         const auto period = std::chrono::nanoseconds(std::uint64_t(size) * 1000000000u / rate);

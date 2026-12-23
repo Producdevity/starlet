@@ -89,7 +89,6 @@ std::uint64_t thread_cpu_us() {
     return std::uint64_t(t.tv_sec) * 1000000u + std::uint64_t(t.tv_nsec) / 1000u;
 }
 
-std::atomic<bool> in_handler{false};
 
 std::uint64_t monotonic_ns() {
     timespec t{};
@@ -224,7 +223,6 @@ void switch_away(std::unique_lock<std::mutex>& lock) {
 // Runs the pending handlers on the running thread, as the console's CPU does.
 void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     handling_in_place = true;
-    in_handler.store(true, std::memory_order_relaxed);
     const bool enabled = g->interrupts;
     while (!pending.empty()) {
         auto handler = next_handler();
@@ -238,7 +236,6 @@ void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     }
     dequeue(&interrupt_guest);
     g->interrupts = enabled;
-    in_handler.store(false, std::memory_order_relaxed);
     handling_in_place = false;
 }
 
@@ -294,7 +291,6 @@ Guest* guest_of(OSThread* thread) {
     free_exited();
     trace_resume(&interrupt_guest);
     for (;;) {
-        in_handler.store(true, std::memory_order_relaxed);
         while (!pending.empty()) {
             auto handler = next_handler();
             interrupt_guest.interrupts = false;
@@ -302,7 +298,6 @@ Guest* guest_of(OSThread* thread) {
             handler();
             lock.lock();
         }
-        in_handler.store(false, std::memory_order_relaxed);
         trace_release(&interrupt_guest);
         running = nullptr;
         Guest* next = take_next();
@@ -628,7 +623,6 @@ BOOL OSCreateThread(OSThread* thread, OSThreadStartFunction func, void* param, v
     if (stack && stackSize >= sizeof(u32)) *thread->stackEnd = OS_THREAD_STACK_MAGIC;
     thread->error = 0;
     thread->specific[0] = thread->specific[1] = nullptr;
-    host_allocation_scope host_;
     std::lock_guard<std::mutex> lock(scheduler);
     guests[thread] = g;
     start_fiber(g, stackSize);

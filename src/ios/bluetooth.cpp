@@ -205,7 +205,7 @@ private:
     std::uint32_t report_run_ = 0;   // a tick from an earlier run stops
 
     std::uint8_t mode_ = kInButtons, leds_ = 0;
-    bool continuous_ = false, ir_ = false, speaker_ = false, mute_ = false;
+    bool continuous_ = false, ir_ = false, speaker_ = false;
     std::uint16_t last_buttons_ = 0xFFFF;
     std::uint32_t shake_phase_ = 0;
     std::array<std::uint8_t, 0x1700> eeprom_ = initial_eeprom();
@@ -741,7 +741,7 @@ private:
             break;
         case kOutIrEnable: case kOutIrEnable2: ir_ = d[0] & 0x04; if (wants_ack) ack(id); break;
         case kOutSpeakerEnable: speaker_ = d[0] & 0x04; if (wants_ack) ack(id); break;
-        case kOutSpeakerMute: mute_ = d[0] & 0x04; if (wants_ack) ack(id); break;
+        case kOutSpeakerMute: if (wants_ack) ack(id); break;
         case kOutStatusRequest: status_report(); break;
         case kOutWriteMemory: if (size >= 21) write_memory(d); break;
         case kOutReadMemory: if (size >= 6) read_memory(d); break;
