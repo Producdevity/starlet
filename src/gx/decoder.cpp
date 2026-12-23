@@ -27,8 +27,9 @@ std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) |
            (std::uint32_t{p[2]} << 8) | p[3];
 }
-// 0x00, 0x10 and 0x20 select and clear the performance counters (GXSetVCacheMetric,
-// GXClearVCacheMetric, GXSetGPMetric): stored, no effect on drawing.
+constexpr std::uint8_t bp_load_tlut = 0x65, bp_invalidate_textures = 0x66, bp_write_mask = 0xfe;
+
+// 0x00, 0x10 and 0x20 control the performance counters and do not affect drawing.
 bool supported_cp(std::uint8_t address) {
     return address == 0x00 || address == 0x10 || address == 0x20 || address == 0x30 || address == 0x40 ||
            address == 0x50 || address == 0x60 ||
@@ -64,8 +65,7 @@ Decoder::Decoder(MemoryReader& memory, CommandSink& sink, Limits limits, EfbLayo
     fast_xf_ = !limits_.host_opcodes.test(0x10) && limits_.max_command_bytes >= 69;
     for (unsigned a = 0; a < 256; ++a) {
         notify_bp_[a] = sink.observes_bp(static_cast<std::uint8_t>(a));
-        // TLUT loads, texture-cache invalidation and the mask need apply_bp.
-        const bool special = a == 0x65 || a == 0x66 || a == 0xfe;
+        const bool special = a == bp_load_tlut || a == bp_invalidate_textures || a == bp_write_mask;
         const bool stream = !limits_.host_opcodes.test(0x61);
         if (stream && limits_.dropped_bp.test(a)) fast_bp_[a] = FastBp::dropped;
         else if (stream && !limits_.filtered_bp.test(a) && !special) fast_bp_[a] = notify_bp_[a] ? FastBp::observed : FastBp::plain;
@@ -82,7 +82,7 @@ bool Decoder::fail(Error error, const char* message) {
 
 void Decoder::latch_exception() noexcept {
     if (status_) {
-        // Allocation failure must not trigger another allocation while unwinding.
+        // No message: the exception may be a failed allocation.
         status_.error = Error::processing_exception;
         status_.message.clear();
     }
@@ -128,11 +128,10 @@ bool Decoder::load_palette(std::uint32_t control) {
 bool Decoder::apply_bp(std::uint32_t word) {
     const auto address = static_cast<std::uint8_t>(word >> 24);
     const auto value = word & 0xffffff;
-    // Rewriting an unchanged register leaves the revisions alone; TLUT loads and
-    // texture-cache invalidation are operations even when the value repeats.
-    bool changed = address == 0x65 || address == 0x66;
+    // These act even when the value repeats.
+    bool changed = address == bp_load_tlut || address == bp_invalidate_textures;
     bool color_register = false;
-    if (address == 0xfe) {
+    if (address == bp_write_mask) {
         changed |= state_.bp_mask_ != value;
         state_.bp_mask_ = value;
         state_.bp_[address] = value;
@@ -142,7 +141,7 @@ bool Decoder::apply_bp(std::uint32_t word) {
             ((merged ^ state_.bp_[address]) & 0x800000)) {
             return fail(Error::unsupported_register, "partially masked TEV bank switch is unsupported");
         }
-        if (address == 0x65 && !load_palette(merged)) {
+        if (address == bp_load_tlut && !load_palette(merged)) {
             return false;
         }
         changed |= state_.bp_[address] != merged || state_.bp_mask_ != 0xffffff;
@@ -152,7 +151,7 @@ bool Decoder::apply_bp(std::uint32_t word) {
             color_register = !(merged & 0x800000) && state_.bp_mask_ == 0xffffff;
         }
         state_.bp_mask_ = 0xffffff;
-        state_.bp_[0xfe] = state_.bp_mask_;
+        state_.bp_[bp_write_mask] = state_.bp_mask_;
     }
     if (changed) {
         state_.mark_bp(address);
@@ -184,10 +183,10 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
     if (!charge_list(size, depth, budget)) return false;
     ++counts_.lists;
     counts_.list_bytes += size;
-    // A list's commands are stream commands, also when an injected call runs it.
+    // A list's commands are stream commands even when inject called it.
     struct Stream { bool& injecting; bool was = injecting; ~Stream() { injecting = was; } } stream{injecting_};
     injecting_ = false;
-    // Canonical list memory is parsed in place, so draws name the source bytes.
+    // Parsed in place, so that draw_source and native_generation recognise the bytes.
     if (size) if (const auto borrowed = memory_.begin_borrow(address, size); borrowed.data) {
         struct End { MemoryReader& memory; ~End() { memory.end_borrow(); } } end{memory_};
         return parse_list(borrowed, depth, budget);
@@ -199,9 +198,8 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
     return parse_list({bytes.data(), bytes.size()}, depth, budget);
 }
 
-// NOP runs, plain BP and CP writes and XF matrix-memory writes, applied with the general
-// path's effects. A stream command (depth 0) also charges its bytes; a list's bytes were
-// charged when the list was called. Anything else, or a limit, is left to the general path.
+// Applies the most common commands with command()'s effects and leaves the rest to it. A list's bytes
+// were charged when it was called, so only stream commands (depth 0) charge theirs.
 Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining, unsigned depth, Budget& budget,
                                     std::size_t& consumed) {
     const bool stream = depth == 0;
@@ -233,7 +231,7 @@ Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining
                 if (!status_) return Fast::failed;
             }
         } while (run < most && p[run * 5] == 0x61 && fast_bp_[p[run * 5 + 1]] != FastBp::none);
-        // BP notifications cannot inject commands. A filter can, so it ends the run.
+        // bp_write cannot inject commands, so the budget can be charged after the run.
         budget.commands += run;
         if (stream) budget.bytes += run * 5;
         consumed = run * 5;
@@ -306,8 +304,8 @@ void Decoder::apply_xf(std::size_t address, const std::uint8_t* words, std::size
     }
     for (std::size_t i = memory_words; i < count; ++i) {
         const auto word = be32(words + i * 4);
-        // Indexed draws latch their last vertex's matrix indices without touching
-        // the register image, so a rewrite of the same value still restores them.
+        // Indexed draws change matrix_indices_ but not the register image, so rewriting the same value
+        // still has an effect.
         if (address + i == 0x1018 || address + i == 0x1019) {
             const unsigned first = address + i == 0x1018 ? 0 : 5;
             const unsigned latch_count = first == 0 ? 5 : 4;
@@ -326,7 +324,7 @@ void Decoder::apply_xf(std::size_t address, const std::uint8_t* words, std::size
         state_.mark_xf(address + i);
         xf[i] = word;
     }
-    // Programs key on the GX_PTIDENTITY rows, so writes there act on registers too.
+    // Shader programs depend on the GX_PTIDENTITY rows, so these writes count as register changes.
     if (memory_changed && address < 0x600 && address + count > 0x5f4) register_changed = true;
     if (memory_changed || register_changed) ++state_.revision_;
     if (memory_changed) {
@@ -649,7 +647,6 @@ Status Decoder::feed(ByteView bytes) try {
     struct Guard { bool& active; Budget*& budget; ~Guard() { active = false; budget = nullptr; } } guard{feeding_, budget_};
     std::size_t offset = 0;
     while (offset < bytes.size || !pending_.empty()) {
-        // A buffered command's size is fixed by bytes already received; parse once it can be complete.
         if (!pending_.empty() && pending_required_ > pending_.size() + (bytes.size - offset)) {
             pending_.insert(pending_.end(), bytes.data + offset, bytes.data + bytes.size);
             break;
@@ -737,7 +734,7 @@ Status Decoder::inject(ByteView bytes) try {
 
 Status Decoder::load_tlut(std::uint32_t control, ByteView palette) {
     STARLET_GX_TRACE_DECODER(trace::Op::load_tlut, palette, control);
-    const std::uint8_t command[5] = {0x61, 0x65, static_cast<std::uint8_t>(control >> 16), static_cast<std::uint8_t>(control >> 8),
+    const std::uint8_t command[5] = {0x61, bp_load_tlut, static_cast<std::uint8_t>(control >> 16), static_cast<std::uint8_t>(control >> 8),
                                      static_cast<std::uint8_t>(control)};
     struct Guard {
         const ByteView*& source;

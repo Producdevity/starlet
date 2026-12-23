@@ -15,40 +15,36 @@
 #include <string>
 #include <vector>
 
-// GX trace files: one recorded stretch of a game's GX work, replayable without the game
-// (tools/replay). Little-endian, written and read on the same pointer width.
+// The GX trace file format; see docs/Replay-traces.md. Little-endian.
 namespace starlet::gx::trace {
 
 constexpr char magic[8] = {'S', 'T', 'L', 'T', 'R', 'A', 'C', 'E'};
 constexpr std::uint32_t version = 1;
 
-// Address spaces of recorded memory. canonical: copy, view and borrow results, and the
-// destinations of renderer calls; raw: array_view bytes as stored; xf: copy_indexed_xf results.
+// canonical: copy, view and borrow results and renderer destinations. raw: array_view bytes as stored.
+// xf: copy_indexed_xf results.
 enum class Space : std::uint8_t { canonical, raw, xf };
 
 enum class Op : std::uint8_t {
-    // Memory, written before the call that read it.
+    // Written before the call that read the memory.
     mem = 1,        // space, address, size, bytes
-    fail = 2,       // space, address, size: the read failed
-    array = 3,      // address, size, native_unit, host_order: array_view result
-    state = 10,     // decoder state the following calls start from
+    fail = 2,       // space, address, size of a failed read
+    array = 3,      // address, size, native_unit, host_order of an array_view
+    state = 10,     // The decoder state before the calls that follow.
     // Decoder calls, each closed by call_end after the events it caused.
     feed = 20, extend = 21, finish = 22, call_list = 23, inject = 24, texture_extent = 25, load_tlut = 26, recover = 27,
     call_end = 29,  // error, bool result
     // Sink callbacks during a decoder call, each closed by sink_end.
     sink_draw = 30, sink_bp = 31, sink_invalidate = 32, sink_host = 33, sink_filter = 34,
     sink_end = 39,
-    // Renderer calls.
     draw_direct = 40, draw = 41, clear = 42, clear_efb = 43, begin_offscreen = 44, end_offscreen = 45,
     begin_bloom = 46, end_bloom = 47, copy_display = 48, copy_texture = 49, copy_known = 50, write_back = 51,
     land_write_backs = 52, release_resident = 53, dma_read = 54, dma_write = 55, wait_until_idle = 56,
     peek_depth = 57, peek_color = 58, snapshot = 59, wait_snapshot = 60, select_snapshot = 61,
     release_snapshot = 62, retain_snapshot = 63, release_snapshots = 64, request_depth = 65, wait_depth = 66,
     release_depth = 67, frames_in_flight = 68, present_into = 69,
-    // Frame boundaries.
     present_framebuffer = 70, present = 71, end_frame = 72,
-    // Draws of captured packets (GlesRenderer::draw(DrawPacket), draw_batch): not replayable.
-    packet_draw = 73,
+    packet_draw = 73, // A draw of a DrawPacket; cannot be replayed.
     fill_by_alpha = 74,
     end = 99,
 };
@@ -73,7 +69,7 @@ private:
     std::vector<std::uint8_t>& out_;
 };
 
-// Sequential reader over a FILE (a trace file or a decompressing pipe).
+// file may be a pipe, so it only reads forward.
 class Reader {
 public:
     explicit Reader(std::FILE* file) : file_(file) {}
@@ -181,7 +177,7 @@ inline void get(Reader& r, EfbBloom& b) {
 inline void put(Writer& w, const EfbAlphaFill& f) { w.raw(f.color.data(), 4); w.u8(f.threshold); }
 inline void get(Reader& r, EfbAlphaFill& f) { for (auto& c : f.color) c = r.u8(); f.threshold = r.u8(); }
 
-// The renderer settings a replay needs; program caches and background builds stay off there.
+// Leaves out the settings a replay chooses itself, such as program caches.
 inline void put(Writer& w, const GlesLimits& l) {
     w.i32(l.efb.height); w.i32(l.aspect_width); w.i32(l.aspect_height);
     w.u64(l.texture_bytes); w.u64(l.programs); w.u64(l.textures);
@@ -230,7 +226,7 @@ inline void get(Reader& r, Limits& l) {
     get_bits(r, l.host_opcodes); get_bits(r, l.filtered_bp); get_bits(r, l.dropped_bp);
 }
 
-// Trace header, after the magic and version.
+// Follows the magic and version.
 struct Header {
     GlesLimits renderer;
     Limits decoder;
@@ -252,7 +248,7 @@ inline void get(Reader& r, Header& h) {
 } // namespace starlet::gx::trace
 
 namespace starlet::gx {
-// Saves and restores a decoder's register state and partial command (trace/access.cpp).
+// A decoder's state and its unfinished command.
 struct TraceAccess {
     static void save(const Decoder&, trace::Writer&);
     static void load(Decoder&, trace::Reader&);

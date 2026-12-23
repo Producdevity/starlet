@@ -13,9 +13,9 @@ namespace {
 
 struct Config {
     std::string path, trigger, source;
-    std::vector<unsigned> starts; // Frame boundaries that start a recording, ascending.
+    std::vector<unsigned> starts; // Frame numbers, ascending.
     unsigned frames = 8;
-    // Several recordings are numbered: name-1.trace, name-2.trace.
+    // name-1.trace, name-2.trace, ...
     bool numbered() const { return starts.size() > 1 || !trigger.empty(); }
 };
 
@@ -87,7 +87,7 @@ Global& global() {
 }
 bool enabled() { return !global().config.path.empty(); }
 
-// The events of one outermost recorded call on a thread. Memory it read goes first.
+// The events of one outermost call on a thread; the memory it read is written first.
 struct Unit {
     int depth = 0;
     bool active = false;
@@ -99,9 +99,8 @@ thread_local DecoderTap* current_tap = nullptr;   // Inside one of this tap's si
 thread_local bool recorded_callback = false;      // That callback is recorded.
 thread_local int renderer_depth = 0;
 
-// The array element ranges the running recorded draw's indices reach, by array base address.
-// Readers may expose an array only while they serve a draw (array_view is empty before), so
-// the bytes are recorded when a consumer views the array.
+// The array ranges the current draw's indices reach. They are recorded when array_view is called,
+// because some readers have no view of an array outside a draw.
 struct DrawArrays {
     unsigned count = 0;
     std::uint32_t base[12];
@@ -135,7 +134,7 @@ void end_unit() {
     }
 }
 
-// Where memory events go: the running unit, or straight to the file outside one.
+// Adds a memory event to the current unit, or to the file outside one.
 template <class F> void memory_event(F&& f) {
     auto& g = global();
     std::lock_guard<std::mutex> lock(g.mutex);
@@ -152,8 +151,7 @@ template <class F> void memory_event(F&& f) {
     write_file(bytes);
 }
 
-// Caller holds the mutex. Emits the 64-byte chunk parts of [address, address + size) whose
-// contents changed since they were last recorded.
+// Caller holds the mutex. Writes the 64-byte chunks that changed since they were last recorded.
 void changed_memory(Writer& w, Space space, std::uint32_t address, const std::uint8_t* data, std::size_t size) {
     auto& g = global();
     std::size_t run = SIZE_MAX, i = 0;
@@ -198,13 +196,13 @@ void learn(const void* data, std::size_t size, std::uint32_t address) {
     std::lock_guard<std::mutex> lock(g.mutex);
     learn_locked(data, size, address);
 }
-// Caller holds the mutex: the canonical address of native bytes, from what reads and copies
-// showed of the reader's mapping; otherwise a private address above synthetic_base.
+// Caller holds the mutex. The canonical address of native bytes as learned from earlier reads and copies,
+// or else a made-up one above synthetic_base.
 std::uint32_t map_locked(const void* data, std::size_t size) {
     auto& g = global();
     const auto at = reinterpret_cast<std::uintptr_t>(data);
     auto it = g.pointers.upper_bound(at);
-    // A containing range among the nearest ones, else the nearest reader range's offset.
+    // Prefers a range that contains the bytes, then the offset from the nearest known range.
     std::uint64_t linear = ~std::uint64_t{0};
     for (unsigned n = 0; n < 64 && it != g.pointers.begin(); ++n) {
         --it;
@@ -308,7 +306,6 @@ struct DecoderTap {
         DecoderTap& tap_;
     };
 
-    // A sink callback: recorded inside a recorded decoder call, closed by sink_end.
     class Callback {
     public:
         template <class F> Callback(DecoderTap& tap, Op op, F&& arguments)
@@ -381,8 +378,7 @@ struct DecoderTap {
         }
 
     private:
-        // Array elements the draw's indices reach: consumers read them through array_view's
-        // pointer, which the reader never sees.
+        // Needed because consumers read arrays through array_view's pointer, unseen by the reader.
         static void index_ranges(const State& state, const Draw& draw, DrawArrays& out) {
             const auto& layout = draw.layout;
             const Attribute* attributes[12] = {&layout.position, &layout.normal, &layout.colors[0], &layout.colors[1]};
@@ -442,7 +438,7 @@ struct DecoderTap {
     Memory memory_;
     Sink sink_;
     int api_depth = 0;
-    bool call_recorded = false; // The running outermost decoder call is recorded.
+    bool call_recorded = false; // The current outermost decoder call is recorded.
 };
 
 DecoderTap* attach(Decoder* decoder, MemoryReader& memory, CommandSink& sink, const Limits& limits, EfbLayout efb) {
@@ -556,7 +552,7 @@ RendererCall::RendererCall(const GlesRenderer* renderer, Op op, const std::funct
         if (!g.main.load()) g.main.store(current_tap);
     }
     if (!unit.active || !g.recording.load(std::memory_order_relaxed)) return;
-    // Draws replay from their sink callback's state; one outside a recorded callback cannot.
+    // A replayed draw takes its state from its sink callback.
     if (draw && !recorded_callback) return;
     std::vector<std::uint8_t> encoded;
     Writer w(encoded);
@@ -590,7 +586,7 @@ RendererCall::~RendererCall() {
     }
     if (g.done || !g.main.load() || !g.renderer) return;
     if (!g.config.trigger.empty()) {
-        // Each appearance of the trigger file starts one recording; it is removed for the next.
+        // Removed so that creating it again starts another recording.
         if (access(g.config.trigger.c_str(), F_OK) != 0) return;
         unlink(g.config.trigger.c_str());
     } else if (g.recordings >= g.config.starts.size() || g.boundaries < g.config.starts[g.recordings]) {

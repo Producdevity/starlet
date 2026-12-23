@@ -12,13 +12,10 @@
 
 namespace starlet::gx {
 
-// Interleaved vertex record holding only the attributes present in a layout, in
-// the transform shader's input units: float position (XY layouts store Z=0),
-// float normal or NBT, normalized RGBA8 colors, float ST (S-only layouts store
-// T=0) and, when any matrix index is explicit, the three packed effective-row
-// words PN|TEX0|TEX1, TEX2..4, TEX5..7. Attributes are laid out in that order.
-// Batched streams instead hold eye-space positions and end with the four TEV
-// registers as signed 16-bit RGBA; append_stream_vertices never writes them.
+// An interleaved record of the attributes a layout has, in this order: float position (Z 0 for XY),
+// float normal or NBT, RGBA8 colours, float ST (T 0 for S only), matrix rows as three words
+// (PN|TEX0|TEX1, TEX2-4, TEX5-7), and the TEV registers as signed 16-bit RGBA. Only batched streams,
+// whose positions are in eye space, have registers; append_stream_vertices does not write them.
 struct StreamFormat {
     std::uint8_t normal_vectors = 0; // 0, 1 (N) or 3 (NBT).
     std::uint8_t colors = 0;         // Bit per color channel.
@@ -27,7 +24,7 @@ struct StreamFormat {
     bool registers = false;
     std::uint16_t stride = 12;
     std::uint16_t normal_offset() const { return 12; }
-    // The leading position and normal, the attributes CPU skinning rewrites.
+    // Position and normal, the attributes CPU skinning rewrites.
     std::uint16_t moving_stride() const { return static_cast<std::uint16_t>(12 + normal_vectors * 12); }
     std::uint16_t color_offset(unsigned channel) const;
     std::uint16_t texcoord_offset(unsigned coordinate) const;
@@ -47,7 +44,7 @@ public:
     void apply(const float position[3], float out[3]) const {
 #if defined(__aarch64__)
         if (!nonfinite_ && std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2])) {
-            // Preserve the scalar expression's fused-operation order.
+            // Fused in scalar()'s order, so both give the same bits.
             auto eye = vmulq_n_f32(columns_[1], position[1]);
             eye = vfmaq_n_f32(eye, columns_[0], position[0]);
             eye = vfmaq_n_f32(eye, columns_[2], position[2]);
@@ -67,16 +64,15 @@ private:
     bool nonfinite_ = false;
 #endif
 };
-// 2^-fraction for a five-bit GX dequantization field; equals ldexp(1, -fraction).
+// 2^-fraction.
 inline float fraction_scale(unsigned fraction) {
     const std::uint32_t bits = (127u - fraction) << 23;
     float scale;
     std::memcpy(&scale, &bits, sizeof scale);
     return scale;
 }
-// Effective PN/TEX matrix rows packed like the per-vertex words, for draws
-// whose layout carries no explicit matrix index; both name the normal matrix by its
-// full-form GXMatrices row (transform_normal_row) in the top byte of the first word.
+// The current matrix rows packed like the per-vertex words, for layouts without matrix indices. The
+// top byte of the first word is the normal matrix's (transform_normal_row).
 std::array<std::uint32_t, 3> stream_matrix_latches(const State&);
 
 struct StreamResult {
@@ -86,44 +82,39 @@ struct StreamResult {
     std::uint32_t vertices = 0, indices = 0;
     explicit operator bool() const { return error == VertexError::none; }
 };
-// Byte ranges of each indexed array a load consumed, relative to its CP base.
+// The bytes a load read from each indexed array, relative to its CP base.
 struct StreamArraySpans {
-    // native_unit is the word width read in place; host_order copies MemoryArrayView's.
     struct Span { std::size_t first = 0, end = 0; std::uint8_t native_unit = 0; bool host_order = false; };
     std::array<Span, 12> arrays{};
     // False when an element was read through MemoryReader::copy instead of a view.
     bool viewed = true;
 };
-// Synchronous inside CommandSink::draw, with the same source contract as
-// capture_vertices and bit-identical attribute values. Appends draw.vertex_count
-// records (disabled vertices keep zeroed slots) and triangle-list indices offset
-// by first_index. Fully disabled primitives are dropped; partially disabled ones,
-// lines and points are rejected. On failure both outputs are restored.
+// Call inside CommandSink::draw. Appends one record per vertex, zeroed for disabled ones, and
+// triangle-list indices counted from first_index. Lines, points and partially disabled primitives are
+// errors; a failure leaves both vectors as they were.
 StreamResult append_stream_vertices(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                     std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
                                     std::uint32_t first_index, StreamArraySpans* spans = nullptr, std::array<float, 6>* bounds = nullptr);
-// The same records for a GX line or point draw, without indices; the caller expands
-// them (gx_line_point.hpp). Index-disabled vertices are rejected.
+// The same records for a line or point draw, for expand_lines_points. Disabled vertices are errors.
 StreamResult append_stream_records(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                    std::vector<std::uint8_t>& vertices);
 
-// Converted columns for one unchanged display-list payload and vertex layout. Array
-// bases may move; callers must discard this object when the payload or layout changes.
+// Converted geometry of one display list and vertex layout. The array bases may change between
+// updates; discard the object when the list or the layout changes.
 class StreamGeometry {
 public:
     StreamResult update(const State&, const Draw&, MemoryReader&, const StreamFormat&);
-    // Whole records; gathers the positions and normals of later updates first.
+    // Whole records. Copies in the positions and normals of later updates first.
     const std::vector<std::uint8_t>& vertices();
-    // The records' leading positions and normals alone, StreamFormat::moving_stride() bytes each.
+    // The positions and normals alone, StreamFormat::moving_stride() bytes per record.
     const std::vector<std::uint8_t>& moving() const { return moving_; }
     const std::vector<std::uint32_t>& indices() const { return indices_; }
     std::uint16_t changed_columns() const { return changed_; }
     const std::array<float, 6>& position_bounds() const { return bounds_; }
     std::size_t bytes() const;
-    // False while a consumed array may hold bytes the conversion did not read: the next update
-    // converts it again.
+    // False when an array may have changed during its conversion; the next update converts it again.
     bool settled() const;
-    // Debug text: each consumed array's snapshot against the bytes in memory now.
+    // Debug text comparing each array's snapshot with memory.
     std::string describe_sources(const State&, MemoryReader&) const;
 private:
     struct Array {

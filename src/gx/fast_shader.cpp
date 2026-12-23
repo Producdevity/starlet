@@ -20,7 +20,7 @@ std::string number(float value) {
     if (s.find_first_of(".e") == std::string::npos) s += ".0";
     return s;
 }
-// GX fractional constants: 1, 7/8 ... 1/8 in 8-bit codes.
+// 1, 7/8, ... 1/8 in 8-bit codes.
 float fraction(unsigned index) { return float(index ? 256 - index * 32 : 255) / 255.0f; }
 std::string konst(const TevKonstSelection& k, bool alpha) {
     if (k.kind == TevKonstKind::fraction) return alpha ? number(fraction(k.index)) : "vec3(" + number(fraction(k.index)) + ")";
@@ -52,7 +52,6 @@ std::string alpha_input(TevAlphaInput input) {
     default: return "0.0";
     }
 }
-// a, b and c are 8-bit operands; d keeps the signed 11-bit register range.
 std::string linear(const std::string& a, const std::string& b, const std::string& c, const std::string& d,
                    TevOperation op, TevBias bias, TevScale scale) {
     std::string mix = "mix(" + a + "," + b + "," + c + ")";
@@ -80,11 +79,10 @@ std::string alpha_test(TevCompare op, unsigned index) {
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
     const unsigned fog_type = fog & 7;
     std::ostringstream f;
-    // Depths behind the B plane are fully fogged, as the hardware's divide saturates.
+    // The max gives full fog behind the B plane, where the hardware's division saturates.
     f << "    highp float fogDepth=" << (fog & 8 ? "uGxFog.x*" + z
                                            : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)") << ";\n";
-    // Range adjustment: sample i is the factor (i+1)*32 pixels from the center (GXInitFogAdjTable);
-    // the hardware interpolates two samples, and the factor is 1 at the center itself.
+    // Table entry i is the factor (i + 1) * 32 pixels from the center (GXInitFogAdjTable), where it is 1.
     if (fog & 16)
         f << "    highp float fogStep=min(abs(gl_FragCoord.x-uGxFogCenter)/32.0,10.0);\n    int fogIndex=int(fogStep);\n"
              "    highp float fogBelow=fogIndex==0?1.0:uGxFogTable[min(fogIndex-1,9)];\n"
@@ -115,7 +113,6 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     for (unsigned i = 0; i < 4; ++i) if (indirect.lookup_mask & (1u << i)) coordinates |= 1u << indirect.lookups[i].coordinate;
     for (unsigned i = 0; i < 8; ++i)
         if (coordinates & (1u << i)) f << "in highp " << ((affine >> i) & 1 ? "vec2" : "vec3") << " gx_tex" << i << ";\n";
-    // The coordinate in texel-independent units: divided by q unless it is affine.
     const auto uv_of = [&](unsigned c) {
         const auto t = "gx_tex" + std::to_string(c);
         return (affine >> c) & 1 ? t : "(" + t + ".xy/" + t + ".z)";
@@ -126,10 +123,10 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     f << "uniform vec4 uGxTevKonst[4];\nuniform highp ivec2 uGxTevAlphaRef;\n"
          "uniform highp vec2 uGxCoordinateScale[16];\n";
     if (biased_maps) f << "uniform float uGxSamplerBias[8];\n";
-    // x: the constant, y: keep TEV alpha, z: blend source factor applied here (1: a, 2: 1-a).
+    // The constant alpha, GlesRasterPlan::tev_alpha and GlesRasterPlan::premultiply.
     if (constant_alpha) f << "uniform vec3 uGxConstantAlpha;\n";
     const unsigned fog_type = fog & 7;
-    // The Z texture's Z feeds the depth test and fog. Its texel is the last stage's raw lookup.
+    // The Z texel is the last stage's lookup before its swap.
     const bool z_code = z_texture.op && (z_texture.depth || fog_type);
     const auto z_glsl = z_code ? z_texture_glsl(z_texture, "gxZLookup") : ZTextureGlsl{};
     f << z_glsl.globals;
@@ -139,9 +136,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     if (indirect_coordinates(indirect)) f << "uniform highp vec2 uGxImageSize[16];\n";
     if (indirect.lookup_mask) f << "uniform highp vec4 uGxIndirectScale[4];\n"
                                    "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset_glsl();
-    // GX reads a register's low 8 bits as an a, b or c operand and as the final output, so
-    // k/255 becomes (k&255)/255 (Super Mario Galaxy cuts Mario's eye holes with wrapped alphas). Exact on
-    // [0,1]; the offset absorbs mediump rounding of k/255.
+    // GX uses only a register's low 8 bits as an A, B or C operand and as output, and Super Mario Galaxy
+    // relies on the wrapping. gxLow8 turns k/255 into (k&255)/255; 0.5/256 absorbs mediump rounding.
     f << "layout(location=0) out vec4 gxFragmentColor;\n"
          "vec4 gxLow8(vec4 v) { return v-floor(v*(255.0/256.0)+(0.5/256.0))*(256.0/255.0); }\nvoid main() {\n";
     f << z_glsl.reference;
@@ -161,10 +157,9 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     for (unsigned i = 0; i < 4; ++i)
         f << "    vec4 r" << i << "=" << (batched ? "gx_register" + std::to_string(i) : "uGxTevRegisters[" + std::to_string(i) + "]") << ";\n";
     f << "    vec4 l0,l1,l2,l3;\n";
-    // Whether lN holds the low 8 bits of rN's current value.
+    // Whether l<n> holds gxLow8 of the current r<n>.
     std::array<bool, 4> low_current{};
-    // Registers loaded within 0..255 or written by a clamping stage hold [0,1], as textures,
-    // rasterized colours and constants always do; only other operands need their low 8 bits.
+    // Registers known to hold 0..1, which need no gxLow8.
     std::array<bool, 4> unit_color{}, unit_alpha{};
     for (unsigned i = 0; i < 4; ++i) {
         unit_color[i] = !(wide_registers & (1u << (2 * i)));
@@ -252,7 +247,7 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     }
     const char* logic[] = {" && ", " || ", " != ", " == "};
     const bool test = fast_alpha_test(tev);
-    // The last stage's results leave the TEV, whichever registers it wrote.
+    // GX outputs the registers the last stage wrote.
     const auto& last = tev.stages[tev.stage_count - 1];
     const unsigned rgb = code(last.color.destination), alpha = code(last.alpha.destination);
     const auto output = [&](unsigned reg, bool unit) { return unit ? "r" + std::to_string(reg) : "gxLow8(r" + std::to_string(reg) + ")"; };

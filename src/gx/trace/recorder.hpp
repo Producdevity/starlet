@@ -1,7 +1,6 @@
 #pragma once
 
-// Hooks of the GX trace recorder, compiled only with STARLET_GX_TRACE (CMake option
-// STARLET_GX_TRACE). Without it the macros below expand to nothing.
+// The CMake option STARLET_GX_TRACE turns these hooks on.
 
 #if defined(STARLET_GX_TRACE)
 
@@ -21,7 +20,7 @@ void detach(DecoderTap*);
 MemoryReader& memory(DecoderTap&);
 CommandSink& sink(DecoderTap&);
 
-// One public decoder call: recorded when it is the outermost call on a recording decoder.
+// Records a public decoder call unless it is nested in another one.
 class DecoderCall {
 public:
     DecoderCall(DecoderTap* tap, const Decoder& decoder, Op op, ByteView bytes = {}, std::uint32_t argument = 0);
@@ -36,22 +35,22 @@ private:
     bool recorded_ = false, result_ = false;
 };
 
-// Writes a renderer call's arguments; pointers become addresses in the canonical space.
+// Pointers become addresses in Space::canonical.
 class Encoder {
 public:
     explicit Encoder(Writer& w) : w(w) {}
     Writer& w;
     void pointer(const void* data, std::size_t size);
-    // The bytes at data also go into the trace as memory the call reads.
+    // Also records the bytes, as memory the call reads.
     void memory(const void* data, std::size_t size);
-    // A copy destination whose canonical address the caller names.
+    // A copy destination with a known address.
     void target(const void* data, std::size_t size, std::uint32_t address);
 };
 
 void renderer_created(const GlesRenderer*, const GlesLimits&);
 void renderer_destroyed(const GlesRenderer*);
 
-// One public renderer call: recorded when it is the outermost one on the traced renderer.
+// Records a public renderer call unless it is nested in another one.
 class RendererCall {
 public:
     RendererCall(const GlesRenderer* renderer, Op op, const std::function<void(Encoder&)>& arguments = {});

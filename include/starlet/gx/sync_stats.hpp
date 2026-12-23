@@ -4,13 +4,11 @@
 
 namespace starlet::gx::sync_stats {
 
-// Diagnostic counters of every point where one thread blocks on another, printed every 10 s
-// when STARLET_GX_SYNC_STATS=1. A cause is a string literal; the blocked thread is named at
-// the call. Everything is a no-op, one predictable branch, when the variable is unset.
+// STARLET_GX_SYNC_STATS=1 prints every 10 s how long threads wait for each other. Causes and tags are
+// string literals.
 bool enabled();
 
-// The cause a wait entered below attributes to. Set by the caller of a generic wait
-// (gpu drain, GL execute); the innermost one wins.
+// Names the cause of generic waits inside the scope; the innermost one wins.
 struct Context {
     explicit Context(const char* cause);
     ~Context();
@@ -20,7 +18,7 @@ struct Context {
 };
 const char* context(const char* fallback);
 
-// Measures the scope's wall time as blocked time of `cause` on the calling thread.
+// Counts the scope's wall time as waiting.
 struct Wait {
     explicit Wait(const char* cause);
     ~Wait();
@@ -30,8 +28,7 @@ struct Wait {
     long long start;
 };
 
-// Measures the scope's wall time and, separately, the part the calling thread did not spend on
-// the CPU ("<tag> blocked"): GL work that waits inside the driver.
+// Counts the scope's wall time and, as "<tag> blocked", the part off the CPU, such as driver waits.
 struct Task {
     explicit Task(const char* tag);
     ~Task();
@@ -41,13 +38,13 @@ struct Task {
     long long start, cpu;
 };
 
-// GL thread, after each swap: the interval since the previous one, counted by retraces (16.7 ms).
+// GL thread, after each swap: counts the interval since the last one in 16.7 ms retraces.
 void presented();
 
 void note(const char* cause, double ms);
-// A counted event (retrace, presentation) the report divides by; prints the report every 10 s.
+// Counts an event, and prints the report when it is due.
 void tick(const char* counter);
-// A line of state printed with each report (the frame-ahead setting in effect, for one).
+// A "name=value" line for each report; replaces the last one of that name.
 void state(const std::string& text);
 
 } // namespace starlet::gx::sync_stats

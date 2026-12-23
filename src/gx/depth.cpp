@@ -33,8 +33,8 @@ ZTextureGlsl z_texture_glsl(const ZTextureProgram& program, const std::string& t
     ZTextureGlsl glsl;
     if (!program.op) return glsl;
     glsl.globals = "uniform highp uint uGxZBias;\n";
-    // Z texels offset the reference Z at the centre of the 2x2 quad, without the per-pixel slopes
-    // (GX manual 8.10). EFB quads are window quads, as target heights are even.
+    // GX uses the Z at the centre of the 2x2 quad (GX manual 8.10). GL's quads line up with GX's because
+    // target heights are even.
     if (program.op == 1)
         glsl.reference =
             "    highp float gxZQuad=gl_FragCoord.z+dFdx(gl_FragCoord.z)*(floor(gl_FragCoord.x*0.5)*2.0+1.0-gl_FragCoord.x)"

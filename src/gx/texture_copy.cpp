@@ -13,7 +13,7 @@ unsigned copy_tile_width(unsigned format) { return format <= 1 || (format >= 7 &
 unsigned copy_tile_rows(unsigned format) { return format == 0 ? 8u : 4u; }
 unsigned intensity(const std::array<unsigned, 4>& c) { return (257 * c[0] + 504 * c[1] + 98 * c[2] + 16000) / 1000; }
 bool two_channel(unsigned format) { return format == 3 || format == 11 || format == 12; }
-// Depth copies split Z into high, middle and low bytes and encode them as R, G and B.
+// Depth copies encode Z's high, middle and low bytes as R, G and B.
 bool depth_format(unsigned format) { return format == 1 || format == 3 || format == 6 || (format >= 8 && format <= 12); }
 }
 std::size_t texture_copy_bytes(const TextureCopy& p) {
@@ -37,7 +37,7 @@ std::size_t texture_copy_bytes(const TextureCopy& p) {
     return std::size_t((height+rows-1)/rows-1)*p.stride+std::size_t((width+tile_width-1)/tile_width)*tile_bytes;
 }
 TextureCopyRows texture_copy_rows(const TextureCopy& p) {
-    texture_copy_bytes(p); // Rejects an invalid plan.
+    texture_copy_bytes(p); // Throws for an invalid plan.
     const auto tile_width = copy_tile_width(p.format), rows = copy_tile_rows(p.format);
     const auto bytes = std::size_t((p.destination_width()+tile_width-1)/tile_width)*(p.format == 6 ? 64u : 32u);
     return {std::size_t((p.destination_height()+int(rows)-1)/int(rows)), bytes, p.stride};
@@ -70,19 +70,16 @@ TextureCopy plan_texture_copy(const State& state, TextureCopyRegisters r, bool c
     p.clamp_top = r.command & 1;
     p.clamp_bottom = r.command & 2;
     p.strip = p.y >= p.efb.height;
-    // A rectangle reaching from the frame's rows into the rows below it reads both targets.
     p.split = !p.strip && p.y + p.height > p.efb.height && p.efb.height < EfbLayout::rows;
-    // A rectangle reaching past the EFB's right or bottom edge is cut to it, as Dolphin does;
-    // the destination keeps only the rows the cut rectangle covers.
-    // Pikmin 2's ShadowCylinder2 passes its bottom-right corner as the size.
+    // Cuts a rectangle that reaches past the EFB, as Dolphin does. Pikmin 2's ShadowCylinder2 passes its
+    // bottom-right corner as the size.
     {
         const int end_row = p.strip || p.split ? EfbLayout::rows : p.efb.height;
         if (p.x < EfbLayout::width && p.x + p.width > EfbLayout::width) p.width = EfbLayout::width - p.x;
         if (p.y < end_row && p.y + p.height > end_row) p.height = end_row - p.y;
         if (p.half_scale) { p.width &= ~1; p.height &= ~1; }
     }
-    // Rows below the frame take no filter: the blur's strips are written with it off, and the
-    // screen-wobble loops only copy one strip past the frame's last rows without reading it.
+    // Not applied below the frame; the copies seen there do not depend on it.
     if (p.strip) p.filter = {{0, 64, 0}};
     texture_copy_bytes(p);
     if (clear && p.strip) {
@@ -100,7 +97,7 @@ std::pair<int, int> texture_copy_filter_rows(const TextureCopy& p) {
     return {p.clamp_top ? p.y : std::max(p.y - 1, 0),
             p.clamp_bottom ? p.y + p.height - 1 : std::min(p.y + p.height, (p.split ? EfbLayout::rows : p.efb.height) - 1)};
 }
-// Weighted rows are shifted down by six; the sum keeps nine bits, then saturates.
+// The weighted sum keeps nine bits before it saturates.
 std::vector<std::uint8_t> filter_texture_copy(const TextureCopy& p, ByteView rows, int first) {
     const auto [top, bottom] = texture_copy_filter_rows(p);
     const auto row_bytes = std::size_t(p.width) * 4;

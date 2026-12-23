@@ -34,10 +34,8 @@ inline bool operator==(const TextureSampler& a, const TextureSampler& b) {
            a.edge_lod == b.edge_lod && a.bias_clamp == b.bias_clamp && a.anisotropy == b.anisotropy;
 }
 
-// The GX manuals specify CMPR storage, but not exact interpolation rounding or
-// transparent RGB. Explicit candidates use expanded RGB565 with integer floor:
-// S3TC uses thirds/transparent black; GX uses eighths/transparent average RGB.
-// Neither is proof of original-hardware precision.
+// The GX manuals leave CMPR's interpolation open. s3tc: thirds, transparent black. gx: eighths,
+// transparent average colour. Neither is verified on hardware.
 enum class TextureCmprModel : std::uint8_t { reject_unverified, s3tc_candidate_v1, gx_candidate_v1 };
 
 struct TextureDescriptor {
@@ -49,7 +47,7 @@ struct TextureDescriptor {
     TextureSampler sampler;
     TexturePaletteFormat palette_format = TexturePaletteFormat::ia8;
     std::size_t palette_offset = 0; // Relative to TMEM 0x80000; used only for CI.
-    // MODE0, MODE1, IMAGE0..3, TLUT. Cache layout is preserved, not emulated.
+    // MODE0, MODE1, IMAGE0..3, TLUT.
     std::array<std::uint32_t, 7> bp_words{};
 };
 inline bool operator==(const TextureDescriptor& a, const TextureDescriptor& b) {
@@ -62,21 +60,19 @@ struct TextureLevel {
     std::uint16_t height = 0;
     std::size_t source_offset = 0;
     std::size_t source_size = 0;
-    std::vector<std::uint8_t> rgba; // Row-major R,G,B,A; no tile padding or flip.
+    std::vector<std::uint8_t> rgba; // Top row first, without tile padding.
 };
 struct TexturePaletteChunk {
     std::uint16_t first_index = 0;
     std::array<std::uint8_t, 32> bytes{};
-    // Canonical State generation of the containing 512-byte palette block.
-    std::uint64_t generation = 0;
+    std::uint64_t generation = 0; // Of the PaletteBlock that holds it.
 };
 struct TextureLimits {
     // GX registers hold at most 1024; a host TextureExtent may go further.
     std::size_t max_dimension = 8192;
     std::size_t max_levels = 11;
     std::size_t max_source_bytes = 8 * 1024 * 1024;
-    // Peak object/vector payload including temporary source bytes; excludes
-    // allocator bookkeeping, bounded stack scratch, and caller-owned data.
+    // Peak during the capture, including temporary source bytes.
     std::size_t max_storage_bytes = 16 * 1024 * 1024;
 };
 enum class TextureError {
@@ -87,9 +83,8 @@ class TextureSnapshot;
 struct TextureResult;
 struct TextureCacheLimits { std::size_t bytes = 32 * 1024 * 1024, entries = 128; };
 struct TextureCacheStats { std::uint64_t hits = 0, misses = 0; std::size_t bytes = 0, entries = 0; };
-// Owner-thread cache of immutable decoded content. Exact source/TLUT bytes form
-// the key; addresses and sampler state do not. Evicted data can remain alive in
-// caller-owned packets, whose retention is bounded separately.
+// For one thread. The key is the source and TLUT bytes, without address or sampler state. Snapshots
+// keep evicted levels alive.
 class TextureCache {
 public:
     explicit TextureCache(TextureCacheLimits = {});
@@ -130,27 +125,20 @@ private:
     std::size_t storage_bytes_ = 0;
 };
 
-// Synchronous draw capture: state and memory must remain stable until return.
-// Reads original tiled big-endian GX bytes through address tokens, never native
-// pointers. Owns all visible mip texels and referenced 32-byte TLUT chunks.
-// Captures levels 0..ceil(max LOD), capped at 1x1; non-mip filters need only LOD0.
-// Failure publishes nothing; allocation/provider exceptions propagate. There is
-// an optional content cache. Callers bound retained snapshots and GPU resources.
-// TEV routing, SU coordinate scales, texgen/projection, filtering precision and
-// GX cache-invalidation/coherence are external. A GLES upload must preserve
-// each supplied level and sampler field or explicitly reject unsupported ones.
-// capture_texture's register decoding and rejection rules, without reading texels.
+// capture_texture's register decoding and checks, without reading texels.
 TextureResult describe_texture(const State&, std::uint8_t map, TextureCmprModel, TextureLimits, TextureDescriptor&);
-// RGBA8 of one big-endian TLUT entry, as capture_texture decodes indexed texels.
+// RGBA8 of one big-endian TLUT entry.
 std::array<std::uint8_t, 4> decode_palette_entry(TexturePaletteFormat, const std::uint8_t* entry);
-// Tiled source bytes of the first levels mip levels, as capture_texture reads them.
+// Source bytes of the first levels mip levels.
 std::size_t texture_source_bytes(const TextureDescriptor&, unsigned levels);
-// Texels across and down one tile of a format, and its source bytes; false for reserved formats.
+// A tile's size in texels and in source bytes; false for reserved formats.
 bool texture_tile(TextureFormat, unsigned& width, unsigned& height, unsigned& bytes);
-// RGBA8 of base-level rows [y, y + height) of a non-indexed texture, as capture_texture decodes them,
-// from the base level's source bytes; y is a whole number of tiles. False for indexed or reserved formats.
+// RGBA8 of base-level rows [y, y + height). source is the whole base level and y a multiple of the tile
+// height. False for indexed or reserved formats.
 bool decode_texture_rows(const TextureDescriptor&, TextureCmprModel, const std::uint8_t* source, unsigned y,
                          unsigned height, std::vector<std::uint8_t>& rgba);
+// Decodes levels 0 to ceil(max LOD), or level 0 alone without a mip filter. State and memory must not
+// change during the call.
 TextureResult capture_texture(const State&, std::uint8_t map, MemoryReader&,
                               TextureCmprModel = TextureCmprModel::reject_unverified,
                               TextureLimits = {}, TextureCache* = nullptr);

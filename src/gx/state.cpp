@@ -25,8 +25,8 @@ struct RegisterMapping {
     std::uint16_t program = 0xffff, draw = 0xffff;
     std::uint32_t mask = ~0u;
 };
-// GCC 12 to 14 zero the elements of a value-initialised constexpr array that follow its first modified
-// element instead of applying their default member initialisers, so each element is assigned its defaults.
+// GCC 12 to 14 can zero constexpr array elements instead of applying their default member initialisers, so
+// both mappings assign the defaults themselves.
 constexpr auto bp_mapping = [] {
     std::array<RegisterMapping, 256> result{};
     for (unsigned a = 0; a < result.size(); ++a) {
@@ -107,7 +107,7 @@ void State::program_bp(std::uint8_t address) const {
     const auto& mapping = bp_mapping[address];
     const auto value = bp_[address];
     if (address >= 0xe0 && address <= 0xe7) {
-        // Each bank keeps its own value, so both are read back whichever one the last write hit.
+        // A dirty bit does not say which bank was written.
         draw_word(address, tev_registers_[1][address - 0xe0]);
         draw_word(270 + address - 0xe0, tev_registers_[0][address - 0xe0]);
     } else if (mapping.draw != 0xffff) draw_word(mapping.draw, value);
@@ -122,7 +122,7 @@ void State::program_xf(std::uint16_t address) const {
 }
 
 namespace {
-// Lane l holds the sum of word * coefficient over indices congruent to l mod 4, in 32-bit arithmetic.
+// Lane l sums word * coefficient over the indices congruent to l mod 4.
 void weighted_lanes(const std::uint32_t* words, unsigned first, unsigned count, std::uint32_t* lanes) {
     std::uint32_t sums[4] = {};
     unsigned i = 0;
@@ -140,8 +140,6 @@ void weighted_lanes(const std::uint32_t* words, unsigned first, unsigned count, 
 }
 }
 
-// Every key word and hash from the register images: the same result as applying each changed
-// register, at a flat cost, for draws that follow many register writes.
 void State::rebuild_registers() const {
     static constexpr auto draw_mask = [] {
         std::array<std::uint32_t, 256> mask{};
@@ -192,7 +190,7 @@ void State::sync_dirty() const {
         bp_dirty_[w] = 0;
         count += __builtin_popcountll(bp[w]);
     }
-    // Past a handful of changes the flat rebuild is cheaper than updating each word.
+    // From here a full rebuild is cheaper than updating each word.
     if (count > 6) {
         xf_dirty_ = {};
         rebuild_registers();

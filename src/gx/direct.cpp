@@ -12,8 +12,7 @@ unsigned texture_filter(const State& state, unsigned map) { return (texture_mode
 }
 
 namespace {
-// Bit 2i: a colour component of TEV register i lies outside 0..255; bit 2i+1: its alpha
-// does. Only those registers need the fast program's 8-bit operand wrap.
+// See fast_fragment_source.
 std::uint8_t wide_registers(const State& state) {
     auto wide = [](std::uint32_t word, unsigned shift) {
         const auto value = static_cast<std::int32_t>((word >> shift) & 0x7ff) - (((word >> shift) & 0x400) ? 0x800 : 0);
@@ -28,8 +27,7 @@ std::uint8_t wide_registers(const State& state) {
     }
     return bits;
 }
-// Sampled maps whose LOD bias can change a texel: a nonzero bias with mipmaps or with
-// different minification and magnification filters.
+// Maps whose LOD bias can change a texel: it needs mipmaps, or different min and mag filters.
 std::uint8_t biased_maps(const State& state) {
     std::uint8_t biased = 0;
     for (unsigned map = 0; map < 8; ++map) {
@@ -47,12 +45,12 @@ std::uint8_t biased_maps(const State& state) {
     for (unsigned i = 0; i < lookups && i < 4; ++i) sampled |= 1u << ((state.bp(0x27) >> (i * 6)) & 7);
     return biased & sampled;
 }
-// GX_PTIDENTITY (post-transform rows 61-63) holds the identity, as GXInit loads it.
+// Whether GX_PTIDENTITY (post-transform rows 61 to 63) still holds the identity GXInit loads.
 bool identity_post(const State& state) {
     static constexpr std::uint32_t identity[12] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0};
     return !std::memcmp(state.xf_data() + 0x5f4, identity, sizeof identity);
 }
-// Texgens whose q stays 1: 2x4 or colour sources whose post transform, if any, is the identity.
+// Texgens whose Q is always 1.
 std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) {
     const bool identity = identity_post(state);
     std::uint8_t mask = 0;
@@ -63,8 +61,7 @@ std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) 
     }
     return mask;
 }
-// Fog type, projection and range-adjustment enable select the fast fragment program.
-// Projection and range adjustment are read only while fog is on, as the raster plan reads them.
+// fast_fragment_source's fog.
 std::uint8_t fast_fog(const State& state) {
     const unsigned type = (state.bp(0xf1) >> 21) & 7;
     if (!type) return 0;
@@ -196,7 +193,7 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
     const auto fog = words[at++];
     bp(0xf1, ((fog & 7u) << 21) | (((fog >> 3) & 1u) << 20));
     bp(0xe8, ((fog >> 4) & 1u) << 10);
-    // An out-of-range component stands for every one the wide flags cover.
+    // Any out-of-range value sets the same wide flag.
     const auto wide = words[at++];
     for (unsigned i = 0; i < 4; ++i) {
         const std::uint32_t color = wide & (1u << (2 * i)) ? 0x7ffu : 0, alpha = wide & (2u << (2 * i)) ? 0x7ffu : 0;
@@ -371,8 +368,8 @@ DrawStatus plan_direct_textures(const State& state, const DirectProgram& program
         if (const auto error = check_scale(stage.texture_coord)) return reject(DrawError::unsupported_state, error);
         const auto& d = out.textures[stage.texture_map];
         const auto scale = coordinate_scale(stage.texture_coord);
-        // Texture coordinates scale against the size the image register holds; a host extent
-        // keeps them normalized to its whole texture.
+        // The register's size even with a TextureExtent: the coordinates stay normalized to the whole
+        // texture.
         const auto image = d.bp_words[2];
         out.coordinate_scale[i] = {{float(scale.s) / ((image & 1023) + 1), float(scale.t) / (((image >> 10) & 1023) + 1)}};
         out.image_size[i] = {{float(d.width), float(d.height)}};

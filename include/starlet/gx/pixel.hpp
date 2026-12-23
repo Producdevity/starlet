@@ -35,8 +35,8 @@ public:
     PixelPolicy policy() const { return policy_; }
     std::uint32_t assumptions() const { return assumptions_; }
     std::uint64_t state_revision() const { return revision_; }
-    const std::array<std::uint32_t,4>& words() const { return words_; } // BP00,41,42,43.
-    // gx_pixel controls: BP41, BP42, format(0/1), arithmetic-version(1).
+    const std::array<std::uint32_t,4>& words() const { return words_; } // BP 0x00, 0x41, 0x42 and 0x43.
+    // gx_pixel's controls: BP 0x41, BP 0x42, format and arithmetic version.
     std::array<std::uint32_t,4> uniforms() const { return {{words_[1],words_[2],words_[3]&7u,1}}; }
 private:
     friend PixelCapture capture_pixel(const State&, PixelPolicy);
@@ -53,7 +53,6 @@ struct PixelCapture {
     std::shared_ptr<const PixelSnapshot> snapshot;
     explicit operator bool() const { return static_cast<bool>(status); }
 };
-// Color arithmetic only: this does not admit depth, fog, Z-texture or a draw.
 PixelCapture capture_pixel(const State&, PixelPolicy = PixelPolicy::documented_only);
 
 using PixelColor = std::array<std::uint8_t,4>;
@@ -62,21 +61,17 @@ struct PixelResult {
     PixelColor codes{};
     explicit operator bool() const { return static_cast<bool>(status); }
 };
-// Source RGBA8; destination RGBA6 codes 0..63 or RGB8 bytes with A=255.
-// Coordinates are EFB x-right/y-down, within 640x456. A rejected color preserves
-// every destination code. Caller computes acceptance; no depth side effect here.
+// source: RGBA8. destination: RGBA6 codes 0..63, or RGB8 with alpha 255; returned as is unless
+// color_accepted. Coordinates are inside the frame, top-left origin.
 PixelResult evaluate_pixel(const PixelSnapshot&, PixelColor source, PixelColor destination,
                            int efb_x, int efb_y, bool color_accepted = true);
 
 inline constexpr unsigned pixel_glsl_version = 1;
-// Pure GLES3.1 integer helper: uvec4 gx_pixel(uvec4 source, uvec4 destination,
-// ivec2 efb, bool accepted, uvec4 controls). Same valid-input contract as CPU.
-// No uniforms/main/fetch/storage conversion/depth/GL state is declared here.
+// evaluate_pixel as uvec4 gx_pixel(uvec4 source, uvec4 destination, ivec2 efb, bool accepted, uvec4
+// controls); controls are PixelSnapshot::uniforms().
 std::string_view pixel_glsl();
-// gx_pixel for one RGBA6 copy/blend/subtract plan with operation, factors, masks,
-// dither and the forced-alpha enable fixed at compile time: uvec4
-// gxPixelStage(uvec4 source, uvec4 destination_codes, ivec2 efb, uint forced_alpha)
-// returns the same codes as gx_pixel(source, destination_codes, efb, true, controls).
+// gx_pixel specialized for one RGBA6 plan without logic operations: uvec4 gxPixelStage(uvec4 source, uvec4
+// destination_codes, ivec2 efb, uint forced_alpha).
 std::string pixel_stage_glsl(const PixelPlan&);
 
 } // namespace starlet::gx

@@ -9,7 +9,7 @@ struct ExpandedVertex {
     std::array<float, 9> normal{};
     std::array<std::array<std::uint8_t, 4>, 2> colors{};
     std::array<std::array<float, 2>, 8> texcoords{};
-    // Effective matrix row indices; explicit attributes override the current XF latches.
+    // The rows in use: the vertex's own indices, or the current ones.
     std::array<std::uint8_t, 9> matrix_indices{};
     bool disabled = false;
 };
@@ -23,7 +23,6 @@ enum class VertexError {
 struct VertexLimits {
     std::size_t max_vertices = 65535;
     std::size_t max_indices = 3 * 65535;
-    // Object/vector payload storage, excluding allocator bookkeeping and caller storage.
     std::size_t max_storage_bytes = 16 * 1024 * 1024;
     std::size_t max_array_bytes = 16 * 1024 * 1024;
 };
@@ -32,11 +31,8 @@ class VertexSnapshot;
 struct VertexResult;
 struct VertexCacheLimits { std::size_t bytes = 64 * 1024 * 1024, entries = 4096; };
 struct VertexCacheStats { std::uint64_t hits = 0, misses = 0, evictions = 0, invalidations = 0; std::size_t bytes = 0, entries = 0; };
-// Owner-thread cache. Hits verify current FIFO, layout, matrix latches, encoding
-// and consumed array spans. Entries own bytes and immutable geometry, never source
-// pointers. Payload/entry limits exclude allocator bookkeeping; callers separately
-// bound retained snapshots, which can outlive eviction. Unavailable views bypass
-// caching; all per-capture limits still apply on hits.
+// For one thread. A hit compares the vertex bytes, layout, matrix indices and array bytes read. Draws
+// whose arrays have no array_view are not cached. Snapshots can outlive eviction.
 class VertexCache {
 public:
     explicit VertexCache(VertexCacheLimits = {});
@@ -85,31 +81,17 @@ private:
     std::size_t array_bytes_read_ = 0;
 };
 
-// Call inside CommandSink::draw, before any FIFO, state or array mutation. All source
-// memory must remain stable throughout this call. MemoryReader returns canonical
-// big-endian GX bytes; native typed arrays require the platform's explicit conversion.
-// Scoped array views avoid per-index reader calls; only decoded values are retained.
-// This geometry-only snapshot retains immutable expanded attributes and indices.
-// It captures effective matrix indices, but no BP/XF registers, matrix floats,
-// lighting or texture data.
-// Absent attributes are zero placeholders, not emulated hardware defaults. The
-// renderer must supply missing attributes and capture its other draw state.
-// Failure publishes no snapshot; allocation/MemoryReader exceptions propagate.
-// Limits apply per snapshot; a retaining caller must separately bound aggregate storage.
+// Call inside CommandSink::draw; the state and arrays must not change during the call. Absent
+// attributes are zero, which is not the hardware's default.
 VertexResult capture_vertices(const State& state, const Draw& draw, MemoryReader& memory,
                               VertexLimits limits = {});
 VertexResult capture_vertices(const State&, const Draw&, MemoryReader&, VertexLimits, VertexCache*);
-// The XF keeps the normal, binormal and tangent of the last vertex it received; a later
-// draw without them lights and generates coordinates with those. Writes the last enabled
-// vertex's vectors (the first 3 or all 9 floats) and returns how many were written: 0 when
-// the draw has no normal or its arrays cannot be read.
+// The XF keeps the last vertex's normal, binormal and tangent for later draws without them. Writes those
+// of the last enabled vertex and returns the float count: 3, 9, or 0 without a normal or readable array.
 unsigned latest_normal(const State&, const Draw&, MemoryReader&, std::array<float, 9>& normal);
 
-// latest_normal split in two so a renderer can defer the conversion. capture_normal copies the raw
-// bytes the XF would receive (inline bytes, or the array element read at this moment) with the
-// attribute format needed to decode them, and returns the component count (0: nothing captured,
-// `latch` untouched). decode_normal converts a capture to floats, writing only its first
-// `count` components; both together equal latest_normal.
+// latest_normal in two steps, so a renderer can defer the conversion. capture_normal copies the raw bytes
+// now; on 0 it leaves latch as it was. decode_normal writes the first count floats.
 struct LatchedNormal {
     Attribute attribute;
     bool byte_dequant = false;

@@ -159,7 +159,7 @@ bool numbers(ArrayReader& arrays, const Attribute& a, unsigned array, const std:
         const unsigned components = a.components / vectors;
         const auto bytes = components * numeric_size[a.format];
         for (unsigned v = 0; v < vectors; ++v) {
-            // NBT3 indices address an interleaved N/B/T record, not three identical vector arrays.
+            // Each NBT3 index addresses a whole normal/binormal/tangent record.
             const auto unit = a.format == 4 ? 4u : a.format == 2 || a.format == 3 ? 2u : 0u;
             const auto data = arrays.read(array, index(a, cursor), v * bytes, bytes, unit);
             cursor += a.mode == AttributeMode::index8 ? 1 : 2;
@@ -292,7 +292,7 @@ VertexCache::~VertexCache() = default;
 VertexCacheStats VertexCache::stats() const { return impl_->stats; }
 
 namespace {
-// The normal of the last vertex with a valid position. Primitive headers separate the runs of a merged draw.
+// The normal of the last vertex with a valid position.
 const std::uint8_t* last_normal(const Draw& draw) {
     const auto& layout = draw.layout;
     if (!layout.stride || !draw.vertices.data) return nullptr;

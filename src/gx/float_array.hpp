@@ -24,7 +24,7 @@ struct FloatBounds {
     void extend(const std::uint32_t* xyz) {
         auto values = vdupq_n_f32(0);
         std::memcpy(&values, xyz, 12);
-        // Ordered comparisons retain the first zero and ignore NaNs, like std::min and std::max.
+        // Treats NaN and signed zero as std::min and std::max do; vminq_f32 and vmaxq_f32 do not.
         low = vbslq_f32(vcltq_f32(values, low), values, low);
         high = vbslq_f32(vcgtq_f32(values, high), values, high);
     }
@@ -63,7 +63,7 @@ struct FloatArray {
         std::size_t first = SIZE_MAX, end = 0;
     };
 
-    // A bounds-only read sees raw position indices. Conversion has already handled disabled vertices.
+    // Without out it stops at a disabled vertex's index; conversion has already handled those.
     template<unsigned IndexBytes, unsigned Components>
     std::size_t gather(std::array<float, 6>* bounds, Output* out = nullptr) const {
         constexpr unsigned size = Components * 4;

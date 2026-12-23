@@ -105,8 +105,7 @@ std::int16_t signed11(std::uint32_t value) {
     return static_cast<std::int16_t>(value < 1024 ? static_cast<int>(value) : static_cast<int>(value) - 2048);
 }
 
-// Provisional fixed8_candidate_v1: these quantization choices are explicit
-// inference, not established GX TEV precision. Keep CPU and GLSL policy together.
+// Inferred rounding, unverified on hardware. The CPU and GLSL versions must match.
 struct Fixed8Candidate {
     static int floor_div(int numerator, int denominator) {
         return numerator >= 0 ? numerator / denominator : -((-numerator + denominator - 1) / denominator);
@@ -118,7 +117,7 @@ struct Fixed8Candidate {
         int numerator = (d + offset) * 256 + (subtract ? -mix : mix);
         const int denominator = scale == TevScale::half ? 512 : 256;
         if (scale != TevScale::half) numerator *= 1 << code(scale);
-        return floor_div(numerator + denominator / 2, denominator); // nearest, ties toward +infinity.
+        return floor_div(numerator + denominator / 2, denominator); // Nearest, ties up.
     }
     static int clamp(int value, bool enabled) { return std::clamp(value, enabled ? 0 : -1024, enabled ? 255 : 1023); }
     static std::uint8_t output(int value) { return static_cast<std::uint8_t>(static_cast<unsigned>(value) & 255); }
@@ -221,7 +220,7 @@ std::vector<std::uint8_t> pipeline_key(const TevPipeline& pipeline, TevArithmeti
         equation(stage.color); equation(stage.alpha); konst(stage.color_konst); konst(stage.alpha_konst);
         for (auto swap : stage.texture_swap) put(swap);
         for (auto swap : stage.raster_swap) put(swap);
-        // 2: the stage reads its disabled lookup as 0; earlier keys keep their bytes.
+        // 2 is a disabled lookup that reads 0. The 255 case stays 0, so existing keys do not change.
         put(stage.texture_enabled ? 1 : uses_texture(stage) && !pipeline.disabled_texture ? 2 : 0);
         put(stage.texture_map); put(stage.texture_coord);
     }
@@ -415,13 +414,13 @@ TevEvaluation evaluate_tev(const TevPipeline& pipeline, const TevUniforms& unifo
             value = alpha[3] + (pass ? alpha[2] : 0);
         } else value = Fixed8Candidate::linear(alpha[0], alpha[1], alpha[2], alpha[3],
                                                eq.operation == TevOperation::subtract, eq.bias, eq.scale);
-        // Both equations consume the incoming registers before either destination is updated.
+        // Written only now: both equations read the registers as they were before the stage.
         for (unsigned c = 0; c < 3; ++c) registers[code(stage.color.destination)][c] = rgb[c];
         registers[code(stage.alpha.destination)][3] = Fixed8Candidate::clamp(value, eq.clamp);
     }
     for (unsigned i = 0; i < 4; ++i) for (unsigned c = 0; c < 4; ++c)
         result.registers[i][c] = static_cast<std::int16_t>(registers[i][c]);
-    // The last stage's results leave the TEV, whichever registers it wrote.
+    // GX outputs the registers the last stage wrote.
     const auto& last = pipeline.stages[pipeline.stage_count - 1];
     for (unsigned c = 0; c < 3; ++c) result.color[c] = Fixed8Candidate::output(registers[code(last.color.destination)][c]);
     result.color[3] = Fixed8Candidate::output(registers[code(last.alpha.destination)][3]);

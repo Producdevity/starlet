@@ -43,9 +43,8 @@ struct TexGen {
     std::uint8_t bump_light = 0;
 };
 
-// A texture size past the 1024 texels a GX image register holds, which a host gives its own
-// textures (a PC port joining a font's pages into one image). It applies while the map's
-// register holds the extent's low ten bits in each dimension; zero when unset.
+// A host texture's size past the 1024 texels an image register holds; zero when unset. It applies
+// while the map's register holds the low ten bits of each dimension.
 struct TextureExtent {
     std::uint16_t width = 0, height = 0;
     bool operator==(const TextureExtent& o) const { return width == o.width && height == o.height; }
@@ -58,9 +57,8 @@ struct PaletteBlock {
     std::uint16_t valid_chunks = 0;
 };
 
-// GX's EFB is 640x528 pixels. A render mode draws its frame into the top `height`
-// rows (456 for Super Mario Galaxy, 480 for NTSC GameCube modes); the rows below hold
-// scratch work such as blur strips, which renderers keep in a separate target.
+// The frame fills the EFB's top height rows, which depend on the game's render mode. Renderers keep the
+// rows below, used for scratch work such as blur, in a separate target.
 struct EfbLayout {
     static constexpr int width = 640, rows = 528;
     int height = 456;
@@ -79,43 +77,42 @@ public:
     const EfbLayout& efb() const { return efb_; }
     std::uint32_t bp(std::uint8_t address) const { return bp_[address]; }
     std::uint32_t cp(std::uint8_t address) const { return cp_[address]; }
-    // E0..E7 select separate regular/konst banks with BP bit23. half is 0..7.
+    // half: 0..7 for BP 0xE0..0xE7, whose bit 23 selects the konst bank.
     std::uint32_t tev_register(bool konst, std::uint8_t half) const;
     std::uint32_t xf(std::uint16_t address) const;
     const std::uint32_t* xf_data() const { return xf_.data(); } // xf_words entries.
     TexGen texgen(std::uint8_t index) const;
-    // Effective XF row index: PN=0, TEX0..7=1..8; distinct from raw CP/XF writes.
+    // The current row. attribute: 0 position and normal, 1..8 texture coordinates.
     std::uint8_t matrix_index(std::uint8_t attribute) const;
     bool vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& error) const;
-    // Offsets are relative to TMEM 0x80000. A State copy retains prior palette bytes.
+    // Offsets are relative to TMEM 0x80000.
     bool read_palette(std::size_t offset, std::uint8_t* destination, std::size_t size) const;
     bool palette_generation(std::size_t offset, std::size_t size, std::uint64_t& generation) const;
     std::uint64_t revision() const { return revision_; }
-    // Per-category change counters; each change also advances revision().
+    // Change counters; each change also advances revision().
     std::uint64_t bp_revision() const { return bp_revision_; }
-    // BP changes other than regular-bank TEV color registers (E0..E7 with bit23 clear).
+    // Leaves out the TEV colour registers.
     std::uint64_t bp_state_revision() const { return bp_state_revision_; }
     std::uint64_t cp_revision() const { return cp_revision_; }
-    // CP changes other than array bases and strides (A0..BF), which no vertex layout reads.
+    // Leaves out array bases and strides.
     std::uint64_t cp_layout_revision() const { return cp_layout_revision_; }
     std::uint64_t xf_memory_revision() const { return xf_memory_revision_; } // XF below 0x1000.
     std::uint64_t xf_register_revision() const { return xf_register_revision_; }
-    // XF memory changes reaching words 0x500 and above: post-transform matrices and lights.
+    // XF memory from 0x500: post-transform matrices and lights.
     std::uint64_t xf_post_light_revision() const { return xf_post_light_revision_; }
     std::uint64_t matrix_index_revision() const { return matrix_index_revision_; }
-    // XF memory words [first, end) written by the change that advanced xf_memory_revision() to revision.
+    // The words [first, end) whose write advanced xf_memory_revision() to revision.
     struct XfWrite { std::uint64_t revision = 0; std::uint16_t first = 0, end = 0; };
     XfWrite last_xf_memory_write() const { return last_xf_memory_write_; }
     const TextureExtent& texture_extent(std::uint8_t map) const { return texture_extents_[map & 7]; }
-    // The BP/XF words that shape a direct shader, in direct_program_words order,
-    // excluding its vertex format and shading-policy-dependent suffix.
+    // The register words of direct_program_words, in its order.
     const std::array<std::uint32_t, 96>& program_registers() const { sync_registers(); return program_registers_; }
     std::uint64_t program_register_hash() const { sync_registers(); return fold_lanes(program_lanes_.data()); }
     struct DrawRegisters {
         std::array<std::uint32_t, 278> words{};
-        // Four 32-bit lane sums of word * coefficient per word-index residue: words below 270, then the regular TEV colours.
+        // Hash sums, four lanes each: words below 270, then the TEV colours.
         std::array<std::uint32_t, 8> lanes{};
-        // batched leaves out the regular TEV colours, !indirect the indirect matrices (BP 06..0E).
+        // batched leaves out the TEV colours, !indirect the indirect matrices.
         std::uint64_t hash(bool batched, bool indirect = true) const;
         bool matches(const DrawRegisters&, bool batched, bool indirect = true) const;
     };
@@ -124,9 +121,8 @@ public:
 private:
     friend class Decoder;
     friend struct TraceAccess;
-    // Register writes only mark their address. The key words and hashes below are brought up to date
-    // from the register images when a draw reads them, so a register rewritten between draws, or one
-    // no key covers, costs a bit set instead of a table walk. Single-threaded, like the rest of State.
+    // Writes only set a bit; the key words and hashes catch up when a draw reads them, because games
+    // rewrite registers between draws.
     void mark_bp(std::uint8_t address) { bp_dirty_[address >> 6] |= std::uint64_t{1} << (address & 63); }
     void mark_xf(std::size_t address) {
         const std::size_t i = address - 0x1000;

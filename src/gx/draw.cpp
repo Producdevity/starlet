@@ -41,8 +41,8 @@ bool outside_viewport(const DrawPacket& packet) {
     return true;
 }
 
-// Clip-disabled draws still clip depth, as GLES does for every draw: a draw whose vertices all
-// lie behind the eye, or all beyond the same depth plane, writes nothing.
+// Disabling clipping does not disable depth clipping: a draw wholly behind the eye or beyond one depth
+// plane writes nothing.
 bool beyond_depth(const DrawPacket& packet, const TransformEvaluator& evaluator) {
     if (!packet.transform->pipeline.clipping_disabled) return false;
     bool any = false, behind = true, near = true, far = true, clipped = false;
@@ -222,7 +222,6 @@ DrawCapture capture_draw(const State& state, const Draw& draw, MemoryReader& mem
         const auto& lookup = packet->indirect->lookups[i];
         if (lookup.coordinate >= transform.snapshot->pipeline.texgen_count)
             return failure(DrawError::missing_input, "indirect lookup consumes an unavailable coordinate");
-        // A map may serve regular and indirect lookups alike; it is captured once.
         const auto status = capture_map(lookup.map);
         if (!status) return failure(status.error, status.message);
     }
@@ -321,7 +320,6 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
         p.key.insert(p.key.end(), {lookup.map, lookup.coordinate, lookup.shift_s, lookup.shift_t});
     }
     if (maps != packet.texture_mask) return reject("packet texture mask does not match consumed maps");
-    // Only indirect integer conversion requires continuous, bounded projected coordinates.
     bool projection_proven = true;
     const TransformEvaluator evaluator(*packet.transform, TransformArithmetic::float32_candidate_v1);
     if (!evaluator.status()) return reject(evaluator.status().message);
@@ -335,7 +333,7 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
         if (!evaluated) return reject(evaluated.status.message);
         const auto clipping = validate_transform_clipping(packet.transform->pipeline, evaluated.output);
         if (!clipping) {
-            // The raster plan already restricts the scissor to the viewport.
+            // Nothing outside the viewport is visible: the raster plan keeps the scissor inside it.
             if (outside_viewport(packet)) {
                 p.discarded = true;
                 return {{}, std::move(p)};
@@ -360,7 +358,7 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
             }
         }
     }
-    // Texture division follows homogeneous clipping; original vertices can be singular offscreen.
+    // Division by Q happens after clipping, so a vertex off the screen may have a Q of 0.
     if (!projection_proven) {
         const auto error = validate_visible_projection(packet,p);
         if (!error.empty()) return reject(error);
@@ -376,7 +374,7 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
                                           rgba6 ? &packet.pixel->plan() : nullptr, needs_fetch, fetch, p.raster.early_depth,
                                           packet.raster->efb.height, z_texture);
     }
-    // Replacing every color component avoids reinterpreting the prior EFB format.
+    // A draw that replaces the whole frame needs no conversion from the last EFB format.
     if (!needs_fetch && !p.raster.cull && !p.raster.depth_test && p.raster.color_write && (rgba6 ? p.alpha_write : !p.raster.blend) && !packet.texture_mask &&
         p.raster.viewport.x==0 && p.raster.viewport.y==0 && p.raster.viewport.width==EfbLayout::width &&
         p.raster.viewport.height==packet.raster->efb.height && p.raster.scissor.x==0 && p.raster.scissor.y==0 &&
@@ -435,7 +433,7 @@ std::string gles_fragment_source(const TevPipeline& tev_pipeline, const std::str
         "layout(location=0) inout highp vec4 gxFragmentColor;\n" :
         "layout(location=0) out vec4 gxFragmentColor;\n");
     if (needs_fetch && fetch==FramebufferFetch::arm) fragment << "highp vec4 gl_LastFragColorARM;\n";
-    // The Z texel is the last stage's raw lookup, before its swap table.
+    // The Z texel is the last stage's lookup before its swap.
     const bool z_code = z_texture.op && z_texture.depth;
     const auto z_glsl = z_code ? z_texture_glsl(z_texture, "samples[" + std::to_string(tev_pipeline.stage_count - 1) + "]")
                                : ZTextureGlsl{};
