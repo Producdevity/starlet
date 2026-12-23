@@ -1,11 +1,6 @@
-// The SDK's CARD calls (starlet/sdk/card.h) on starlet::card and starlet::os.
-// Slot A is a Dolphin GCI folder; slot B is empty.
-//
-// starlet::card::Card does the card work synchronously. This file adds the SDK's
-// control-block rules (busy, attached) and its timing: requests that move data run in
-// order on one service thread and complete as interrupts, as the EXI's do, and the
-// synchronous calls wait for them as __CARDSync does. Guest memory is read when a
-// request is made and written when it completes, on guest threads.
+// Requests that move data run in order on one service thread and complete as interrupts, as the
+// EXI's do. Only guest threads touch guest memory: it is read when a request is made and written when
+// it completes.
 #include "starlet/card/sdk.hpp"
 
 #include "starlet/card/card.hpp"
@@ -36,7 +31,7 @@ using namespace starlet::sdk;
 using starlet::os::host_allocation_scope;
 
 struct Slot {
-    std::unique_ptr<sc::Card> card;  // Null: no card in the slot.
+    std::unique_ptr<sc::Card> card;
     bool attached = false;
     s32 result = CARD_RESULT_NOCARD;
     CARDCallback detach_callback = nullptr;
@@ -45,11 +40,11 @@ struct Slot {
 };
 
 struct Cards {
-    bool initialized = false;  // CARDInit has run.
+    bool initialized = false;
     std::string saves_dir;     // Empty: no card in slot A.
     int size_mbits = 16;
     Slot slots[2];
-    std::mutex engine;  // Serializes the Card objects between guest and service threads.
+    std::mutex engine;  // Guards the Card objects between guest and service threads.
 };
 
 // Never destroyed: the service thread may still run at exit.
@@ -61,7 +56,6 @@ Cards& cards() {
     return *state;
 }
 
-// The EXI channel: requests run one at a time, in order.
 class Controller {
 public:
     void post(std::function<void()> work) {
@@ -115,7 +109,7 @@ template <class F> auto with_card(Slot& slot, F f) {
     return f(*slot.card);
 }
 
-// __CARDGetControlBlock: the slot is attached and not busy; it is busy now.
+// __CARDGetControlBlock
 s32 acquire(s32 chan, Slot*& slot) {
     if (chan < 0 || chan >= 2 || !cards().initialized) return CARD_RESULT_FATAL_ERROR;
     Slot& s = cards().slots[chan];
@@ -134,7 +128,7 @@ s32 acquire(s32 chan, Slot*& slot) {
     return result;
 }
 
-// __CARDPutControlBlock.
+// __CARDPutControlBlock
 s32 release(Slot& slot, s32 result) {
     const BOOL enabled = OSDisableInterrupts();
     if (slot.attached || slot.result == CARD_RESULT_BUSY) slot.result = result;
@@ -142,7 +136,7 @@ s32 release(Slot& slot, s32 result) {
     return result;
 }
 
-// __CARDSync.
+// __CARDSync
 s32 wait(s32 chan) {
     Slot& slot = cards().slots[chan];
     const BOOL enabled = OSDisableInterrupts();
@@ -151,8 +145,7 @@ s32 wait(s32 chan) {
     return slot.result;
 }
 
-// Runs work (the card, on the service thread), then finish on a guest thread as the
-// EXI interrupt: the result, the callback, the sync waiters.
+// Runs work on the service thread, then finish and the callback in an interrupt.
 void transfer(s32 chan, std::function<s32()> work, std::function<void(s32)> finish = nullptr) {
     host_allocation_scope host;
     controller().post([chan, work = std::move(work), finish = std::move(finish)] {
@@ -216,8 +209,8 @@ void report(const char* request, s32 result) {
     if (result == CARD_RESULT_FATAL_ERROR) std::fprintf(stderr, "starlet: card: %s: invalid arguments\n", request);
 }
 
-// Slot A: Dolphin's GCI folder for the boot disc's region. Card state belongs to guest
-// threads; this runs before the game starts or, in tests, between requests.
+// Card state belongs to guest threads: call this before the game starts or, in tests, between
+// requests.
 void insert_card_a() {
     Cards& state = cards();
     host_allocation_scope host;
@@ -295,7 +288,6 @@ s32 CARDMountAsync(s32 channel, void*, CARDCallback detachCallback, CARDCallback
     slot.api_callback = attachCallback;
     slot.attached = true;
     OSRestoreInterrupts(enabled);
-    // A card that cannot be read leaves the slot, as a failed mount does.
     transfer(channel, [&slot] { return s32(slot.card->mount()); },
              [&slot](s32 mounted) { if (mounted == CARD_RESULT_IOERROR || mounted == CARD_RESULT_NOCARD) slot.attached = false; });
     return CARD_RESULT_READY;
@@ -346,7 +338,6 @@ s32 CARDFormat(s32 channel) {
     return result < 0 ? result : wait(channel);
 }
 
-// The channel's last result; CARD_RESULT_BUSY while a request runs.
 s32 CARDGetResultCode(s32 channel) {
     if (channel < 0 || channel >= 2) return CARD_RESULT_FATAL_ERROR;
     return cards().slots[channel].result;
@@ -499,7 +490,7 @@ s32 CARDSetStatusAsync(s32 channel, s32 fileNo, CARDStat* state, CARDCallback ca
         [stat, state](s32 set) {
             report("CARDSetStatus", set);
             if (set != CARD_RESULT_READY) return;
-            // The SDK fills in the offsets of the status it was given.
+            // As the SDK, fills in the caller's offsets.
             sc::Entry entry;
             entry.set_banner_format(stat->banner_format);
             entry.set_icon_address(stat->icon_address);

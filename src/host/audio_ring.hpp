@@ -9,13 +9,11 @@
 
 namespace starlet::host {
 
-// Stereo s16 frames from one producer thread to one consumer thread, without locks. The
-// producer advances head and the consumer tail; each counts frames since reset, so their
-// difference is the fill level after the counters wrap too. Storage is a power of two, so
-// a frame's slot stays the same across that wrap.
+// Lock-free stereo s16 frames, one producer thread and one consumer thread. head and tail count
+// frames and wrap (32 bits on armhf); power-of-two storage keeps each frame's slot across the wrap.
 class AudioRing {
 public:
-    // Holds at most capacity_frames. Tests start the counters at first to cross their wrap.
+    // Tests set first to cross the counters' wrap.
     void reset(std::size_t capacity_frames, std::size_t first = 0) {
         std::size_t storage = 1;
         while (storage < capacity_frames) storage *= 2;
@@ -26,12 +24,12 @@ public:
         tail_.store(first, std::memory_order_relaxed);
     }
     std::size_t capacity() const noexcept { return capacity_; }
-    // Frames written and not yet read. Either side may ask.
+    // Either thread.
     std::size_t level() const noexcept {
         const std::size_t tail = tail_.load(std::memory_order_acquire);
         return head_.load(std::memory_order_acquire) - tail;
     }
-    // Producer: writes every frame, or none when they do not fit.
+    // Producer thread. Writes every frame, or none when they do not fit.
     bool write(const std::int16_t* frames, std::size_t count) noexcept {
         const std::size_t head = head_.load(std::memory_order_relaxed);
         if (count > capacity_ - (head - tail_.load(std::memory_order_acquire))) return false;
@@ -42,7 +40,7 @@ public:
         head_.store(head + count, std::memory_order_release);
         return true;
     }
-    // Consumer: reads up to count frames and returns how many it read.
+    // Consumer thread. Returns how many frames it read.
     std::size_t read(std::int16_t* frames, std::size_t count) noexcept {
         const std::size_t tail = tail_.load(std::memory_order_relaxed);
         const std::size_t taken = std::min(count, head_.load(std::memory_order_acquire) - tail);

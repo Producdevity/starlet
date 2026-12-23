@@ -17,11 +17,13 @@ namespace starlet::card {
 namespace {
 
 constexpr const char* identity_name = "card.txt";
-constexpr std::size_t segment = 512;  // CARD_SEG_SIZE: read granularity.
-constexpr std::uint32_t read_size = 512;  // CARD_READ_SIZE: icon data must start below.
+constexpr std::size_t segment = 512;  // CARD_SEG_SIZE
+constexpr std::uint32_t read_size = 512;  // CARD_READ_SIZE; the icon data must start below it.
 constexpr std::uint32_t comment_size = 64;
 constexpr std::uint8_t attr_public = 0x04;
 constexpr std::uint8_t attr_mask = 0x1C;  // The bits CARDSetAttributes may change.
+enum ImageFormat : unsigned { format_c8 = 1, format_rgb5a3 = 2 };  // Banner and icon formats.
+constexpr std::uint16_t icon_speed_fast = 1;
 
 std::string error_text(int error) { return std::strerror(error); }
 
@@ -75,7 +77,7 @@ std::uint32_t crc32(const std::vector<std::uint8_t>& bytes) {
     return ~crc;
 }
 
-constexpr const char* temporary_mark = ".tmp-";  // Followed by the CRC-32 of the contents, 8 hex digits.
+constexpr const char* temporary_mark = ".tmp-";  // Followed by the contents' CRC-32 in 8 hex digits.
 
 std::string temporary_suffix(const std::vector<std::uint8_t>& bytes) {
     char text[16];
@@ -83,10 +85,8 @@ std::string temporary_suffix(const std::vector<std::uint8_t>& bytes) {
     return text;
 }
 
-// The bytes go to a temporary file, which is synced and renamed over the old one;
-// syncing the folder makes the rename durable. A power cut leaves either file.
-// Some file systems (exFAT) refuse to sync a directory; the rename stands.
-// A process killed during the sync leaves the temporary file to finish_writes().
+// A power cut leaves the old file or the new one. A process killed during the sync leaves the
+// temporary file to finish_writes().
 int replace_file(const std::string& folder, const std::string& name, const std::vector<std::uint8_t>& bytes) {
     const std::string path = folder + "/" + name, temporary = path + temporary_suffix(bytes);
     const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -109,10 +109,10 @@ int replace_file(const std::string& folder, const std::string& name, const std::
         unlink(temporary.c_str());
         return error;
     }
-    unlink((path + ".tmp").c_str());  // An unfinished write of v0.4.2 or older.
+    unlink((path + ".tmp").c_str());  // Left by v0.4.2 or older.
     const int dir = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir >= 0) {
-        fsync(dir);
+        fsync(dir);  // Makes the rename durable. exFAT refuses it.
         close(dir);
     }
     return 0;
@@ -130,7 +130,7 @@ bool list_gci(const std::string& folder, std::vector<std::string>& names) {
     return true;
 }
 
-// Completes the replacements a killed process left behind; a partly written file is deleted.
+// Completes the replacements a killed process left behind.
 void finish_writes(const std::string& folder, const std::function<void(const std::string&)>& report) {
     DIR* dir = opendir(folder.c_str());
     if (!dir) return;
@@ -172,7 +172,7 @@ std::uint64_t now_os_time() {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_r(&now, &local);
-    // Sub-second ticks keep two formats in one second apart.
+    // Sub-second ticks give two formats in one second different serials.
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count() % 1000000;
     return os_time(std::int64_t(now), local.tm_gmtoff) + std::uint64_t(micros) * 40500000u / 1000000u;
@@ -359,7 +359,6 @@ std::vector<std::uint8_t> Folder::image() {
 Result Folder::store_image(const std::uint8_t* image, std::size_t size) {
     Identity id;
     load_identity(id);
-    // A card formatted on the device carries a new format time; same flash ID.
     const Parsed parsed = parse_image(image, size, id.flash_id, console_.encoding);
     if (parsed.result != ready && parsed.result != encoding) return parsed.result;
     std::vector<Stored> stored;
@@ -392,7 +391,7 @@ Result Folder::store_image(const std::uint8_t* image, std::size_t size) {
 Result Folder::import_image(const std::uint8_t* image, std::size_t size) {
     if (size < 32) return broken;
     Parsed parsed = parse_image(image, size, flash_id_of(image), console_.encoding);
-    if (parsed.result == encoding) parsed.result = ready;  // The files are what matter here.
+    if (parsed.result == encoding) parsed.result = ready;
     if (parsed.result != ready) return parsed.result;
     std::vector<Stored> stored;
     if (load_files(stored) != ready) return io_error;
@@ -475,15 +474,14 @@ Result Card::serial(std::uint64_t& out) const {
     return ready;
 }
 
-// __CARDAccess: the boot disc's own files. The SDK's permission mask leaves the
-// global and company attributes without effect.
+// __CARDAccess. The SDK's permission mask leaves the global and company attributes without effect.
 Result Card::writable(int file_no) const {
     if (file_no < 0 || file_no >= max_files || !files_[file_no]) return no_file;
     const Entry& e = files_[file_no]->stored.file.entry;
     return std::memcmp(e.bytes.data(), game_, 4) == 0 && std::memcmp(e.bytes.data() + 4, company_, 2) == 0 ? ready : no_permission;
 }
 
-// __CARDIsReadable: public files of other games too.
+// __CARDIsReadable
 Result Card::readable(int file_no) const {
     const Result r = writable(file_no);
     if (r == no_permission && (files_[file_no]->stored.file.entry.permission() & attr_public)) return ready;
@@ -533,13 +531,12 @@ Result Card::create(const char* name, std::uint32_t size, FileInfo& info) {
     e.set_banner_format(0);
     e.set_icon_address(no_address);
     e.set_icon_format(0);
-    e.set_icon_speed(1);  // CARD_STAT_SPEED_FAST for icon 0, END for the rest.
+    e.set_icon_speed(icon_speed_fast);
     e.set_permission(attr_public);
     e.set_copy_times(0);
     e.set_first_block(held->blocks[0]);
     e.set_length(std::uint16_t(size / block_size));
     e.set_comment_address(no_address);
-    // A new file holds whatever its blocks held; here they read as zero.
     held->stored.file.data.assign(size, 0);
     if (folder_->save(held->stored) != ready) return io_error;
     for (const auto b : held->blocks) used_[b] = true;
@@ -548,8 +545,7 @@ Result Card::create(const char* name, std::uint32_t size, FileInfo& info) {
     return ready;
 }
 
-// __CARDSeek, then the SDK's transfer loop leaves the position on the last sector it
-// touched.
+// __CARDSeek, and the last sector touched, where the SDK's transfer loop leaves the position.
 Result Card::seek(FileInfo& info, std::int32_t length, std::int32_t offset) const {
     if (info.file_no < 0 || info.file_no >= max_files || offset < 0 || length < 0) return fatal_error;
     if (const Result r = usable(); r != ready) return r;
@@ -601,13 +597,13 @@ void Card::icon_offsets(const Entry& e, Stat& stat) {
         offset = 0;
     }
     switch (e.banner_format() & 3) {
-    case 1:  // C8
+    case format_c8:
         stat.offset_banner = offset;
         offset += 96 * 32;
         stat.offset_banner_tlut = offset;
         offset += 2 * 256;
         break;
-    case 2:  // RGB5A3
+    case format_rgb5a3:
         stat.offset_banner = offset;
         offset += 2 * 96 * 32;
         stat.offset_banner_tlut = no_address;
@@ -619,12 +615,12 @@ void Card::icon_offsets(const Entry& e, Stat& stat) {
     bool palette = false;
     for (int i = 0; i < 8; ++i) {
         switch ((e.icon_format() >> (2 * i)) & 3) {
-        case 1:
+        case format_c8:
             stat.offset_icon[i] = offset;
             offset += 32 * 32;
             palette = true;
             break;
-        case 2:
+        case format_rgb5a3:
             stat.offset_icon[i] = offset;
             offset += 2 * 32 * 32;
             break;
@@ -673,7 +669,7 @@ Result Card::set_status(int file_no, const Stat& stat) {
     e.set_icon_format(stat.icon_format);
     e.set_icon_speed(stat.icon_speed);
     e.set_comment_address(stat.comment_address);
-    if (e.icon_address() == no_address) e.set_icon_speed(std::uint16_t((e.icon_speed() & ~3u) | 1u));
+    if (e.icon_address() == no_address) e.set_icon_speed(std::uint16_t((e.icon_speed() & ~3u) | icon_speed_fast));
     e.set_time(card_time_now());
     return save_entry(file_no, e, nullptr);
 }
@@ -727,7 +723,6 @@ Result Card::rename(const char* old_name, const char* new_name) {
     renamed.file.entry.set_time(card_time_now());
     renamed.host_name.clear();
     if (folder_->save(renamed) != ready) return io_error;
-    // The old file leaves the folder once the new one is in place.
     folder_->discard(h.stored);
     h.stored = std::move(renamed);
     return ready;

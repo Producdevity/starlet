@@ -31,8 +31,8 @@
 #if defined(__SANITIZE_THREAD__)
 #define STARLET_ASYNC_TSAN 1
 #endif
-// TSan runs signal handlers later, at its own interception points, with the context of the
-// original interruption: the frame check would vouch for code that is no longer running.
+// TSan delays signal handlers but keeps the original context, so the frame check would pass for
+// code that is no longer running.
 #if defined(__aarch64__) && defined(__linux__) && !defined(STARLET_ASYNC_TSAN)
 #define STARLET_ASYNC_INTERRUPTS 1
 #endif
@@ -41,13 +41,12 @@ namespace starlet::os {
 namespace {
 
 constexpr int max_ranges = 16;
-// Guest threads stopped inside an asynchronous interrupt (guest_thread_preempted).
 std::atomic<int> preempted{0};
 std::atomic<std::uintptr_t> range_begin[max_ranges], range_end[max_ranges];
 std::atomic<int> range_count{0};
 std::mutex registering;
 
-// A log line, written with one write so other threads' output does not split it.
+// One write per line, so other threads' output does not split it.
 class Line {
 public:
     Line& text(const char* text) {
@@ -62,7 +61,6 @@ public:
         while (value >>= 4);
         return text("0x").text(digits + n);
     }
-    // module+0xoffset, as crash reports name code addresses.
     Line& location(std::uintptr_t address) {
         Dl_info module{};
         if (!dladdr(reinterpret_cast<void*>(address), &module) || !module.dli_fname) return text("unknown module");
@@ -97,10 +95,8 @@ struct Interrupted {
     std::uintptr_t pc, lr, fp, sp;
 };
 
-// Why the interrupted code is no safe point, or null when it is one. Guest code keeps frame
-// records, so a host function on the stack below guest code shows as a return address: in the
-// record of the guest function it called, or in the link register while that function has no
-// record (a leaf, a prologue or an epilogue).
+// Null at a safe point. Guest code keeps frame records, so a host caller shows as a return address:
+// in a record, or in the link register during a leaf, prologue or epilogue.
 const char* unsafe_frames(const Interrupted& at, const async::Interruptee& g) {
     const std::uintptr_t entry_return = fiber::entry_return_address();
     if (!in_guest_code(at.pc)) return "running host code";
@@ -117,8 +113,7 @@ const char* unsafe_frames(const Interrupted& at, const async::Interruptee& g) {
     return nullptr;
 }
 
-// The last refused attempt, for the watchdog's report: written by the signal handler, read by the
-// watchdog under a sequence count.
+// The last refused attempt. The signal handler writes it; the watchdog reads it under sequence.
 constexpr int stall_frames = 16;
 struct Stall {
     std::atomic<std::uint32_t> sequence;
@@ -179,7 +174,7 @@ bool read_stall(StallCopy& out) {
     return false;
 }
 
-// Program counters already logged, by the signal handler on the guest CPU thread only.
+// Used only by the signal handler on the guest CPU thread.
 std::uintptr_t taken_at[64];
 int taken_count = 0;
 
@@ -198,15 +193,13 @@ void on_signal(int, siginfo_t*, void* context) {
     const Interrupted at{registers.pc, registers.regs[30], registers.regs[29], registers.sp};
     const async::Interruptee g = async::interruptee();
     const char* refusal = g.refusal ? g.refusal : unsafe_frames(at, g);
-    // Another source's SIGURG, or no interrupt left to take.
     if (!g.name || refusal == async::nothing_pending) {
     } else if (refusal) {
         keep_stall(at, g, refusal);
     } else {
-        // Only guest code is on this stack: no host lock or host state is held, as at a checkpoint.
         note_taken(at.pc, g.name);
-        // The kernel blocks the signal until this handler returns, which a hand-over to another
-        // guest thread postpones; sigreturn restores the interrupted code's mask.
+        // Taking interrupts may hand over to another guest thread, which needs the signal before
+        // this handler returns.
         sigset_t own;
         sigemptyset(&own);
         sigaddset(&own, async::interrupt_signal);
@@ -218,7 +211,7 @@ void on_signal(int, siginfo_t*, void* context) {
     errno = saved_errno;
 }
 
-// One report per stall, and per program counter: the stack where the last attempt found no safe point.
+// Reports each program counter once.
 bool report_stall(std::uint64_t since) {
     StallCopy copy;
     if (!read_stall(copy) || copy.time < since) return false;
@@ -236,17 +229,18 @@ bool report_stall(std::uint64_t since) {
     return true;
 }
 
-// The CPU time of another thread of this process: the kernel's clock id for it.
 bool thread_cpu_ns(pid_t thread, std::uint64_t& ns) {
-    const clockid_t clock = clockid_t(int(~unsigned(thread) << 3) | 6);  // CPUCLOCK_PERTHREAD | CPUCLOCK_SCHED
+    // The kernel's encoding of a thread's CPU clock.
+    constexpr int cpuclock_perthread_sched = 6;
+    const clockid_t clock = clockid_t(int(~unsigned(thread) << 3) | cpuclock_perthread_sched);
     timespec t{};
     if (clock_gettime(clock, &t) != 0) return false;
     ns = std::uint64_t(t.tv_sec) * 1000000000u + std::uint64_t(t.tv_nsec);
     return true;
 }
 
-// Signals the guest CPU thread while interrupts have been pending past the threshold and it used at
-// least half of the time since the last look (a thread blocked in a system call is not signalled).
+// A thread that used less than half of the time since the last look is blocked in a system call and
+// is not signalled.
 [[noreturn]] void watch() {
     name_thread("irq-watchdog");
     pid_t watched = 0;
@@ -283,7 +277,6 @@ bool thread_cpu_ns(pid_t thread, std::uint64_t& ns) {
 
 bool add_guest_code(const void* begin, const void* end) {
     const auto first = reinterpret_cast<std::uintptr_t>(begin), last = reinterpret_cast<std::uintptr_t>(end);
-    // Registering the whole executable would take Starlet's own code for the game's.
     const std::uintptr_t starlet_code[] = {
         reinterpret_cast<std::uintptr_t>(&checkpoint),
         reinterpret_cast<std::uintptr_t>(&raise_interrupt),

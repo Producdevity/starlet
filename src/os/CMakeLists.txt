@@ -1,5 +1,3 @@
-# The console's OS for SDK-level ports: guest threads on the single emulated CPU, interrupts, alarms,
-# time, arena and game memory, reports and crash reports. Linux, C++17.
 find_package(Threads REQUIRED)
 add_library(starlet_os STATIC
     async_interrupts.cpp

@@ -9,13 +9,11 @@ using namespace starlet::sdk;
 
 extern "C" {
 
-// The floating-point exceptions the game enabled; natively none trap.
 u32 __OSFpscrEnableBits = 0;
 
 void OSInit() {}
 
-// Games read these to describe a faulting thread; the port's crash report comes from its signal
-// handler instead.
+// Games read these to describe a faulting thread, which install_fatal_signal_report does instead.
 static OSContext current_context;
 OSContext* OSGetCurrentContext() { return &current_context; }
 void OSSetCurrentContext(OSContext* context) { (void)context; }
@@ -34,13 +32,12 @@ OSErrorHandler OSSetErrorHandler(OSError error, OSErrorHandler handler) {
     return previous;
 }
 
-// Memory protection only traps stray writes on development hardware.
+// Only traps stray writes on development hardware.
 void OSProtectRange(u32, void*, u32, u32) {}
 void OSSetSaveRegion(void*, void*) {}
 u32 OSGetConsoleSimulatedMemSize() { return 24u << 20; }
 
-// Processor implementation registers (performance monitor, write-gather pipe, HID2) have no native
-// counterpart; reads return the reset values.
+// Reads return the registers' reset values.
 u32 PPCMfhid2() { return 0; }
 void PPCMthid2(u32) {}
 u32 PPCMfmsr() { return 0x8000; }  // MSR[EE]
@@ -56,15 +53,14 @@ void PPCMtpmc4(u32) {}
 u32 PPCMfpmc1() { return 0; }
 void PPCSync() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
-// The locked cache is memory the port maps where the game addresses it (0xE0000000).
+// The port maps the locked cache as memory at 0xE0000000.
 void LCEnable() {}
 void LCDisable() {}
 
 u16 OSGetFontEncode() { return OS_FONT_ENCODE_ANSI; }
 
-// The IPL ROM's ANSI font is console firmware a port does not have. The header describes the ROM
-// font's geometry (24x24 cells, 512x512 I4 sheets) so text lays out as on the console; the sheets are
-// blank. Games draw with this font for disc errors, which cannot occur natively.
+// The font is in the console's IPL ROM. Its geometry is kept so text lays out the same, with blank
+// sheets; games use it for disc errors, which cannot occur here.
 BOOL OSInitFont(OSFontHeader* font) {
     static bool reported = false;
     if (!reported) {

@@ -1,11 +1,8 @@
 #ifndef STARLET_COMPAT_PPC_FLOAT_H
 #define STARLET_COMPAT_PPC_FLOAT_H
 
-/* Metrowerks PowerPC floating-point intrinsics. Macros, because glibc's math.h
- * already declares __fabs and friends as functions. Estimates (frsqrte, fres)
- * return the exact value: the game refines them with Newton steps, which leave
- * an exact input unchanged. fsel selects b for a >= 0 (including -0), c for
- * negative a or NaN. */
+/* Macros, because glibc's math.h declares __fabs and others as functions. frsqrte and fres return the
+ * exact value: games refine them with Newton steps, which leave an exact input unchanged. */
 
 #define __fabs(x)          __builtin_fabs(x)
 #define __fabsf(x)         __builtin_fabsf(x)

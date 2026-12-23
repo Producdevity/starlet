@@ -74,8 +74,7 @@ u32 PADRead(PADStatus* status) {
     return motor;
 }
 
-// Sticks and triggers already arrive within the console's calibrated ranges,
-// with the dead zone applied by the input sampler.
+// publish() already gets clamped values.
 void PADClamp(PADStatus*) {}
 void PADClampCircle(PADStatus*) {}
 

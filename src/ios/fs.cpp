@@ -1,10 +1,6 @@
-// /dev/fs and NAND files in a host folder laid out as starlet::nand lays out its own: the
-// running title's data folder in data/, /tmp in tmp/, /shared2 at the top. Every other path
-// mirrors the NAND's tree there. Each path component is stored under starlet::disc::host_name
-// (the same escaping as extracted disc files), so any NAND name has one host name on FAT,
-// exFAT and APFS. Owners and permissions are not kept: every file belongs to the running title
-// and is readable and writable. Interface (ioctl numbers, attribute layout, FS errors) after
-// WiiBrew's /dev/fs page.
+// NAND files in a host folder laid out like starlet::nand's: the running title's data in data/,
+// /tmp in tmp/, /shared2 at the top, other paths as on the NAND. Owners and permissions are not
+// kept. Interface after WiiBrew's /dev/fs page.
 #include "starlet/disc/fst.hpp"
 #include "kernel.hpp"
 
@@ -23,14 +19,28 @@ namespace {
 
 constexpr std::int32_t kFsEInval = -101, kFsEAccess = -102, kFsEExist = -105, kFsENoent = -106;
 constexpr std::uint32_t kCluster = 0x4000;
-constexpr std::uint64_t kFileNs = 50000;   // NAND latency per request, roughly
+constexpr std::uint64_t kFileNs = 50000;
+
+enum FsIoctl : std::uint32_t {
+    kFsGetStats = 0x02,
+    kFsCreateDirectory = 0x03,
+    kFsReadDirectory = 0x04,
+    kFsSetAttr = 0x05,
+    kFsGetAttr = 0x06,
+    kFsDelete = 0x07,
+    kFsRename = 0x08,
+    kFsCreateFile = 0x09,
+    kFsSetFileVerCtrl = 0x0A,
+    kFsGetFileStats = 0x0B,
+    kFsGetUsage = 0x0C,
+    kFsShutdown = 0x0D,
+};
 
 std::string root;
-std::string title_hi, title_lo;   // the running title's ID as its NAND folders name it
+std::string title_hi, title_lo;
 
-// NAND path to host path; empty for a path IOS would reject. A path that changes the tree
-// (create, delete, rename) must name something inside the folder it maps to, so "/",
-// "/shared2" and "/tmp" never reach the NAND folder itself; the title's data folder may.
+// Empty for a path IOS would reject. With changes (create, delete, rename), "/", "/shared2" and
+// "/tmp" are rejected too, so a game cannot remove those folders.
 std::string host_path(const std::string& nand, bool changes = false) {
     if (nand.empty() || nand[0] != '/' || nand.size() > 64) return {};
     std::vector<std::string> parts;
@@ -59,13 +69,13 @@ std::string host_path(const std::string& nand, bool changes = false) {
     return out;
 }
 
-// A NAND path argument; empty when it is unreadable or longer than IOS allows.
+// Empty when the path is unreadable or longer than IOS allows.
 std::string nand_at(std::uint32_t at) {
     std::string s;
     return string_at(at, 64, s) ? s : std::string();
 }
 
-// host_name's %XX escapes back to bytes, for directory listings.
+// Undoes host_name's %XX escapes.
 std::string nand_name(const std::string& host) {
     std::string out;
     for (std::size_t i = 0; i < host.size(); ++i) {
@@ -134,7 +144,7 @@ public:
         return done(static_cast<std::int32_t>(position_));
     }
     Result ioctl(const Request& r) override {
-        if (r.arg[0] != 0x0B) return done(kFsEInval);   // GetFileStats: size, position
+        if (r.arg[0] != kFsGetFileStats) return done(kFsEInval);
         struct stat st {};
         fstat(fd_, &st);
         std::uint8_t out[8];
@@ -149,7 +159,6 @@ private:
     std::uint32_t mode_, position_ = 0;
 };
 
-// The attribute block CreateFile, CreateDirectory, SetAttr and GetAttr use.
 struct Attr {
     std::uint32_t owner = 0;
     std::uint16_t group = 0;
@@ -190,7 +199,7 @@ public:
     Result ioctl(const Request& r) override {
         const std::uint32_t in = r.arg[1], out = r.arg[3], out_size = r.arg[4];
         switch (r.arg[0]) {
-        case 0x02: {   // GetStats
+        case kFsGetStats: {
             std::uint32_t inodes = 0;
             const std::uint32_t used = static_cast<std::uint32_t>(usage(root, inodes));
             const std::uint32_t v[7] = {kCluster, 0x7800 - used, used, 0, 0, 0x4000 - inodes, inodes};
@@ -199,13 +208,13 @@ public:
             if (out_size < 28 || !write_guest(out, b, 28)) return done(kFsEInval);
             return done(kOk);
         }
-        case 0x03: {   // CreateDirectory
+        case kFsCreateDirectory: {
             const std::string path = host_path(read_attr(in).path, true);
             if (path.empty()) return done(kFsEInval);
             return done(mkdir(path.c_str(), 0755) == 0 ? kOk : fs_error(), kFileNs);
         }
-        case 0x05: return done(kOk);   // SetAttr
-        case 0x06: {   // GetAttr
+        case kFsSetAttr: return done(kOk);
+        case kFsGetAttr: {
             const std::string nand = nand_at(in), path = host_path(nand);
             struct stat st {};
             if (path.empty()) return done(kFsEInval);
@@ -220,7 +229,7 @@ public:
             if (out_size < 0x4A || !write_guest(out, b, std::min<std::uint32_t>(out_size, sizeof b))) return done(kFsEInval);
             return done(kOk);
         }
-        case 0x07: {   // Delete
+        case kFsDelete: {
             const std::string path = host_path(nand_at(in), true);
             if (path.empty()) return done(kFsEInval);
             struct stat st {};
@@ -228,12 +237,12 @@ public:
             const int rc = S_ISDIR(st.st_mode) ? remove_tree(path) : unlink(path.c_str());
             return done(rc == 0 ? kOk : fs_error(), kFileNs);
         }
-        case 0x08: {   // Rename
+        case kFsRename: {
             const std::string from = host_path(nand_at(in), true), to = host_path(nand_at(in + 64), true);
             if (from.empty() || to.empty()) return done(kFsEInval);
             return done(std::rename(from.c_str(), to.c_str()) == 0 ? kOk : fs_error(), kFileNs);
         }
-        case 0x09: {   // CreateFile
+        case kFsCreateFile: {
             const std::string path = host_path(read_attr(in).path, true);
             if (path.empty()) return done(kFsEInval);
             const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
@@ -241,8 +250,8 @@ public:
             ::close(fd);
             return done(kOk, kFileNs);
         }
-        case 0x0A: return done(kOk);   // SetFileVerCtrl
-        case 0x0D: return done(kOk);   // Shutdown
+        case kFsSetFileVerCtrl: return done(kOk);
+        case kFsShutdown: return done(kOk);
         default:
             log("IOS: /dev/fs ioctl %x unknown\n", r.arg[0]);
             return done(kFsEInval);
@@ -250,7 +259,8 @@ public:
     }
     Result ioctlv(const Request& r) override {
         switch (r.arg[0]) {
-        case 0x04: {   // ReadDirectory: count, or up to in[1] names
+        case kFsReadDirectory: {
+            // One argument asks for the entry count, two for up to in[1] names.
             if (r.in.empty() || r.io.empty()) return done(kFsEInval);
             const std::string path = host_path(nand_at(r.in[0].address));
             if (path.empty()) return done(kFsEInval);
@@ -273,7 +283,7 @@ public:
             write_guest(r.io[0].address, list.data(), static_cast<std::uint32_t>(list.size()));
             return done(put32(r.io[1], count) ? kOk : kFsEInval);
         }
-        case 0x0C: {   // GetUsage: clusters, inodes
+        case kFsGetUsage: {
             if (r.in.empty() || r.io.size() < 2) return done(kFsEInval);
             const std::string path = host_path(nand_at(r.in[0].address));
             struct stat st {};
@@ -337,16 +347,15 @@ struct FileService final : Service {
 FsService fs_service;
 FileService file_service;
 
-// Items of /shared2/sys/SYSCONF (WiiBrew's SYSCONF page): type in the top 3 bits of the first
-// byte (1 big array, 2 small array, 3 byte, 4 short, 5 long, 7 bool), name length - 1 below.
+// /shared2/sys/SYSCONF, after WiiBrew's SYSCONF page.
+enum ConfType : std::uint8_t { kBigArray = 1, kSmallArray = 2, kByte = 3, kLong = 5, kBool = 7 };
 struct ConfItem {
     const char* name;
-    std::uint8_t type;
+    ConfType type;
     std::vector<std::uint8_t> data;
 };
 
-// BT.DINF: the paired Wii Remotes (count, ten registered, then the active ones), each an
-// address and a name.
+// BT.DINF: the count, ten registered remotes, then the active ones, each an address and a name.
 std::vector<std::uint8_t> paired_remotes() {
     std::vector<std::uint8_t> d(0x461);
     constexpr char name[] = "Nintendo RVL-CNT-01";
@@ -360,33 +369,33 @@ std::vector<std::uint8_t> paired_remotes() {
 
 std::vector<std::uint8_t> sysconf() {
     const std::vector<ConfItem> items = {
-        {"IPL.AR", 3, {0}},              // 4:3
-        {"IPL.LNG", 3, {1}},             // English
-        {"IPL.SADR", 1, std::vector<std::uint8_t>(0x1007)},
-        {"IPL.PGS", 3, {0}},
-        {"IPL.E60", 3, {1}},
-        {"IPL.SND", 3, {1}},             // stereo
-        {"IPL.SSV", 3, {1}},
-        {"IPL.IDL", 2, {0, 0}},
-        {"IPL.CD", 7, {1}},
-        {"IPL.DH", 3, {0}},
-        {"IPL.NIK", 2, std::vector<std::uint8_t>(0x16)},
-        {"IPL.PC", 2, std::vector<std::uint8_t>(0x4A)},
-        {"IPL.CB", 5, {0, 0, 0, 0}},
-        {"IPL.UPT", 3, {2}},
-        {"IPL.EULA", 7, {1}},
-        {"IPL.INC", 3, {8}},
-        {"IPL.FRC", 5, {0, 0, 0, 0x28}},
-        {"BT.DINF", 1, paired_remotes()},
-        {"BT.CDIF", 1, std::vector<std::uint8_t>(0x205)},
-        {"BT.SENS", 5, {0, 0, 0, 3}},
-        {"BT.SPKV", 3, {0x58}},
-        {"BT.MOT", 3, {1}},
-        {"BT.BAR", 3, {0}},
-        {"DVD.CNF", 2, {1}},
-        {"NET.CTPC", 5, {0, 0, 0, 0}},
-        {"WWW.RST", 7, {0}},
-        {"MPLS.MOVIE", 7, {1}},
+        {"IPL.AR", kByte, {0}},    // 4:3
+        {"IPL.LNG", kByte, {1}},   // English
+        {"IPL.SADR", kBigArray, std::vector<std::uint8_t>(0x1007)},
+        {"IPL.PGS", kByte, {0}},
+        {"IPL.E60", kByte, {1}},
+        {"IPL.SND", kByte, {1}},   // stereo
+        {"IPL.SSV", kByte, {1}},
+        {"IPL.IDL", kSmallArray, {0, 0}},
+        {"IPL.CD", kBool, {1}},
+        {"IPL.DH", kByte, {0}},
+        {"IPL.NIK", kSmallArray, std::vector<std::uint8_t>(0x16)},
+        {"IPL.PC", kSmallArray, std::vector<std::uint8_t>(0x4A)},
+        {"IPL.CB", kLong, {0, 0, 0, 0}},
+        {"IPL.UPT", kByte, {2}},
+        {"IPL.EULA", kBool, {1}},
+        {"IPL.INC", kByte, {8}},
+        {"IPL.FRC", kLong, {0, 0, 0, 0x28}},
+        {"BT.DINF", kBigArray, paired_remotes()},
+        {"BT.CDIF", kBigArray, std::vector<std::uint8_t>(0x205)},
+        {"BT.SENS", kLong, {0, 0, 0, 3}},
+        {"BT.SPKV", kByte, {0x58}},
+        {"BT.MOT", kByte, {1}},
+        {"BT.BAR", kByte, {0}},
+        {"DVD.CNF", kSmallArray, {1}},
+        {"NET.CTPC", kLong, {0, 0, 0, 0}},
+        {"WWW.RST", kBool, {0}},
+        {"MPLS.MOVIE", kBool, {1}},
     };
     std::vector<std::uint8_t> f(0x4000);
     std::memcpy(f.data(), "SCv0", 4);
@@ -402,10 +411,10 @@ std::vector<std::uint8_t> sysconf() {
         f[at++] = std::uint8_t(it.type << 5 | (len - 1));
         std::memcpy(&f[at], it.name, len);
         at += len;
-        if (it.type == 1) {
+        if (it.type == kBigArray) {
             f[at++] = std::uint8_t((it.data.size() - 1) >> 8);
             f[at++] = std::uint8_t(it.data.size() - 1);
-        } else if (it.type == 2) {
+        } else if (it.type == kSmallArray) {
             f[at++] = std::uint8_t(it.data.size() - 1);
         }
         std::memcpy(&f[at], it.data.data(), it.data.size());

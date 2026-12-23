@@ -25,9 +25,8 @@
 namespace starlet::host {
 namespace {
 
-// 0 until the quit is requested, then the requesting signal, or -1 for code.
-std::atomic<int> requester{0};
-// The write end of the pipe that wakes waiters; -1 until the first waiter or install.
+std::atomic<int> requester{0};  // The requesting signal, -1 for code, 0 while none.
+// The write end of the pipe that wakes waiters.
 std::atomic<int> wake_fd{-1};
 static_assert(std::atomic<int>::is_always_lock_free, "the signal handler needs a lock-free flag");
 
@@ -37,7 +36,7 @@ std::atomic<bool> exiting{false};
 thread_local bool exiting_here = false;
 std::atomic<bool> watching{false};
 
-// A byte in the pipe stays there, so every poll on it returns once the quit is requested.
+// The byte is never read, so every poll returns once the quit is requested.
 int wake_read_fd() {
     static const int read_end = [] {
         int ends[2];
@@ -100,7 +99,7 @@ bool quit_requested() noexcept { return requester.load(std::memory_order_acquire
 int quit_signal() noexcept { return std::max(requester.load(std::memory_order_acquire), 0); }
 
 void wait_for_quit() {
-    // The pipe exists before the check, so a request after it always wakes the poll.
+    // Before the check, so a request after it wakes the poll.
     wake_read_fd();
     while (!quit_requested()) wait_on_pipe(-1);
 }

@@ -1,9 +1,7 @@
 #pragma once
 
-// The Dolphin SDK's CARD calls that starlet::card_sdk implements on starlet::card and
-// starlet::os, with the console SDK's layouts. A port's decompilation declares the same
-// types; it asserts at compile time that its CARDFileInfo and CARDStat match these.
-// Functions have C linkage, so the game's calls bind to them by name.
+// The CARD calls starlet::card_sdk implements, with the console SDK's layouts. A port asserts that its
+// decompilation's CARDFileInfo and CARDStat match these.
 
 #include "starlet/sdk/os.h"
 
@@ -63,7 +61,7 @@ struct CARDFileInfo {
 struct CARDStat {
     char fileName[CARD_FILENAME_MAX];
     u32 length;
-    u32 time;  // Seconds since 2000-01-01 00:00 local time.
+    u32 time;  // Seconds since 2000-01-01, local time.
     u8 gameName[4];
     u8 company[2];
     u8 bannerFormat;
@@ -79,7 +77,7 @@ struct CARDStat {
 };
 static_assert(sizeof(CARDStat) == 0x6C, "CARDStat");
 
-// The SDK's CARDStat accessor macros.
+// Macros in the SDK.
 inline u8 CARDGetBannerFormat(const CARDStat* s) { return u8(s->bannerFormat & 3); }
 inline void CARDSetBannerFormat(CARDStat* s, u8 f) { s->bannerFormat = u8((s->bannerFormat & ~3) | f); }
 inline u8 CARDGetIconAnim(const CARDStat* s) { return u8(s->bannerFormat & 4); }
@@ -99,7 +97,7 @@ extern "C" {
 void CARDInit();
 starlet::sdk::BOOL CARDProbe(starlet::sdk::s32 chan);
 starlet::sdk::s32 CARDProbeEx(starlet::sdk::s32 chan, starlet::sdk::s32* memSize, starlet::sdk::s32* sectorSize);
-// The work area belongs to the SDK's own card code; this card keeps its state on the host.
+// workArea is not used.
 starlet::sdk::s32 CARDMountAsync(starlet::sdk::s32 chan, void* workArea, starlet::sdk::CARDCallback detachCallback,
                                  starlet::sdk::CARDCallback attachCallback);
 starlet::sdk::s32 CARDMount(starlet::sdk::s32 chan, void* workArea, starlet::sdk::CARDCallback detachCallback);
@@ -109,7 +107,7 @@ starlet::sdk::s32 CARDCheckAsync(starlet::sdk::s32 chan, starlet::sdk::CARDCallb
 starlet::sdk::s32 CARDCheck(starlet::sdk::s32 chan);
 starlet::sdk::s32 CARDFormatAsync(starlet::sdk::s32 chan, starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDFormat(starlet::sdk::s32 chan);
-// The channel's last result; CARD_RESULT_BUSY while a request runs.
+// CARD_RESULT_BUSY while a request runs, then its result.
 starlet::sdk::s32 CARDGetResultCode(starlet::sdk::s32 chan);
 starlet::sdk::s32 CARDFreeBlocks(starlet::sdk::s32 chan, starlet::sdk::s32* byteNotUsed, starlet::sdk::s32* filesNotUsed);
 starlet::sdk::s32 CARDGetSerialNo(starlet::sdk::s32 chan, starlet::sdk::u64* serialNo);

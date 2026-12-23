@@ -47,7 +47,7 @@ bool read_at(int fd, void* out, std::size_t size, off_t offset) {
     return true;
 }
 
-// Finds the function containing each executable address in /proc/self/exe's .symtab.
+// From /proc/self/exe's .symtab.
 void name_functions(const std::uintptr_t* addresses, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
         names[i][0] = 0;
@@ -144,8 +144,7 @@ void report_frames(const char* label, const std::uintptr_t* addresses, std::size
 }
 
 void keep_game_message(const char* text) {
-    // Lines end at '\n'; each becomes one slot. Bytes outside printable ASCII (the
-    // game's Shift-JIS) become '?'.
+    // Each line takes one slot. Bytes outside printable ASCII (Shift-JIS) become '?'.
     while (*text) {
         char* slot = messages[next_message.fetch_add(1, std::memory_order_relaxed) % message_count];
         std::size_t n = 0;
@@ -190,19 +189,19 @@ void report_decimal(unsigned long value) {
 }
 
 #if defined(__aarch64__) && defined(__linux__)
-// The kernel's signal frame: the handler starts with its stack pointer here and receives pointers to
-// both members.
+// The kernel's signal frame, which a handler's stack pointer starts at.
 struct SignalFrame {
     siginfo_t info;
     ucontext_t context;
 };
 
-// The vDSO's __kernel_rt_sigreturn, where a signal handler returns: mov x8, #139; svc #0.
+// The vDSO's __kernel_rt_sigreturn, where a signal handler returns.
 bool is_sigreturn(std::uintptr_t pc) {
     Dl_info module{};
     if (!dladdr(reinterpret_cast<void*>(pc), &module)) return false;
     const auto* code = reinterpret_cast<const std::uint32_t*>(pc);
-    return code[0] == 0xd2801168u && code[1] == 0xd4000001u;
+    constexpr std::uint32_t mov_x8_139 = 0xd2801168u, svc_0 = 0xd4000001u;
+    return code[0] == mov_x8_139 && code[1] == svc_0;
 }
 
 struct FrameSearch {
@@ -211,9 +210,8 @@ struct FrameSearch {
     const SignalFrame* found;
 };
 
-// A frame returning to the sigreturn trampoline is a signal handler, and its CFA is its kernel
-// frame. The first is this handler's own (a check of the layout); the next is the handler that
-// raised the signal again, interrupted by the original fault.
+// A frame that returns to sigreturn is a signal handler, and its CFA is its SignalFrame. The first
+// is this handler's own; the next is the handler that raised the signal again.
 _Unwind_Reason_Code find_signal_frame(_Unwind_Context* context, void* argument) {
     auto& search = *static_cast<FrameSearch*>(argument);
     if (!is_sigreturn(_Unwind_GetIP(context))) return _URC_NO_REASON;
@@ -223,7 +221,7 @@ _Unwind_Reason_Code find_signal_frame(_Unwind_Context* context, void* argument) 
         search.past_own = true;
         return _URC_NO_REASON;
     }
-    // An asynchronous interrupt (async_interrupts.cpp) is no fault: the fault is above it.
+    // An asynchronous interrupt, not a fault.
     if (frame->info.si_signo == async::interrupt_signal && frame->info.si_code == SI_TKILL) return _URC_NO_REASON;
     search.found = frame;
     return _URC_END_OF_STACK;
@@ -231,16 +229,15 @@ _Unwind_Reason_Code find_signal_frame(_Unwind_Context* context, void* argument) 
 #endif
 
 void fatal_signal(int signal, siginfo_t* info, void* context) {
-    // One report: a thread that faults while another reports waits for the process to end.
+    // A thread that faults while another reports waits for the process to end.
     if (reporting.exchange(true))
         for (;;) pause();
     bool raised_again = false;
     const void* address = info->si_code > 0 ? info->si_addr : nullptr;
 #if defined(__aarch64__) && defined(__linux__)
-    // A library that catches the signal first (SDL restoring the console) restores this handler and
-    // raises the signal again from its own handler, whose kernel frame holds the original fault.
-    // The kernel keeps a thread's last fault address in every frame; the siginfo is there only for a
-    // handler installed with SA_SIGINFO.
+    // SDL catches the signal first and raises it again from its handler, whose kernel frame holds the
+    // original fault. That frame has a siginfo only if the handler used SA_SIGINFO, but always the
+    // thread's last fault address.
     if (info->si_code <= 0) {
         FrameSearch search{info, false, nullptr};
         _Unwind_Backtrace(find_signal_frame, &search);
@@ -274,8 +271,8 @@ void fatal_signal(int signal, siginfo_t* info, void* context) {
     report_guest_thread();
 #if defined(__aarch64__) && defined(__linux__)
     const auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext;
-    // brk #0x550b is -fsanitize-trap=return: decompiled code with no return statement.
-    if (signal == SIGTRAP && *reinterpret_cast<const std::uint32_t*>(registers.pc) == 0xd42aa160u)
+    constexpr std::uint32_t missing_return_trap = 0xd42aa160u;  // brk #0x550b, from -fsanitize-trap=return
+    if (signal == SIGTRAP && *reinterpret_cast<const std::uint32_t*>(registers.pc) == missing_return_trap)
         report_text("  a decompiled function ended without returning its value\n");
     report_frame("  pc ", registers.pc);
     report_frame("  lr ", registers.regs[30]);
@@ -299,7 +296,7 @@ void fatal_signal(int signal, siginfo_t* info, void* context) {
     for (int i = 0; i < count; ++i) addresses[i] = reinterpret_cast<std::uintptr_t>(frames[i]);
     report_frames("  at ", addresses, std::size_t(count));
     report_game_messages();
-    // The default action, so the launcher still sees the signal.
+    // So the launcher sees the signal.
     std::signal(signal, SIG_DFL);
     raise(signal);
 }
@@ -341,7 +338,7 @@ void install_fatal_signal_report(const char* program) {
         return 1;  // The executable comes first.
     }, nullptr);
     void* warm[1];
-    backtrace(warm, 1);  // Loads the unwinder now rather than inside the handler.
+    backtrace(warm, 1);  // Loads the unwinder, which the handler cannot do safely.
     install_signal_stack();
     struct sigaction action{};
     action.sa_sigaction = fatal_signal;

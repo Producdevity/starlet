@@ -1,8 +1,7 @@
 #pragma once
 
-// The Dolphin OS types and functions starlet::os implements, with the console SDK's layouts. A port's
-// decompilation declares the same types in its own headers; check_layouts.hpp lets the port assert at
-// compile time that both agree. Functions have C linkage, so the game's calls bind to them by name.
+// The OS types and calls starlet::os implements, with the console SDK's layouts. A port asserts that
+// its decompilation's types match these.
 
 #include <cstdint>
 
@@ -155,7 +154,7 @@ struct OSStopwatch {
     BOOL running;
 };
 
-// The boot information block at physical address 0, as the console stores it (32-bit words).
+// At physical address 0.
 struct OSBootInfo {
     char gameName[4];
     char company[2];
@@ -220,13 +219,13 @@ using OSSwitchThreadCallback = void (*)(OSThread* from, OSThread* to);
 
 } // namespace starlet::sdk
 
-// A port's layout check includes these headers next to its decompilation's with STARLET_SDK_TYPES_ONLY.
+// Define STARLET_SDK_TYPES_ONLY to include this next to a decompilation's own OS headers.
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {
 
 void OSInitThreadQueue(starlet::sdk::OSThreadQueue* queue);
-// The callback runs on the guest CPU, with the scheduler held, each time the CPU passes from one OS
-// thread to another (from is the thread that ran last, null before the first). Returns the previous one.
+// callback runs with the scheduler held; from is null before the first thread. Returns the previous
+// callback.
 starlet::sdk::OSSwitchThreadCallback OSSetSwitchThreadCallback(starlet::sdk::OSSwitchThreadCallback callback);
 starlet::sdk::OSThread* OSGetCurrentThread();
 starlet::sdk::BOOL OSIsThreadTerminated(starlet::sdk::OSThread* thread);

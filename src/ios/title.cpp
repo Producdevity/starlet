@@ -1,9 +1,11 @@
-// The DATA partition's ticket and TMD, found through the partition table at 0x40000. Layouts
-// after WiiBrew's Wii disc, Ticket and Title metadata pages.
+// Layouts after WiiBrew's Wii disc, Ticket and Title metadata pages.
 #include "starlet/ios/ios.hpp"
 
 namespace starlet::ios {
 namespace {
+
+constexpr std::uint64_t kPartitionTable = 0x40000;
+constexpr std::uint32_t kDataPartition = 0;
 
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
@@ -15,14 +17,14 @@ std::uint32_t Title::ios() const { return tmd.size() >= 0x18C ? be32(&tmd[0x188]
 
 Title read_title(disc::DiscImage& image) {
     std::uint8_t table[0x20];
-    image.read(0x40000, table, sizeof table);
+    image.read(kPartitionTable, table, sizeof table);
     for (int group = 0; group < 4; ++group) {
         const std::uint32_t count = be32(table + 8 * group);
         const std::uint64_t at = std::uint64_t(be32(table + 8 * group + 4)) << 2;
         for (std::uint32_t i = 0; i < count && i < 64; ++i) {
             std::uint8_t entry[8];
             image.read(at + 8 * i, entry, 8);
-            if (be32(entry + 4) != 0) continue;
+            if (be32(entry + 4) != kDataPartition) continue;
             const std::uint64_t partition = std::uint64_t(be32(entry)) << 2;
             std::uint8_t header[0x2C0];
             image.read(partition, header, sizeof header);

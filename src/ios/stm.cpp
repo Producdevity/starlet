@@ -1,7 +1,4 @@
-// /dev/stm: power and reset. The event hook stays pending until the hook is released, since
-// nobody presses the console's buttons; screen dimming and the disc slot LED are accepted and
-// ignored, and every other command (reset, shutdown, idle mode) fails. Ioctl numbers after
-// WiiBrew's /dev/stm pages.
+// Power and reset events. Ioctls after WiiBrew's /dev/stm pages.
 #include "kernel.hpp"
 
 #include <optional>
@@ -9,12 +6,21 @@
 namespace starlet::ios {
 namespace {
 
+enum StmIoctl : std::uint32_t {
+    kStmEventHook = 0x1000,
+    kStmReleaseEventHook = 0x3002,
+    kStmViDimming = 0x5001,
+    kStmLedFlash = 0x6001,
+    kStmLedMode = 0x6002,
+};
+
+// Stays pending until released: there are no console buttons to report.
 std::optional<Request> hook;
 
 class EventHook final : public Handle {
 public:
     Result ioctl(const Request& r) override {
-        if (r.arg[0] != 0x1000) {
+        if (r.arg[0] != kStmEventHook) {
             log("IOS: /dev/stm/eventhook ioctl %x unknown\n", r.arg[0]);
             return done(kEInval);
         }
@@ -28,15 +34,15 @@ class Immediate final : public Handle {
 public:
     Result ioctl(const Request& r) override {
         switch (r.arg[0]) {
-        case 0x3002:   // Release: the event hook returns
+        case kStmReleaseEventHook:
             if (hook) {
                 complete(*hook, 0);
                 hook.reset();
             }
             return done(kOk);
-        case 0x5001:   // VIDimming
-        case 0x6001:   // LEDFlash
-        case 0x6002:   // LEDMode
+        case kStmViDimming:
+        case kStmLedFlash:
+        case kStmLedMode:
             return done(kOk);
         default:
             log("IOS: /dev/stm/immediate ioctl %x not served\n", r.arg[0]);

@@ -1,10 +1,8 @@
 #pragma once
 
-// The Wii SDK's NAND calls that starlet::nand implements on host files, with the console SDK's
-// layouts. A port's decompilation declares the same types; it asserts at compile time that its
-// NANDFileInfo, NANDCommandBlock and NANDBanner match these, including this header before its own
-// (the SDK defines the NAND_* constants as macros). Functions have C linkage, so the game's calls
-// bind to them by name.
+// The NAND calls starlet::nand implements, with the console SDK's layouts. A port asserts that its
+// decompilation's NANDFileInfo, NANDCommandBlock and NANDBanner match these. Include this header
+// before the decompilation's, which defines the NAND_* constants as macros.
 
 #include <cstdint>
 

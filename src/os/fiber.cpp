@@ -19,12 +19,9 @@
 #include <sanitizer/tsan_interface.h>
 #endif
 
-// starlet_fiber_switch(void** save, void* load): pushes the callee-saved registers, stores the
-// stack pointer to *save, loads load and pops the registers saved there. starlet_fiber_start is
-// where a prepared context's first switch returns: it calls entry(argument) from the registers
-// prepare() stored, with no return address, so unwinders and frame-pointer walks end there.
-// starlet_fiber_call_entry(function, argument, frame) calls function(argument) from a frame record
-// whose address it stores to *frame; its callee's return address is starlet_fiber_entry_return.
+// starlet_fiber_switch(void** save, void* load) keeps the callee-saved registers on each stack.
+// starlet_fiber_start, where a prepared context's first switch returns, calls entry(argument) from
+// the registers prepare() stored, with no return address so that unwinders stop there.
 #if defined(__aarch64__)
 __asm__(
     ".text\n"
@@ -169,8 +166,8 @@ __asm__(
 #error "starlet::os fibers need a context switch for this architecture"
 #endif
 
-// Hidden: a reference to a local assembler symbol can resolve through a GOT entry that drops its
-// offset in its section (GCC with ld.bfd).
+// Hidden, because GCC with ld.bfd can resolve a local assembler symbol through a GOT entry that
+// loses its section offset.
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_switch(void** save, void* load);
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_start();
 extern "C" __attribute__((visibility("hidden"))) std::uintptr_t starlet_fiber_call_entry(const void* function, void* argument,

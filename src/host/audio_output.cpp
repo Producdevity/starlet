@@ -25,8 +25,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// The device buffer asked of SDL; firmware often grants more.
-constexpr Uint16 requested_device_frames = 512;
+constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
+constexpr unsigned alsa_log_tick = 600;  // 3 s into a pull output
 
 void name_thread(const char* name) {
 #ifdef __linux__
@@ -51,8 +51,8 @@ std::string read_text(const char* path) {
     return text;
 }
 
-// Development probe (STARLET_AUDIO_PROBE=<file.wav>): writes what the SDL callback hands the
-// device as a WAV and logs the callback timing and the ALSA state of the playing devices.
+// STARLET_AUDIO_PROBE=<file.wav>: records what the device gets and logs callback timing and ALSA
+// state. STARLET_AUDIO_PROBE_SECONDS limits the recording.
 struct Probe {
     AudioRing ring;
     std::thread writer;
@@ -93,8 +93,7 @@ struct AudioOutput::Impl {
     bool sdl_audio = false;
     std::thread feeder, silent;
     std::atomic<bool> running{false};
-    // The device side plays silence until the ring first holds start_level frames, the device
-    // buffer plus four slices; underruns count from then.
+    // The device plays silence, uncounted as underruns, until the ring first holds start_level frames.
     std::size_t start_level = 0;
     std::atomic<bool> primed{false};
     std::atomic<bool> device_open{false};
@@ -188,7 +187,6 @@ struct AudioOutput::Impl {
         else write_wav_header(file, probe.rate, 0);
         std::vector<std::int16_t> chunk(4096 * 2);
         std::uint64_t frames_total = 0;
-        // The file stops growing after STARLET_AUDIO_PROBE_SECONDS (600 by default).
         std::uint64_t limit = std::uint64_t(probe.rate) * 600;
         if (const char* text = std::getenv("STARLET_AUDIO_PROBE_SECONDS"))
             if (const long seconds = std::atol(text); seconds > 0) limit = std::uint64_t(probe.rate) * std::uint64_t(seconds);
@@ -223,7 +221,6 @@ struct AudioOutput::Impl {
             const std::uint64_t max_us = probe.max_interval_us.exchange(0);
             const std::uint64_t min_level = probe.min_level.exchange(~std::uint64_t{0});
             const std::uint64_t dw = dropped_writes.load();
-            // Quiet seconds are logged every 30 s; anything else at once.
             const bool eventful = late != last_late || under != last_under || dropped != last_dropped || dw != last_dw;
             last_dw = dw;
             if (eventful || seconds % 30 == 0)
@@ -292,7 +289,7 @@ struct AudioOutput::Impl {
         desired.samples = requested_device_frames;
         desired.callback = &Impl::callback;
         desired.userdata = this;
-        // No allowed changes: SDL converts to whatever the device plays. The device opens paused.
+        // No allowed changes, so SDL converts to the device's format. The device opens paused.
         device = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
         if (!device) {
             set_error(std::string("SDL audio device: ") + SDL_GetError());
@@ -311,8 +308,8 @@ struct AudioOutput::Impl {
                      unsigned(obtained.size));
     }
 
-    // Pull mode: one ~5 ms slice per tick on a steady clock, with the device buffer plus four
-    // slices queued, which also absorbs drift between the device's clock and the host's.
+    // Pulls one 5 ms slice per tick. The queued slices absorb drift between the device's clock and
+    // the host's.
     void feed() noexcept {
         name_thread("starlet-audio");
         SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
@@ -334,8 +331,7 @@ struct AudioOutput::Impl {
         unsigned ticks = 0;
         while (running.load(std::memory_order_acquire)) {
             std::this_thread::sleep_until(next);
-            // Once, a few seconds in: how the playing ALSA devices run, for logs from handhelds.
-            if (++ticks == 600 && !probing.load(std::memory_order_relaxed)) probe_alsa(true);
+            if (++ticks == alsa_log_tick && !probing.load(std::memory_order_relaxed)) probe_alsa(true);
             const auto now = Clock::now();
             next = now - next > 4 * tick ? now + tick : next + tick;
             std::size_t queued = ring.level();
@@ -400,8 +396,7 @@ struct AudioOutput::Impl {
         running.store(false, std::memory_order_release);
         if (feeder.joinable()) feeder.join();
         if (device) {
-            // Waits for a callback in progress.
-            SDL_CloseAudioDevice(device);
+            SDL_CloseAudioDevice(device);  // Waits for a callback in progress.
             device = 0;
         }
         probe_stop();

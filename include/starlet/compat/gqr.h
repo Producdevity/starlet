@@ -1,13 +1,9 @@
 #ifndef STARLET_COMPAT_GQR_H
 #define STARLET_COMPAT_GQR_H
 
-/* Gekko graphics quantization registers: how psq_l and psq_st convert between
- * memory and paired singles. A GQR holds the load type in bits 16-18 and the
- * load scale in bits 24-29, the store type in bits 0-2 and the store scale in
- * bits 8-13; types are 0 f32, 4 u8, 5 u16, 6 s8, 7 s16; scales are signed
- * 6-bit powers of two. Loads multiply by 2^-scale, stores by 2^scale, clamp to
- * the type's range and truncate. Quantized words in memory are big-endian, as
- * on the console. */
+/* Gekko quantization registers, which psq_l and psq_st convert through. Types: 0 f32, 4 u8, 5 u16,
+ * 6 s8, 7 s16. Loads multiply by 2^-scale; stores multiply by 2^scale, clamp and truncate. Quantized
+ * words in memory are big-endian. */
 
 #include <stdint.h>
 #include <string.h>
@@ -16,7 +12,7 @@
 extern "C" {
 #endif
 
-/* 2^n for the signed 6-bit scale field, built from the exponent bits (ldexpf is a libm call). */
+/* 2^n from the exponent bits, since ldexpf is a libm call. */
 static inline float gqr_pow2_(int n)
 {
     uint32_t bits = (uint32_t)(n + 127) << 23;

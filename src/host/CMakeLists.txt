@@ -1,4 +1,3 @@
-# The firmware's SDL2: the target sysroot's in a cross build, Homebrew's sdl2-compat on a Mac.
 find_path(STARLET_SDL2_INCLUDE_DIR SDL.h PATH_SUFFIXES SDL2)
 find_library(STARLET_SDL2_LIBRARY NAMES SDL2 SDL2-2.0)
 if(STARLET_SDL2_INCLUDE_DIR AND STARLET_SDL2_LIBRARY)

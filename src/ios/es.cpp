@@ -1,8 +1,4 @@
-// /dev/es for a disc game: who is running (title ID, data folder) and views of its ticket
-// and TMD. Ioctl numbers after WiiBrew's /dev/es page; a view is the record without its
-// signature: a ticket view is the ticket's version word and its bytes from the ticket ID
-// on, a TMD view the header fields up to the access rights, the title version and content
-// count, and each content's ID, index, type and size.
+// The running title's ID, data folder, ticket and TMD. Ioctls after WiiBrew's /dev/es page.
 #include "kernel.hpp"
 
 #include <cstdio>
@@ -12,6 +8,22 @@ namespace starlet::ios {
 namespace {
 
 constexpr std::int32_t kEsEInval = -1017;
+constexpr std::uint32_t kDeviceId = 0x0403AC68;
+
+enum EsIoctlv : std::uint32_t {
+    kEsGetDeviceId = 0x07,
+    kEsGetTitleContentsCount = 0x10,
+    kEsGetViewCount = 0x12,
+    kEsGetViews = 0x13,
+    kEsGetTmdViewSize = 0x14,
+    kEsGetTmdView = 0x15,
+    kEsGetConsumption = 0x16,
+    kEsDiGetTmdViewSize = 0x19,
+    kEsDiGetTmdView = 0x1A,
+    kEsDiGetTicketView = 0x1B,
+    kEsGetDataDir = 0x1D,
+    kEsGetTitleId = 0x20,
+};
 
 void be(std::uint8_t* p, std::uint64_t v, int bytes) {
     for (int i = 0; i < bytes; ++i) p[i] = std::uint8_t(v >> (8 * (bytes - 1 - i)));
@@ -22,6 +34,7 @@ std::uint64_t be64(const std::uint8_t* p) {
     return v;
 }
 
+// The version, then the ticket from its ID on.
 std::vector<std::uint8_t> ticket_view(const std::vector<std::uint8_t>& t) {
     std::vector<std::uint8_t> v(0xD8);
     if (t.size() < 0x2A4) return v;
@@ -30,6 +43,8 @@ std::vector<std::uint8_t> ticket_view(const std::vector<std::uint8_t>& t) {
     return v;
 }
 
+// The header up to the access rights, the title version and content count, then each content's
+// ID, index, type and size.
 std::vector<std::uint8_t> tmd_view(const std::vector<std::uint8_t>& t) {
     if (t.size() < 0x1E4) return {};
     std::vector<std::uint8_t> v(t.begin() + 0x180, t.begin() + 0x1D8);
@@ -58,36 +73,36 @@ public:
             return p ? be64(p) : 0;
         };
         switch (r.arg[0]) {
-        case 0x07:   // GetDeviceID
-            return done(!r.io.empty() && put32(r.io[0], 0x0403AC68) ? kOk : kEsEInval);
-        case 0x10:   // GetTitleContentsCount
+        case kEsGetDeviceId:
+            return done(!r.io.empty() && put32(r.io[0], kDeviceId) ? kOk : kEsEInval);
+        case kEsGetTitleContentsCount:
             return done(!r.io.empty() && put32(r.io[0], t.tmd.size() > 0x1E0 ? (t.tmd[0x1DE] << 8 | t.tmd[0x1DF]) : 0)
                             ? kOk : kEsEInval);
-        case 0x12:   // GetViewCount
+        case kEsGetViewCount:
             return done(!r.io.empty() && put32(r.io[0], in_title() == t.id ? 1 : 0) ? kOk : kEsEInval);
-        case 0x13:   // GetViews
+        case kEsGetViews:
             if (in_title() != t.id) return done(kEsEInval);
             return done(out(0, ticket_view(t.ticket)) ? kOk : kEsEInval);
-        case 0x14:   // GetTMDViewSize
-        case 0x19:   // DIGetTMDViewSize
-            if (r.arg[0] == 0x14 && in_title() != t.id) return done(kEsEInval);
+        case kEsGetTmdViewSize:
+        case kEsDiGetTmdViewSize:
+            if (r.arg[0] == kEsGetTmdViewSize && in_title() != t.id) return done(kEsEInval);
             return done(!r.io.empty() && put32(r.io[0], tmd_view(t.tmd).size()) ? kOk : kEsEInval);
-        case 0x15:   // GetTMDView
+        case kEsGetTmdView:
             if (in_title() != t.id) return done(kEsEInval);
             return done(out(0, tmd_view(t.tmd)) ? kOk : kEsEInval);
-        case 0x1A:   // DIGetTMDView
+        case kEsDiGetTmdView:
             return done(out(0, tmd_view(t.tmd)) ? kOk : kEsEInval);
-        case 0x1B:   // DIGetTicketView
+        case kEsDiGetTicketView:
             return done(out(0, ticket_view(t.ticket)) ? kOk : kEsEInval);
-        case 0x16:   // GetConsumption: no limits
+        case kEsGetConsumption:
             return done(r.io.size() >= 2 && put32(r.io[1], 0) ? kOk : kEsEInval);
-        case 0x1D: {  // GetDataDir
+        case kEsGetDataDir: {
             char dir[30] = {};
             const std::uint64_t id = in_title();
             std::snprintf(dir, sizeof dir, "/title/%08x/%08x/data", unsigned(id >> 32), unsigned(id));
             return done(out(0, std::vector<std::uint8_t>(dir, dir + sizeof dir)) ? kOk : kEsEInval);
         }
-        case 0x20:   // GetTitleID
+        case kEsGetTitleId:
             return done(u64_out(0, t.id) ? kOk : kEsEInval);
         default:
             log("IOS: /dev/es ioctlv %x unknown (%zu in, %zu out)\n", r.arg[0], r.in.size(), r.io.size());

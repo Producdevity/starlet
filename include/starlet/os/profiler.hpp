@@ -2,22 +2,17 @@
 
 namespace starlet::os {
 
-// Development profiler, configured by environment variables named after the port's prefix
-// (for example "RE4" reads RE4_PROFILE):
-//   <P>_PROFILE=<Hz>           samples each running thread's pc, lr and up to six frame-pointer
-//                              return addresses on SIGPROF (process CPU time);
-//   <P>_PROFILE_WALL           samples every thread at the rate instead, blocked ones included;
-//   <P>_PROFILE_THREADS=a,b    limits wall-clock sampling to threads whose names start so (a
-//                              prefix of "guest..." selects the guest CPU thread, whose samples
-//                              name the guest thread that ran: "guest16");
-//   <P>_PROFILE_FROM=<s>       drops samples before that time;
-//   <P>_FRAME_STATS            prints a histogram of presentation intervals every 10 s.
-// write_profile() writes <capture_dir>/profile.txt with thread names and executable mappings for
-// symbolizing on the host.
+// Environment variables, where <P> is prefix:
+//   <P>_PROFILE=<Hz>           sample the threads using CPU time
+//   <P>_PROFILE_WALL           sample every thread instead, blocked ones included
+//   <P>_PROFILE_THREADS=a,b    with _WALL, only threads whose names start so; "guest" selects the
+//                              guest CPU thread
+//   <P>_PROFILE_FROM=<s>       drop samples before that time
+//   <P>_FRAME_STATS            print a histogram of presentation intervals every 10 s
 void start_profiler(const char* prefix);
-// Writes the samples; call on the exit paths. Does nothing when not profiling.
+// Writes <capture_dir>/profile.txt. Call on the exit paths; does nothing when not profiling.
 void write_profile(const char* capture_dir);
-// Marks a presentation (frame marks in the profile, frame statistics); call where frames present.
+// Call where frames present.
 void profile_frame();
 
 }

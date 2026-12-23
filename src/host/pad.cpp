@@ -21,7 +21,7 @@ Stick gamecube_stick(int raw_x, int raw_y, const StickResponse& response) {
     const float gate = float(response.gate_radius), dead = float(response.gate_dead_zone);
     x = std::copysign(std::max(std::fabs(x) * gate - dead, 0.f), x);
     y = std::copysign(std::max(std::fabs(y) * gate - dead, 0.f), y);
-    // The octagon's edges run from (range, 0) to (corner, corner); a point beyond one is scaled onto it.
+    // The octagon's edges run from (range, 0) to (corner, corner).
     const float range = float(response.range), corner = float(response.gate_corner);
     const float high = std::max(std::fabs(x), std::fabs(y)), low = std::min(std::fabs(x), std::fabs(y));
     const float over = std::max((corner * high + (range - corner) * low) / (corner * range), 1.f);

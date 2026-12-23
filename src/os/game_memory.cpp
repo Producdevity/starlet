@@ -32,7 +32,6 @@ struct Region {
 };
 std::vector<Region> fixed_regions;
 
-// The executable image's physical addresses [physical, physical + size), resolved to image.
 struct ImageAlias {
     std::uint32_t physical = 0;
     std::size_t size = 0;
@@ -43,8 +42,7 @@ ImageAlias image_alias_;
 std::size_t page_size() { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
 std::size_t round_up(std::size_t value, std::size_t unit) { return (value + unit - 1) / unit * unit; }
 
-// Linux honours a free hint without MAP_FIXED, and the H700 kernels (4.9) lack MAP_FIXED_NOREPLACE,
-// so an address is requested as a hint and checked.
+// The H700's 4.9 kernels lack MAP_FIXED_NOREPLACE, so the address is a hint and checked after.
 std::uint8_t* map_at(std::uintptr_t hint, std::size_t size) {
     void* result = mmap(reinterpret_cast<void*>(hint), size, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -68,7 +66,6 @@ std::string hex(std::uintptr_t value) {
     return text;
 }
 
-// Game memory may not lie where the image's physical addresses would point.
 void check_outside_image_alias(std::uintptr_t begin, std::size_t size, const char* what) {
     std::uintptr_t alias_begin = 0, alias_end = 0;
     image_alias(alias_begin, alias_end);
@@ -86,7 +83,7 @@ void set_memory_map(MemoryMap map) {
     image_alias_ = {};
     std::uintptr_t begin = 0, end = 0;
     image_range(begin, end);
-    // An image above 4 GiB (a position-independent test) has no 32-bit addresses to alias.
+    // An image above 4 GiB (a PIE test) has no 32-bit addresses to alias.
     if (begin == end || end > (std::uint64_t{1} << 32)) return;
     const std::uint32_t physical = native_to_physical(reinterpret_cast<const void*>(begin));
     if (map_.window_base + physical == begin) return;
@@ -204,7 +201,6 @@ void* physical_to_native(std::uint32_t address) {
 }
 
 void* hardware_to_native(std::uint32_t address, std::size_t size) {
-    // The address as a pointer, or its physical reading (cached and uncached pointers included).
     auto* pointer = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
     if (game_visible(pointer, size)) return pointer;
     void* native = physical_to_native(address);

@@ -1,6 +1,3 @@
-// Samples come from SIGPROF: a process CPU-time timer, or a sampler thread signalling each thread for
-// wall-clock profiles. Frames are read with process_vm_readv, so a frame chain through code without
-// frame pointers ends instead of faulting.
 #include "starlet/os/profiler.hpp"
 
 #include "starlet/os/guest_cpu.hpp"
@@ -63,14 +60,14 @@ void on_sample(int, siginfo_t*, void* context) {
     if (index >= capacity) return;
     Sample& s = samples[index];
     s.milliseconds = milliseconds;
-    // Guest threads share the guest CPU's host thread; a sample names the one that ran.
     const std::uint32_t guest = guest_sample_id();
     s.thread = guest ? guest : std::uint32_t(syscall(SYS_gettid));
 #if defined(__aarch64__)
     const auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext;
     s.pc = registers.pc;
     s.lr = registers.regs[30];
-    // AArch64 frame record: [fp] = caller's fp, [fp + 8] = return address.
+    // A frame record holds the caller's fp, then the return address. process_vm_readv fails on a bad
+    // chain (code without frame pointers), where a plain read would fault.
     std::uintptr_t fp = registers.regs[29];
     const std::uintptr_t sp = registers.sp;
     const pid_t pid = getpid();
@@ -117,7 +114,6 @@ void start_profiler(const char* prefix_text) {
     sigemptyset(&action.sa_mask);
     sigaction(SIGPROF, &action, nullptr);
     if (setting(prefix, "PROFILE_WALL")) {
-        // Wall clock: every thread, running or blocked, is sampled at the rate.
         std::vector<std::string> prefixes;
         if (const char* list = setting(prefix, "PROFILE_THREADS")) {
             std::string all = list;
@@ -148,10 +144,10 @@ void start_profiler(const char* prefix_text) {
                 }
                 bool match = false;
                 for (const auto& prefix : prefixes) match = match || std::strncmp(name, prefix.c_str(), prefix.size()) == 0;
-                // The guest CPU thread runs every guest thread ("guest16" selects it too).
+                // It runs every guest thread, so "guest16" selects it too.
                 if (std::strcmp(name, guest_cpu_thread_name) == 0)
                     for (const auto& prefix : prefixes) match = match || prefix.compare(0, 5, "guest") == 0;
-                // Threads are named after they start; decide once the name is set.
+                // A new thread has the process name until it names itself.
                 if (std::strcmp(name, process) != 0) chosen[tid] = match;
                 return match;
             };
@@ -243,7 +239,7 @@ void profile_frame() {
         }
     }
     if (!stats) return;
-    // Intervals between presentations, in buckets of the 59.94 Hz retrace.
+    // Buckets of one, two, three and more 59.94 Hz retraces.
     static timespec last{}, window{};
     static unsigned buckets[4] = {}, count = 0;
     static double longest = 0;

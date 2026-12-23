@@ -7,29 +7,29 @@
 
 namespace starlet::os::async {
 
-// The watchdog sends it with tgkill; its default action is to ignore it.
+// Ignored by default, so a stray one is harmless.
 constexpr int interrupt_signal = SIGURG;
 
-// The guest thread whose code the signal interrupted, as the signal handler sees it on the guest
-// CPU thread. Async-signal-safe.
+// The guest thread the signal interrupted.
 struct Interruptee {
-    const char* refusal = nullptr;  // Why it cannot take interrupts now; null when it can.
+    const char* refusal = nullptr;  // Null when it can take interrupts now.
     const char* name = nullptr;     // Null outside guest threads.
     std::uintptr_t stack_low = 0, stack_high = 0;
-    std::uintptr_t entry_frame = 0;  // The frame record fiber::call_entry made on its stack.
+    std::uintptr_t entry_frame = 0;  // From fiber::call_entry.
 };
 extern const char* const nothing_pending;
+// Async-signal-safe; guest CPU thread only.
 Interruptee interruptee();
 
-// Takes the pending interrupts as a checkpoint does, a hand-over to a better thread included.
+// As a checkpoint: may hand the CPU to a better thread.
 void take_interrupts();
 
-// From now on, records when interrupts become pending.
+// Starts recording pending_since.
 void track_pending();
-// CLOCK_MONOTONIC nanoseconds since which interrupts have been pending; 0 when none are.
+// The CLOCK_MONOTONIC time, in nanoseconds, when interrupts became pending; 0 when none are.
 std::uint64_t pending_since();
 
-// The kernel thread id of the guest CPU thread while run_main_thread runs, else 0.
+// 0 unless run_main_thread is running.
 pid_t guest_cpu_thread();
 
 std::uint64_t now_ns();

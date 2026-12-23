@@ -1,10 +1,8 @@
 #ifndef STARLET_COMPAT_BIG_ENDIAN_H
 #define STARLET_COMPAT_BIG_ENDIAN_H
 
-/* Game resource files stay big-endian in memory, as on the console: the GX
- * reads vertex arrays, textures and display lists straight from them. Structs
- * that overlay file data declare their multi-byte fields with BE<T>, which has
- * T's size and alignment and converts on every read and write. */
+/* Game files stay big-endian in memory, because the GX reads them in place. Structs that overlay
+ * file data declare their multi-byte fields with BE<T>. */
 
 #ifdef __cplusplus
 
@@ -20,7 +18,6 @@ template <> struct BeWord<2> { typedef uint16_t type; static constexpr type swap
 template <> struct BeWord<4> { typedef uint32_t type; static constexpr type swap(type v) { return __builtin_bswap32(v); } };
 template <> struct BeWord<8> { typedef uint64_t type; static constexpr type swap(type v) { return __builtin_bswap64(v); } };
 
-/* Reverses T's bytes; its own inverse. */
 template <typename T> constexpr T swap_bytes(T value)
 {
     typedef BeWord<sizeof(T)> W;
@@ -69,9 +66,7 @@ struct BE {
     }
 };
 
-/* An element of a constant data table holding file-format words (the system
- * font, default envelopes): stored big-endian at compile time and read like
- * file data through BE<T>. */
+/* An element of a constant table that the game reads as file data. */
 template <typename T>
 struct BETable : BE<T> {
     constexpr BETable(T value) : BE<T>{starlet_compat::to_big_endian(value)} { }
@@ -84,9 +79,7 @@ typedef BE<uint32_t> BEu32;
 typedef BE<int32_t> BEs32;
 typedef BE<float> BEf32;
 
-/* A pointer the game keeps inside a 32-bit slot of file data (a RARC file
- * entry's cached data pointer, for example). Game memory lies below 4 GiB
- * (the port maps it there), so the native 32-bit value holds the pointer. */
+/* A native pointer the game keeps in a 32-bit slot of file data. Game memory lies below 4 GiB. */
 template <typename T>
 struct Ptr32 {
     uint32_t raw;
@@ -101,10 +94,8 @@ struct Ptr32 {
     }
 };
 
-/* A 32-bit address slot in file data that the game relocates in place: it holds a big-endian file
- * offset until the game adds the base, then a big-endian pointer, as on the console (addresses with
- * the sign bit set are pointers). Reads as T*, casts explicitly to the 32-bit value, stores pointers
- * back big-endian. Game memory lies below 4 GiB, so every address fits. */
+/* A 32-bit slot that the game relocates in place: a big-endian file offset, then a big-endian
+ * pointer. Game memory lies below 4 GiB. */
 template <typename T>
 struct BEPtr {
     uint32_t raw;
@@ -124,7 +115,7 @@ struct BEPtr {
 };
 static_assert(sizeof(BEPtr<int>) == 4, "an address slot is 32 bits");
 
-/* A big-endian word read from file data at an arbitrary (possibly unaligned) address. */
+/* address may be unaligned. */
 template <typename T> inline T read_be(const void* address)
 {
     T stored;
