@@ -18,7 +18,7 @@
 
 namespace starlet::gx {
 namespace {
-// EGL 1.5 names and values; libEGL is the one SDL already loaded, found at run time.
+// Declared here because libEGL is the one SDL already loaded, found at run time.
 using EGLDisplay = void*;
 using EGLContext = void*;
 using EGLSurface = void*;
@@ -45,7 +45,7 @@ struct GlesProgramBuilder::Context {
     EGLContext context = nullptr;
     EGLSurface surface = nullptr;
 
-    // A context sharing objects with the current one: surfaceless where offered, else on a small pbuffer.
+    // Shares objects with the current context. Surfaceless where offered, else on a small pbuffer.
     bool create() {
         void* library = nullptr;
         for (const char* name : {"libEGL.so.1", "libEGL.so"})
@@ -204,7 +204,7 @@ void GlesProgramBuilder::build(GlesProgramCache& cache, const std::string& verte
     }
 }
 
-// Builds one requested program; false when none is waiting.
+// False when no request is waiting.
 bool GlesProgramBuilder::serve_request() {
     ProgramRequests::Request job;
     {
@@ -248,7 +248,7 @@ void GlesProgramBuilder::read_ahead() {
     std::fflush(stdout);
 }
 
-// Worker 0: the listed programs whose sources the cache lacks, planned again when built.
+// Worker 0 only.
 void GlesProgramBuilder::plan() {
     std::set<std::vector<std::uint32_t>> seen;
     std::unordered_set<std::uint64_t> sources;
@@ -326,7 +326,6 @@ void GlesProgramBuilder::work(unsigned index) {
             std::fflush(stdout);
         }
     }
-    // Request workers stay for the renderer's requests.
     if (index < std::max(policy_.request_workers, 1u) && current) {
         if (!lowered && !policy_.normal_priority) lower_priority();
         for (;;) {

@@ -104,7 +104,7 @@ bool write_file(const std::string& path, const std::vector<unsigned char>& data)
     std::remove(temporary.c_str());
     return false;
 }
-// Entries are named by 16 lowercase hex digits and ".bin", with ".tmp" appended while written.
+// 16 lowercase hex digits and ".bin", with ".tmp" appended while written.
 bool entry_name(const char* name, bool& temporary) {
     for (unsigned i = 0; i < 16; ++i)
         if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f'))) return false;
@@ -134,8 +134,7 @@ GlesProgramCache::GlesProgramCache(std::string directory) : directory_(std::move
     }
     ::closedir(dir);
     for (const auto& name : temporaries) std::remove(name.c_str());
-    // Entries of older shader generators or drivers never match again; they are the
-    // oldest, and anything removed by mistake is rebuilt on its next use.
+    // Entries of older shader generators or drivers never match again and are the oldest; any other is rebuilt on its next use.
     if (entries.size() > max_entries) {
         std::vector<std::pair<long long, std::uint64_t>> ages;
         for (const auto entry : entries) {
@@ -213,8 +212,7 @@ std::shared_ptr<const GlesProgramCache::Binary> GlesProgramCache::read(std::uint
         ++misses_;
         return nullptr;
     }
-    // The trailing checksum covers everything before it, so a torn write is rejected
-    // before the driver sees the binary.
+    // A torn write is rejected before the driver sees the binary.
     bool valid = data.size() > sizeof magic + 8 && !std::memcmp(data.data(), magic, sizeof magic);
     if (valid) {
         std::uint64_t sum = 0;

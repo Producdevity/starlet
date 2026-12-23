@@ -32,9 +32,8 @@
 namespace starlet::gx {
 namespace {
 bool signalled(GLenum status) { return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED; }
-// Waits for a fence the caller needs now. A driver may build the programs a draw uses while it
-// submits that draw (Mali does), so work behind uncached programs can take seconds: a hitch, not a
-// failure. A failed wait, or a fence still pending after 30 s, is a lost GPU.
+// Mali builds a draw's programs while submitting it, so work behind uncached programs can take seconds.
+// A failed wait, or a fence still pending after 30 s, is a lost GPU.
 bool retired(GLsync sync, GLbitfield flags, const char* what) {
     for (int second = 0; second < 30; ++second) {
         const GLenum status = glClientWaitSync(sync, second == 0 ? flags : 0, 1000000000);
@@ -294,8 +293,7 @@ struct GlesRenderer::Impl {
     // The EFB's render targets hold one pixel per divisor x divisor EFB pixels.
     const int divisor = limits.render_divisor;
     const int render_width = efb_width / divisor, render_height = efb_height / divisor, render_strip_height = efb_strip_height / divisor;
-    // Internal shaders address EFB rows from the top, as GX does, through GX_EFB_TOP. Those that fetch
-    // EFB texels (reads_efb) do so by EFB pixel.
+    // Internal shaders address EFB rows from the top, as GX does, through GX_EFB_TOP. reads_efb: texelFetch takes EFB pixels.
     void define_efb(GlesDrawPipeline& pipeline, bool reads_efb) const {
         const auto end = pipeline.fragment.find('\n') + 1;
         pipeline.fragment.insert(end, "#define GX_EFB_TOP " + std::to_string(efb_height - 1) + "\n#define GX_STRIP_TOP " +
@@ -307,13 +305,12 @@ struct GlesRenderer::Impl {
         define_efb(pipeline, reads_efb);
         return link_internal(pipeline);
     }
-    // GL thread: one of the renderer's own programs, from the program cache when there is one;
-    // words list it (see GlesDirect::link_internal).
+    // GL thread. words list the program (GlesDirect::link_internal).
     GLuint link_internal(const GlesDrawPipeline& pipeline, const std::vector<std::uint32_t>& words = {}) const {
         auto* cached = shared_direct.load(std::memory_order_acquire);
         return cached ? cached->link_internal(words, pipeline.vertex, pipeline.fragment) : link_program(pipeline);
     }
-    // The programs whose first use comes during play, by what their sources depend on.
+    // Programs whose first use comes during play. The values are stored in programs.list.
     enum class Internal : std::uint32_t { resident_copy = 1, strip_copy, strip_tiles };
     GLuint link_internal(Internal kind, std::uint32_t mode = 0, std::uint32_t count = 0) const {
         return link_internal(internal_pipeline(kind, mode, count), {internal_program_word, std::uint32_t(kind), mode, count});
@@ -337,7 +334,6 @@ struct GlesRenderer::Impl {
         auto p = internal_pipeline(kind, words[2], words[3]);
         return GlesInternalPrograms::Sources{std::move(p.vertex), std::move(p.fragment)};
     }
-    // GLSL constant uEfb: the EFB frame size in pixels.
     std::string efb_size_glsl() const { return size_glsl(efb_width, efb_height); }
     static std::string size_glsl(int width, int height) {
         return "const highp vec2 uEfb=vec2(" + std::to_string(width) + ".0," + std::to_string(height) + ".0);\n";
@@ -353,8 +349,7 @@ struct GlesRenderer::Impl {
             std::memcpy(pixels + (std::size_t(row) * width + column) * 4,
                         &rendered[(std::size_t((y + row) / divisor - bottom) * columns + (x + column) / divisor - left) * 4], 4);
     }
-    // Host bloom targets: the masked quarter-size downsample, its blur, and the
-    // eighth-size blur of that.
+    // The masked downsample, its blur, and the blur of that.
     std::array<std::array<int, 2>, 3> bloom_sizes() const {
         return {{{{efb_width / 4, efb_height / 4}}, {{efb_width / 4, efb_height / 4}}, {{efb_width / 8, efb_height / 8}}}};
     }
@@ -372,17 +367,15 @@ struct GlesRenderer::Impl {
     GLint format_source = -1;
     GLuint depth_read_program = 0;
     GLint depth_read_position = -1;
-    // Panfrost serves glReadPixels on the CPU, into a buffer too (Mesa's texture_transfer_modes
-    // 0), waiting for the GPU at each call; there readbacks go through a compute pass instead.
-    // Mali's driver reads back faster than that pass and the wait for it.
+    // Panfrost's glReadPixels converts on the CPU, even into a buffer, and waits for the GPU at each call, so readbacks
+    // there use a compute pass. Mali's glReadPixels is faster than that pass.
     bool compute_readback = false;
     GLuint store_program = 0, materialize_buffer = 0;
     GLint store_source = -1, store_offset = -1;
     GLsizeiptr materialize_bytes = 0;
     GLuint copy_program = 0, present_program = 0, copy_framebuffer = 0, copy_texture = 0;
     GLint copy_geometry = -1, copy_filter = -1, present_source = -1, present_destination = -1;
-    // Fast shading keeps XFB copies in RGB: the copy filter still applies, but the
-    // YUYV 4:2:2 encode and the VI decode, two full-screen integer passes, are skipped.
+    // Fast shading keeps XFB copies in RGB, which skips the YUYV encode and the VI decode passes.
     GLuint copy_rgb_program = 0, present_rgb_program = 0, copy_rgb_taps_program = 0;
     GLint copy_rgb_taps = -1;
     GLint copy_rgb_geometry = -1, copy_rgb_filter = -1, present_rgb_source = -1, present_rgb_destination = -1;
@@ -395,8 +388,7 @@ struct GlesRenderer::Impl {
     };
     std::vector<Texture> textures;
     std::vector<Program> programs;
-    // Fences of presented frames still on the GPU, oldest first; presentation keeps at most
-    // frames_in_flight (GL thread).
+    // GL thread. Fences of presented frames still on the GPU, oldest first.
     std::deque<GLsync> frames;
     unsigned frames_in_flight = 1;
     std::array<GLint, 2> max_viewport{};
@@ -405,12 +397,12 @@ struct GlesRenderer::Impl {
     bool transform_uploaded = false;
     std::unique_ptr<DrawPreparation> preparation;
     std::unique_ptr<GlesDirect> direct;
-    // direct for resident_in on other threads, once created.
+    // direct, for resident_in on other threads.
     std::atomic<GlesDirect*> shared_direct{nullptr};
-    // Resident copy programs specialized per format, scale and source; mode-keyed.
+    // mode: copy_mode, with the target count less one in bits 14 and 15.
     struct ResidentProgram { std::uint32_t mode = 0; GLuint name = 0; GLint rect = -1, filter = -1, rows = -1; };
-    GLuint copy_samplers[2] = {}; // Nearest and linear clamped EFB lookups for fast copies.
-    // Host bloom: the scene kept aside while the mask is drawn and the bloom_sizes() targets.
+    GLuint copy_samplers[2] = {}; // Nearest, linear.
+    // scene: the EFB colour kept aside while the mask is drawn.
     struct Bloom {
         GLuint scene = 0, textures[3] = {}, framebuffers[3] = {}, programs[4] = {};
         GLint threshold = -1, weights[2] = {-1, -1}, offsets[2] = {-1, -1}, intensity = -1;
@@ -418,8 +410,8 @@ struct GlesRenderer::Impl {
     bool bloom_open = false;
     bool offscreen_open = false;
     GLuint offscreen_color = 0, offscreen_depth = 0; // The EFB's own while an offscreen pass is open.
-    // GL thread. A constant clear waits for the next task, so it starts the pass that uses its
-    // attachments instead of a pass of its own: [0] the EFB's, [1] an offscreen pass's.
+    // GL thread. Constant clears wait for the next task and start its pass instead of taking one:
+    // [0] the EFB's, [1] an offscreen pass's.
     std::vector<EfbClear> waiting_clears[2];
     bool offscreen_attached = false;
     void settle_clear() {
@@ -431,9 +423,7 @@ struct GlesRenderer::Impl {
     }
     // GL thread. Constant clears of the strip wait for its next use, whose pass they start.
     std::vector<EfbClear> strip_clears;
-    // GL thread. Games draw a tile into a strip rectangle, copy it and reuse the rectangle for the
-    // next one: two small passes each. Tiles that cover their rectangle are drawn side by side into
-    // a target of their own instead, in one pass, and their copies share passes too (tile_copies).
+    // GL thread. Tiles drawn into the strip one after another go side by side into a target of their own and share a pass.
     // The strip gets a tile's pixels at its next use, unless a clear or tile replaces them first.
     struct Tile { RasterRect rectangle; int x; bool depth; };
     std::vector<Tile> tiles; // Those the strip still needs, oldest first; newer than strip_clears.
@@ -508,7 +498,7 @@ struct GlesRenderer::Impl {
         tiles.clear();
         gl_check("EFB strip tiles");
     }
-    // Runs them, leaving the strip bound; true if there were any.
+    // Leaves the strip bound when it returns true.
     bool settle_strip() {
         if (strip_clears.empty() && tiles.empty()) return false;
         settle_strip_clears();
@@ -552,29 +542,24 @@ struct GlesRenderer::Impl {
             if (destination == data) return serial;
         return 0;
     }
-    // scale: the resolution divisor its texture and pack buffer were made for (GL thread).
+    // GL thread. scale: the divisor its texture and pack buffer were made for.
     struct Snapshot { GLuint texture = 0, framebuffer = 0, pack = 0; GLsync ready = nullptr; bool busy = false; int scale = 0; };
     std::vector<Snapshot> snapshots;
-    // Snapshot slot use as seen by the recording thread; GL objects follow by index.
+    // Recording thread, by slot.
     std::vector<bool> snapshot_busy;
-    // Holders of each busy slot. A snapshot requested with no EFB write since the
-    // last one shares its slot instead of packing the same depth again.
+    // Holders of each busy slot: snapshots with no EFB write between them share one.
     std::vector<unsigned> snapshot_refs;
     int last_snapshot = -1;
-    // The EFB's packed depth, read whole by the first live depth peek after efb_writes reached
-    // live_depth_writes; later peeks before the next EFB write read it (bottom row first).
+    // The EFB's packed depth, bottom row first, as of live_depth_writes; depth peeks share it until the next EFB write.
     std::vector<std::uint8_t> live_depth;
-    // As live_depth for the strip's rows (EFB rows efb_height..527), bottom row first.
+    // Likewise for the strip's rows.
     std::vector<std::uint8_t> live_strip_depth;
     std::uint64_t live_strip_writes = ~std::uint64_t{0};
-    // request_depth_readback: the whole EFB's packed depth read into a pixel-pack buffer, copied
-    // into pixels once its fence has signalled.
     struct DepthReadback {
         GLuint pack = 0;
         GLsync fence = nullptr;
         std::vector<std::uint8_t> pixels;
-        // requested: bumped by each new request (decode thread); published: the request whose
-        // pixels are mapped (GL thread). Ready while they match.
+        // requested is bumped on the decode thread; published on the GL thread once that request's pixels are mapped.
         std::atomic<std::uint64_t> requested{0}, published{0};
         std::uint64_t fenced = 0;  // GL thread: the request the current fence belongs to
         unsigned refs = 0;
@@ -586,18 +571,14 @@ struct GlesRenderer::Impl {
     std::uint64_t efb_writes = 0, last_snapshot_writes = 0;
     bool skipping = false, skip_touched = false;
     std::uint64_t skip_flushes = 0;
-    // Each packed snapshot is read back asynchronously into its buffer; once the fence
-    // signals, the GL thread maps it and publishes the generation, so peeks read single
-    // pixels from the mapping instead of waiting for queued GL work. The mapping lasts
-    // until the slot's next snapshot, which only follows its release.
+    // The GL thread maps a slot's readback once its fence signals, then publishes the generation. The mapping lasts until
+    // the slot's next snapshot, which only follows its release.
     static constexpr std::size_t snapshot_slots = 16;
     std::array<std::atomic<std::uint64_t>, snapshot_slots> snapshot_generation{}, snapshot_readable{};
     std::array<const std::uint8_t*, snapshot_slots> snapshot_pixels{};
-    // Each slot's read-back region (empty: all of it) and the byte range of its readback
-    // that is mapped; set by the recording thread before the slot's generation is published.
+    // Set by the recording thread before the slot's generation is published. An empty region is the whole EFB.
     std::array<EfbRegion, snapshot_slots> snapshot_region{};
     std::array<std::size_t, snapshot_slots> snapshot_mapped_from{}, snapshot_mapped_bytes{};
-    // Each slot's resolution divisor, set with its region.
     std::array<int, snapshot_slots> snapshot_slot_scale{};
     std::array<std::uint8_t, 4> region_miss_pixel{};
     const std::uint8_t* snapshot_pixel(std::size_t index, int x, int y, bool color) const {
@@ -605,49 +586,36 @@ struct GlesRenderer::Impl {
     }
     struct PendingRead { std::size_t index; std::uint64_t generation; };
     std::vector<PendingRead> pending_reads;
-    // write_back ranges (owner thread) and the copies issued into them. Each is read back into a
-    // pixel-pack buffer: one-byte-per-texel copies issued together packed into one target (see
-    // land_write_backs), others right after their pass. The GL thread maps the buffer once its fence
-    // signals and publishes the last sequence in read_write_backs, in order; the copier (below)
-    // copies the texels out, and the owner lands them.
+    // Owner thread. Ranges whose copies the game's CPU also reads.
     std::vector<std::pair<std::uint32_t, std::size_t>> write_back_ranges;
     struct WriteBack {
         std::uint64_t sequence = 0;
         std::uint32_t token = 0;
         std::size_t bytes = 0;     // the copy's span from token
-        // The readback's extent in RGBA8 pixels. packed: a one-byte-per-texel copy (I8 sample
-        // format, whole 8x4 tiles, natural stride), whose destination bytes a GPU pass packs four
-        // to a pixel, so the readback is the copy's own bytes; otherwise the texels as
-        // materialize reads them.
+        // The readback's extent in RGBA8 pixels. packed: the GPU wrote the copy's own encoded bytes, four to a pixel.
         int width = 0, height = 0;
         bool packed = false;
         GLuint texture = 0, framebuffer = 0;   // the copy's resident target
         int row = 0;                           // its first row in its readback
-        // Copied out on the copier's thread (with a GL submission thread), else on the GL thread.
+        // Copied out on the copier's thread, otherwise on the GL thread.
         bool copier = false;
-        std::vector<std::uint8_t> texels;      // copied out of the readback
+        std::vector<std::uint8_t> texels;
     };
-    // One pixel-pack buffer and fence for write-backs read back together, rows stacked: packed
-    // ones issued together, or one other copy. On the Flip's Mali each
-    // readback costs the GL thread about 1 ms whatever its size (Bianco Hills has five 256 x 256
-    // goop maps a frame).
+    // Write-backs read back together, rows stacked: on the Flip's Mali each readback costs the GL thread about 1 ms at any size.
     struct Readback {
         std::vector<std::shared_ptr<WriteBack>> write_backs;
         int width = 0, height = 0;
         bool copier = false;
         GLuint pack = 0;           // GL thread
         GLsync fence = nullptr;    // GL thread
-        // Its commands were flushed: an idle GL thread's polls need not flush again (each flush
-        // can end a render pass early on a tiler).
-        bool flushed = false;      // GL thread
-        // Mapped by the GL thread; the copier copies the texels out and hands the buffer back
-        // (released_packs), and the GL thread unmaps it before reusing it.
+        // GL thread. An idle thread's polls need not flush again; a flush can end a render pass early on a tiler.
+        bool flushed = false;
+        // Mapped by the GL thread, which unmaps it after the copier hands pack back (released_packs).
         const std::uint8_t* mapped = nullptr;
         std::uint64_t last() const { return write_backs.back()->sequence; }
     };
-    // Copies mapped readbacks out, oldest first, on its own thread: on the Flip's Mali a mapping
-    // reads at about 85 MB/s (3 ms for Sirena's 256 KiB map a frame), which on the owner held up
-    // its decoding and so the game's draw-done waits. copied: the last sequence copied out.
+    // On its own thread because the Flip's Mali reads mappings at about 85 MB/s, which held up the owner's decoding.
+    // copied: the last sequence copied out.
     struct Copier {
         std::thread thread;
         std::mutex mutex;
@@ -706,7 +674,7 @@ struct GlesRenderer::Impl {
     }
     std::mutex released_mutex;
     std::vector<std::pair<GLuint, GLsizeiptr>> released_packs;   // copier -> GL thread
-    // GL thread: unmaps the buffers the copier has copied out and keeps them for reuse.
+    // GL thread.
     void reuse_released_packs() {
         std::vector<std::pair<GLuint, GLsizeiptr>> released;
         {
@@ -720,7 +688,7 @@ struct GlesRenderer::Impl {
         }
         if (!released.empty()) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
-    // GL thread: the packing program and its targets, by extent.
+    // GL thread.
     GLuint pack_program = 0;
     GLint pack_origin = -1;
     struct PackTarget { int width = 0, height = 0; GLuint texture = 0, framebuffer = 0; };
@@ -729,9 +697,7 @@ struct GlesRenderer::Impl {
         const int width = p.destination_width(), height = p.destination_height();
         return texture_copy_sample_format(p) == 1 && width % 8 == 0 && height % 4 == 0 && p.stride == std::size_t(width / 8) * 32;
     }
-    // GL thread: renders w's I8 texels into the bound pack target from row w.row on, in the copy's
-    // tiled byte order: pixel (x, w.row + row) holds bytes 4x..4x+3 of tile row `row`, 8x4 tiles
-    // of 32 bytes, four texels of one texel row each.
+    // GL thread. Packs I8 texels in the copy's tiled byte order: pixel (x, w.row + y) holds bytes 4x to 4x + 3 of tile row y.
     void pack_tiles(const WriteBack& w) {
         glViewport(0, w.row, w.width, w.height);
         glUniform2i(pack_origin, 0, w.row);
@@ -776,7 +742,7 @@ void main(){
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.texture, 0);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("write-back packing framebuffer is incomplete");
-        // Bounded: batches of other sizes come and go with the stage.
+        // Batch sizes come and go with the stage.
         if (pack_targets.size() >= 8) {
             glDeleteFramebuffers(1, &pack_targets.front().framebuffer); glDeleteTextures(1, &pack_targets.front().texture);
             pack_targets.erase(pack_targets.begin());
@@ -797,7 +763,7 @@ void main(){
             if (token < std::uint64_t{r.first} + r.second && r.first < std::uint64_t{token} + bytes) return true;
         return false;
     }
-    // Owner thread: queues the readback of these write-backs, after the copies' passes.
+    // Owner thread. Runs after the copies' passes.
     void read_back(std::vector<std::shared_ptr<WriteBack>> write_backs) {
         if (write_backs.empty()) return;
         flush_copies();
@@ -808,14 +774,13 @@ void main(){
         sync_stats::Context ctx("gl: write-back readback");
         execute([this, r] { try { read_back_gl(r); } catch (...) { failed = true; throw; } }, false);
     }
-    // Owner thread: the packed write-backs issued so far, in one readback.
+    // Owner thread.
     void read_back_unpacked() {
         std::vector<std::shared_ptr<WriteBack>> write_backs;
         write_backs.swap(unpacked);
         read_back(std::move(write_backs));
     }
-    // GL thread: packs the readback's write-backs (or takes its one other copy's target), reads
-    // it into a pack buffer and fences it.
+    // GL thread.
     void read_back_gl(const std::shared_ptr<Readback>& r) {
         const auto start = std::chrono::steady_clock::now();
         const GLsizeiptr bytes = GLsizeiptr(r->width) * r->height * 4;
@@ -853,9 +818,7 @@ void main(){
         write_back_issue_us.fetch_add(std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
     }
-    // GL thread: maps the readbacks whose fence has signalled and publishes them, oldest first,
-    // to the copier (or copies them out here); through forces those up to that sequence. flush
-    // submits queued commands first (an idle GL thread).
+    // GL thread. Forces readbacks up to sequence through. flush submits queued commands first, for an idle GL thread.
     void collect_write_backs(std::uint64_t through = 0, bool flush = false) {
         while (!fenced_readbacks.empty()) {
             auto& r = *fenced_readbacks.front();
@@ -886,17 +849,16 @@ void main(){
             flush = false;
         }
     }
-    // Owner thread: until write-back sequence is read back (as wait_readback).
+    // Owner thread.
     void wait_write_back(std::uint64_t sequence);
-    // Owner thread: until the copier has copied write-back sequence out (it is read back).
+    // Owner thread, for a write-back already read back.
     void wait_copied(std::uint64_t sequence) {
         std::unique_lock<std::mutex> lock(copier.mutex);
         sync_stats::Wait blocked(sync_stats::context("write-back-copy-wait"));
         if (!copier.done.wait_for(lock, std::chrono::seconds(2), [&] { return copier.copied.load(std::memory_order_acquire) >= sequence; }))
             throw std::runtime_error("texture-copy write-back was not copied out within two seconds");
     }
-    // GL thread: copies signalled snapshot readbacks; wait forces the one for index. flush submits
-    // queued commands first, so fences the driver still holds can signal (an idle GL thread).
+    // GL thread. wait forces that slot's readback. flush submits queued commands first: an idle thread's driver may hold them.
     void collect_snapshots(int wait = -1, bool flush = false) {
         for (auto it = pending_reads.begin(); it != pending_reads.end();) {
             auto& d = snapshots[it->index];
@@ -924,14 +886,13 @@ void main(){
         return snapshot_readable[std::size_t(index)].load(std::memory_order_acquire) ==
                snapshot_generation[std::size_t(index)].load(std::memory_order_relaxed);
     }
-    // Recording thread: until snapshot index is read back (GlesRenderer::wait_snapshot).
+    // Recording thread.
     void wait_readback(int index);
-    // The selected snapshot's bytes for an EFB pixel, once its readback is mapped;
-    // null when peeks go to the live EFB.
+    // Null when peeks go to the live EFB.
     const std::uint8_t* peek_snapshot(int x, int y, bool color);
-    // snapshot_efb at a resolution divisor of 1, 2 or 4.
+    // scale: 1, 2 or 4.
     int snapshot(const EfbRegion& requested, int scale);
-    // GL thread: publishes the depth readbacks whose fence has signalled, so readers need not wait.
+    // GL thread.
     bool depth_readbacks_pending() const {
         for (const auto& d : depth_readbacks) if (d.fence) return true;
         return false;
@@ -957,7 +918,7 @@ void main(){
         gl_check("EFB depth readback map");
         d.published.store(d.fenced, std::memory_order_release);
     }
-    // Submission thread: GL work runs there in call order; inline when not started.
+    // GL work runs on this thread in call order, or inline when it is not started.
     struct Submission {
         std::thread thread;
         std::thread::id id;
@@ -966,15 +927,15 @@ void main(){
         std::deque<std::function<void()>> queue;
         std::uint64_t submitted = 0, completed = 0;
         bool running = false, stopping = false;
-        // Set by a thread waiting for a snapshot readback: the idle GL thread polls (and flushes) now.
+        // Set by a thread waiting for a readback, so the idle GL thread polls now.
         bool poll_now = false;
         std::exception_ptr failure;
         std::function<void()> unbind;
-        // Set when GL work runs on a thread the host owns instead of this renderer's own.
+        // Set when the host owns the GL thread (start_submission_on).
         std::function<void(std::function<void()>)> post;
     } submission;
     std::function<void()> swap;
-    // The thread that draws the window and swaps, with a context of its own (start_presentation).
+    // Draws the window and swaps, in a context of its own.
     struct Presentation {
         struct Frame {
             GLuint texture = 0;
@@ -1086,22 +1047,19 @@ void main(){
         p.thread.join();
         p.running = false;
     }
-    // keeps_clears: the task only swaps attachments or settles the waiting clears it reads itself,
-    // so they stay for the work after it.
+    // keeps_clears: the task leaves the waiting clears to the work after it, or settles those it reads itself.
     void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
         auto& q = submission;
         if (!keeps_clears) op = [this, inner = std::move(op)] { render_tile_copies(); settle_clear(); inner(); };
         if (!q.running || std::this_thread::get_id() == q.id) { op(); return; }
         std::unique_lock<std::mutex> lock(q.mutex);
         if (q.failure) std::rethrow_exception(q.failure);
-        // Bounded lag: the recording thread runs at most a few segments ahead.
         {
             sync_stats::Wait blocked("gl-queue-full");
             q.done.wait(lock, [&] { return (q.post ? q.submitted - q.completed : q.queue.size()) < limits.queued_tasks || q.failure; });
         }
         if (q.failure) std::rethrow_exception(q.failure);
         if (sync_stats::enabled()) {
-            // Diagnostics: each task's wall and CPU time on the GL thread, by the caller's context.
             const char* tag = sync_stats::context("gl: other");
             op = [tag, inner = std::move(op)] { sync_stats::Task timed(tag); inner(); };
         }
@@ -1120,7 +1078,7 @@ void main(){
         q.done.wait(lock, [&] { return q.completed >= target || q.failure; });
         if (q.failure) std::rethrow_exception(q.failure);
     }
-    // A GL thread task that takes this long is a visible freeze: the log says what it waited for.
+    // A GL thread task this long is a visible freeze.
     static constexpr double stall_ms = 100;
     static constexpr unsigned max_stalls = 40;
     const std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
@@ -1156,7 +1114,7 @@ void main(){
         const Usage before = usage();
         const ProgramWork programs = program_work();
     };
-    // Runs one task on the GL thread. A failure latches; the recording thread sees it next.
+    // GL thread. A failure latches; the recording thread sees it next.
     void run_task(std::function<void()>& op) {
         auto& q = submission;
         StallLog stall(*this);
@@ -1181,8 +1139,7 @@ void main(){
         }
         q.done.notify_all();
     }
-    // Idle GL thread: publishes arrived snapshot and depth readbacks, latching a failure as run_task
-    // does. Queued commands are flushed first: with no more work coming, the driver may hold them.
+    // For an idle GL thread. Flushes first: with no more work coming, the driver may hold queued commands.
     void poll_readbacks() {
         auto& q = submission;
         try {
@@ -1209,8 +1166,7 @@ void main(){
             {
                 std::unique_lock<std::mutex> lock(q.mutex);
                 if (depth_readbacks_pending() || !pending_reads.empty() || !fenced_readbacks.empty()) {
-                    // A readback is in flight: wake every millisecond, or when a reader waits for one,
-                    // to publish it once its fence signals, without waiting for later GL work.
+                    // Publishes a readback soon after its fence signals, without waiting for later GL work.
                     {
                         sync_stats::Wait idle("gl-idle-readback-pending");
                         q.ready.wait_for(lock, std::chrono::milliseconds(1), [&] { return q.stopping || !q.queue.empty() || q.poll_now; });
@@ -1503,7 +1459,7 @@ void main(){
     void clear_efb_gl(const EfbClear&);
     void clear_efb_now(const EfbClear&, bool waited);
     void draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile);
-    // Whether a clear writes some channels and must keep others. RGB8 clears to the opaque alpha the EFB has.
+    // Some channels written, others kept. An RGB8 clear writes the opaque alpha the EFB already has.
     static bool masks_channels(const EfbClear& c, bool alpha_write) { return c.color_write ? c.rgba6 && !alpha_write : alpha_write; }
     void attach_color() {
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -1530,16 +1486,12 @@ void main(){
     void fill_by_alpha_gl(const EfbAlphaFill&);
     void copy_display_gl(const DisplayCopy&, std::uint8_t* destination);
     void present_gl(const FramebufferView&, int width, int height, bool black);
-    // Packs D24 depth as RGB8 into target; with_color appends the EFB colour as a
-    // second block of width columns.
-    // Packs the depth (and colour) of the EFB's frame target, or of other depth and colour textures,
-    // in rendered pixels.
+    // Packs D24 depth as RGB8, in rendered pixels; with_color appends the colour as a second block of width columns.
     void pack_efb(GLuint target, int x, int y, int width, int height, int scale = 1, bool with_color = false,
                   GLuint depth_texture = 0, GLuint color_texture = 0);
-    // A peek at EFB row y in the strip below the frame (efb_height <= y < 528), read live.
+    // y is an EFB row below the frame, read live.
     std::uint32_t peek_strip(int x, int y, bool color);
-    // Stores width x height RGBA8 texels of texture from (x, y) into buffer as bytes, rows
-    // stride texels apart from texel offset, as glReadPixels would pack them.
+    // Packs texels as glReadPixels would; offset and stride count texels.
     void store_texels(GLuint texture, GLuint buffer, int x, int y, int width, int height, int offset, int stride) {
         if (!store_program) {
             store_program = link_compute(R"GLSL(#version 310 es
@@ -1568,17 +1520,14 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
         glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     }
-    // The snapshot's rows from row0, its depth and then colour columns from column0, into its
-    // buffer at the offsets a whole readback would use.
+    // At the offsets a whole readback would use.
     void store_snapshot(const Snapshot& snapshot, int row0, int row_count, int column0, int column_count) {
         const int columns = efb_width / snapshot.scale;
         for (int block = 0; block < 2; ++block)
             store_texels(snapshot.texture, snapshot.pack, block * columns + column0, row0, column_count, row_count,
                          row0 * 2 * columns + block * columns + column0, 2 * columns);
     }
-    // Fast shading keeps draw-sync snapshots at quarter resolution unless the limits ask
-    // for another; the deferred callbacks peek single pixels and read the nearest sample.
-    // snapshot_efb_exact snapshots are always full resolution.
+    // Draw-sync callbacks peek single pixels, so fast shading keeps a quarter of the resolution.
     int snapshot_scale() const {
         if (limits.direct.snapshot_scale) return std::max(limits.direct.snapshot_scale, divisor);
         return limits.direct.shading == DirectShading::fast ? 4 : 1;
@@ -1627,8 +1576,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
     }
     void reinterpret_format(bool target_rgba6) {
         if (rgba6 == target_rgba6) return;
-        // Fast direct shading keeps RGBA6 as plain RGBA8 values: copies and
-        // clears after a format change must not reinterpret what fast programs drew.
+        // Fast shading keeps RGBA6 as RGBA8 values, which must not be reinterpreted.
         if (direct && limits.direct.shading == DirectShading::fast) { rgba6 = target_rgba6; return; }
         ++stats.format_conversions;
         copy_surface();
@@ -1747,9 +1695,7 @@ void main(){
           texelFetch(uImage,ivec2(x,GX_EFB_TOP-clamp(y+1,top,bottom)),0).rgb*float(uFilter.z);
  color=vec4(clamp(sum/64.0,0.0,1.0),1.0);
 })GLSL";
-        // A nearest blit's mapping, rows flipped (the window's top row shows source row 0): the
-        // texture coordinate is interpolated and sampled nearest, as drivers run such a blit,
-        // with no per-pixel integer work. The XFB texture is exactly the source's size.
+        // Like a nearest blit: an interpolated coordinate, with no per-pixel integer work. Rows are flipped.
         present.vertex = "#version 310 es\nout highp vec2 vSource;\nvoid main(){vec2 "
                          "p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);vSource=vec2(p.x,1.0-p.y);}";
         present.fragment = R"GLSL(#version 310 es
@@ -1760,8 +1706,8 @@ layout(location=0) out vec4 color;
 void main(){
  color=vec4(texture(uImage,vSource).rgb,1.0);
 })GLSL";
-        // A symmetric three-tap vertical filter (a,64-2a,a) over full-height copies is two
-        // bilinear lookups 2a/64 rows above and below; clamping matches at the EFB edges.
+        // A symmetric filter (a, 64 - 2a, a) is two bilinear lookups 2a/64 rows above and below;
+        // clamping matches at the EFB edges.
         GlesDrawPipeline taps = copy;
         taps.fragment = "#version 310 es\nprecision mediump float;\nuniform mediump sampler2D uImage;\n"
                         "uniform highp vec3 uTaps;\nlayout(location=0) out vec4 color;\n" + efb_size_glsl() +
@@ -1785,11 +1731,10 @@ void main(){
         present_rgb_destination = glGetUniformLocation(present_rgb_program, "uDestination");
         gl_check("native RGB display-copy/presentation shader");
     }
-    // Fast shading copies colour formats without the 4/5/6-bit channel quantization
-    // and box-filters half-scale copies with one bilinear lookup.
+    // Copies the colour without quantizing channels to 4, 5 or 6 bits.
     bool fast_copy(const TextureCopy& p) const {
-        // Half-scale copies box-filter in the copy shader with GX's integer rounding; a linear
-        // blit rounds as the driver chooses, and on Mesa every blit flushes all queued work.
+        // Outside the strip, half-scale copies use the copy shader for GX's integer rounding: a linear blit rounds as the
+        // driver chooses, and on Mesa every blit flushes all queued work.
         return limits.direct.shading == DirectShading::fast && !p.depth && !p.filtered() && (!p.half_scale || p.strip) &&
                (p.format == 1 || p.format == 4 || p.format == 6 || (p.format >= 7 && p.format <= 10));
     }
@@ -1821,9 +1766,8 @@ void main(){
         return a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
                a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
     }
-    // The rectangles copy p reads in the frame's and the strip's targets (GLES lower-left origin),
-    // widened for the copy filter's row taps and the render divisor's rounding. Not across, so
-    // copies of side-by-side tiles do not touch each other's clears.
+    // What p reads in the frame's and the strip's targets (lower-left origin), widened for the filter's row taps and the
+    // divisor's rounding. Not widened across at full size, so side-by-side tiles do not touch each other's clears.
     std::pair<RasterRect, RasterRect> copy_reads(const TextureCopy& p) const {
         RasterRect frame, strip;
         if (p.strip) strip = {p.x, EfbLayout::rows - p.y - p.height, p.width, p.height};
@@ -1837,11 +1781,7 @@ void main(){
         const auto widen = [&](RasterRect r) { return r.width && r.height ? RasterRect{r.x - mx, r.y - my, r.width + 2 * mx, r.height + 2 * my} : r; };
         return {widen(frame), widen(strip)};
     }
-    // A copy whose clear rewrites a whole attachment the copy does not read leaves that
-    // attachment's contents dead: invalidating it spares the GPU writing it back when the
-    // copy ends the pass. Colour invalidation needs alpha cleared too (RGB8 keeps it opaque).
-    // Whether a copy's clear covers exactly its rectangle: in the frame's target, and for a copy
-    // across the frame's last row also in the strip's.
+    // Whether the clear covers exactly the rectangle the copy reads, in both targets for a split copy.
     bool clear_matches(const TextureCopy& p) const {
         const auto& c = *p.clear;
         const auto same = [](const RasterRect& a, int x, int y, int width, int height) {
@@ -1855,6 +1795,7 @@ void main(){
         return same(c.rectangle, p.x, 0, p.width, efb_height - p.y) &&
                same(c.strip_rectangle, p.x, efb_strip_height - below, p.width, below);
     }
+    // An attachment the clear rewrites and the copy does not read need not be written back when the copy ends the pass.
     void invalidate_cleared(const TextureCopy& p) {
         const auto& c = *p.clear;
         if (p.strip || c.rectangle.x || c.rectangle.y || c.rectangle.width != efb_width || c.rectangle.height != efb_height) return;
@@ -1867,18 +1808,16 @@ void main(){
         glInvalidateFramebuffer(GL_FRAMEBUFFER, count, attachments);
         ++stats.invalidations;
     }
-    // Fast copies other than luminance are blits: the EFB colour already holds the texel the
-    // copy decodes to, and the target's swizzle selects the copied channel (one where the copy
-    // format or EFB has none).
+    // Fast copies other than luminance are blits: the target's swizzle selects the channels the copy decodes to.
     bool blit_copy(const TextureCopy& p) const { return fast_copy(p) && !(p.format == 1 && p.luminance); }
-    // What a resident copy program computes, but for its outputs.
+    // What a copy program's source depends on, besides its output count. Stored in programs.list.
     std::uint32_t copy_mode(const TextureCopy& p) const {
         return std::uint32_t(p.format) | (std::uint32_t(p.half_scale) << 8) | (std::uint32_t(p.rgba6) << 9) |
                (std::uint32_t(p.luminance) << 10) | (std::uint32_t(p.depth) << 11) | (std::uint32_t(fast_copy(p)) << 12) |
                (std::uint32_t(p.filtered()) << 13) | (std::uint32_t(p.split || p.strip) << 16);
     }
     static constexpr std::uint32_t copy_mode_fast = 1u << 12;
-    // A copy with the mode's fields; a split one for copies that read the strip.
+    // split stands for any copy that reads the strip.
     static TextureCopy copy_of_mode(std::uint32_t mode) {
         TextureCopy p;
         p.format = mode & 0xff;
@@ -1887,9 +1826,7 @@ void main(){
         p.split = mode >> 16 & 1;
         return p;
     }
-    // Resident copies queued while nothing else has reached the renderer: the EFB they read is
-    // the same. Copies whose pass differs only in its target render in one pass (flush_copies),
-    // and so do same-size copies of other strip rectangles (strip_run).
+    // Resident copies wait until something else reaches the renderer: until then they read the same EFB and can share passes.
     struct PendingCopy {
         TextureCopy plan;
         GlesDirect::ResidentTarget target;
@@ -1900,12 +1837,11 @@ void main(){
     static constexpr std::size_t strip_targets = 8, strip_run_limit = 4 * strip_targets;
     unsigned draw_targets = merged_targets;  // Targets a strip pass fills, up to strip_targets.
     GLuint merge_framebuffer = 0;
-    // By target count, and copy_mode for copies that convert (0: the texel as it is).
+    // mode: copy_mode for copies that convert, 0 to keep the texel.
     struct StripProgram { std::uint32_t mode = 0; unsigned count = 0; GLuint name = 0; GLint origins = -1; };
     std::vector<StripProgram> strip_programs;
     bool strip_tile(const TextureCopy& p) const { return p.strip && blit_copy(p) && !p.half_scale && divisor == 1; }
-    // Whether strip copy p reads what it would have read before the queued strip copies' clears,
-    // so that all of them can be copied first and cleared afterwards.
+    // Whether the queued strip copies' clears leave what p reads alone, so all can be copied first and cleared afterwards.
     bool strip_run(const TextureCopy& p, std::uint64_t token, std::uint64_t bytes) const {
         if (pending_copies.empty() || pending_copies.size() == strip_run_limit || !strip_tile(p)) return false;
         const auto read = copy_reads(p).second;
@@ -1916,8 +1852,7 @@ void main(){
                    !(token < c.token + c.bytes && c.token < token + bytes);
         });
     }
-    // Whether copy p, about to be queued, renders in the same pass as the queued copies: the same
-    // EFB rectangle, scale and format state, and the same blit, or the same program and uniforms.
+    // Whether p can render in the same pass as the queued copies.
     bool merges(const TextureCopy& p, std::uint64_t token, std::uint64_t bytes) const {
         if (strip_tile(p)) return strip_run(p, token, bytes);
         if (pending_copies.empty() || pending_copies.size() >= merged_targets) return false;
@@ -1933,7 +1868,7 @@ void main(){
             if (token < c.token + c.bytes && c.token < token + bytes) return false;
         return true;
     }
-    // Attaches the targets to the merge framebuffer, which is left bound.
+    // Leaves the merge framebuffer bound.
     void attach_merged(const GlesDirect::ResidentTarget* targets, unsigned count) {
         if (!merge_framebuffer) glGenFramebuffers(1, &merge_framebuffer);
         glBindFramebuffer(GL_FRAMEBUFFER, merge_framebuffer);
@@ -1946,17 +1881,17 @@ void main(){
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             throw std::runtime_error("merged texture-copy framebuffer is incomplete");
     }
-    // Detaches them, so retired targets are not kept alive.
+    // Attached targets would stay alive after they retire.
     void detach_merged(unsigned count) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, merge_framebuffer);
         for (unsigned i = 0; i < count; ++i) glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
     }
-    // Blits a rectangle of the bound EFB target, its rows from the bottom, to the bound draw framebuffer.
+    // rectangle is in the bound EFB target, rows from the bottom.
     void blit_efb(const RasterRect& rectangle, int x0, int y0, int x1, int y1, GLenum filter) const {
         const auto r = divide_rect(rectangle, divisor);
         glBlitFramebuffer(r.x, r.y, r.x + r.width, r.y + r.height, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, filter);
     }
-    // A copied texel after its copy format's encoding and decoding, for FORMAT, RGBA6 and LUMINANCE.
+    // A texel after its copy format's encoding and decoding. Needs FORMAT, RGBA6 and LUMINANCE defined.
     static constexpr const char* decode_copy = R"GLSL(int e4(int v){return v*17;}
 int e5(int v){return (v<<3)|(v>>2);}
 int e6(int v){return (v<<2)|(v>>4);}
@@ -1976,8 +1911,7 @@ vec4 decode(ivec4 c){
         const bool fast = mode & copy_mode_fast, below = p.split;
         GlesDrawPipeline pipeline;
         pipeline.vertex = "#version 310 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
-        // Mirrors decode_texture_copy: copy encoding followed by its sample-format decode,
-        // with the copy mode fixed at compile time.
+        // Mirrors decode_texture_copy.
         if (fast) pipeline.fragment = fast_copy_fragment(p);
         else pipeline.fragment = "#version 310 es\nprecision highp float;\nprecision highp int;\n#define FORMAT " + std::to_string(int(p.format)) +
             "\n#define HALF " + std::to_string(int(p.half_scale)) + "\n#define RGBA6 " + std::to_string(int(p.rgba6)) +
@@ -2042,13 +1976,11 @@ ivec4 pair(int x,int y){
         define_efb(pipeline, true);
         return pipeline;
     }
-    // Renders copy plans[0] into the targets of count copies in one pass: a blit writes every
-    // draw buffer (each target's swizzle follows its own copy's format), and a copy program
-    // writes the same value to each of its outputs.
+    // Renders copies that differ only in their targets in one pass. Each target's swizzle follows its own copy's format.
     void resident_pass(const TextureCopy* plans, const GlesDirect::ResidentTarget* targets, unsigned count) {
         const TextureCopy& p = plans[0];
         const bool fast = fast_copy(p);
-        // The program reads rows below the frame from the strip's target, as for a split copy.
+        // Rows below the frame come from the strip's target.
         const bool below = p.split || p.strip;
         if (below && fast && !blit_copy(p))
             throw std::runtime_error("fast EFB copies into the rows below the frame need the blit");
@@ -2064,8 +1996,7 @@ ivec4 pair(int x,int y){
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
             const GLenum filter = p.half_scale ? GL_LINEAR : GL_NEAREST;
             if (p.split) {
-                // Rows from the frame's target, then the rest from the strip's; destination row r
-                // holds EFB row p.y + r (times two for half scale), as for one blit.
+                // Destination row r holds EFB row p.y + r (times two for half scale), as for one blit.
                 const int frame_rows = efb_height - p.y, below = p.height - frame_rows, scale = p.half_scale ? 2 : 1;
                 blit_efb({p.x, 0, p.width, frame_rows}, 0, frame_rows / scale, p.destination_width(), 0, filter);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, strip_framebuffer);
@@ -2148,8 +2079,7 @@ ivec4 pair(int x,int y){
         pipeline.fragment += "void main(){\n ivec2 o=ivec2(gl_FragCoord.xy)*ivec2(1,-1);\n" + body + "}";
         return pipeline;
     }
-    // Fills the targets of up to draw_targets copies of one size and strip_mode in one draw, each
-    // from its own rectangle of source, the strip's colour or tile_color.
+    // source is the strip's colour or tile_color.
     // On Mali-G31 r20 every blit from the strip costs about 0.8 ms, whatever its size.
     void strip_pass(const PendingCopy* copies, unsigned count, GLuint source) {
         const auto mode = strip_mode(copies[0].plan);
@@ -2191,13 +2121,12 @@ ivec4 pair(int x,int y){
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         gl_check("strip texture copies");
     }
-    // The swizzle of a target that holds decoded texels; targets are reused across formats.
+    // Targets are reused across formats and keep the swizzle of their last use.
     static void plain_swizzle(GLuint texture) {
         glBindTexture(GL_TEXTURE_2D, texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
     }
-    // A blit copy's target swizzle (bound to unit 0).
     void set_copy_swizzle(const TextureCopy& p, GLuint texture) {
         const GLint alpha = p.rgba6 ? GL_ALPHA : GL_ONE;
         GLint swizzle[4] = {GL_RED, GL_GREEN, GL_BLUE, p.format == 4 ? GL_ONE : alpha};
@@ -2207,7 +2136,7 @@ ivec4 pair(int x,int y){
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, swizzle[0]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, swizzle[1]);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, swizzle[2]); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, swizzle[3]);
     }
-    // A copy program that also writes its value to outputs 1 to count - 1.
+    // Adds outputs 1 to count - 1 with the same value.
     static std::string with_outputs(std::string fragment, unsigned count) {
         const std::string output = "layout(location=0) out vec4 color;\n";
         const auto declared = fragment.find(output);
@@ -2223,7 +2152,7 @@ ivec4 pair(int x,int y){
         fragment.insert(declared + output.size(), declarations);
         return fragment;
     }
-    // GL thread. Copies of tiles, waiting to share a pass; plan.x is the column in the tile target.
+    // GL thread. Waiting to share a pass; plan.x is the column in the tile target.
     std::vector<PendingCopy> tile_copies;
     void render_tile_copies() {
         if (tile_copies.empty()) return;
@@ -2251,7 +2180,7 @@ ivec4 pair(int x,int y){
     void settle_copy(GLuint texture) {
         if (std::any_of(tile_copies.begin(), tile_copies.end(), [&](const PendingCopy& c) { return c.target.texture == texture; })) render_tile_copies();
     }
-    // The tile that holds everything copy p reads.
+    // The newest tile that holds everything p reads.
     const Tile* copied_tile(const TextureCopy& p) const {
         if (!p.strip || p.depth || p.half_scale || p.filtered() || (fast_copy(p) && !blit_copy(p))) return nullptr;
         const RasterRect read{p.x, EfbLayout::rows - p.y - p.height, p.width, p.height};
@@ -2272,14 +2201,14 @@ ivec4 pair(int x,int y){
         for (const auto& c : copies) if (c.plan.clear) clear_efb_gl(*c.plan.clear);
         return true;
     }
-    // GL thread: renders the queued copies, then their clears. Only a strip run has more than one clear.
+    // GL thread. Only a strip run has more than one clear.
     void render_copies(const std::vector<PendingCopy>& copies) {
         if (queue_tile_copies(copies)) return;
         render_tile_copies();
         const auto& p = copies.front().plan, &last = copies.back().plan;
         const bool strip = copies.size() > 1 && strip_tile(p);
-        // Clears waiting outside the rows this pass reads keep waiting, so a run of clearing copies
-        // reads the EFB without a write between its blits; a format change redraws all of it.
+        // Waiting clears the pass does not read keep waiting, so a run of clearing copies has no write between its blits.
+        // A format change redraws all of the EFB.
         const auto touches = [](const std::vector<EfbClear>& clears, const RasterRect& read, bool strip) {
             return std::any_of(clears.begin(), clears.end(), [&](const EfbClear& c) { return overlaps(strip ? c.strip_rectangle : c.rectangle, read); });
         };
@@ -2312,7 +2241,7 @@ ivec4 pair(int x,int y){
         if (last.clear) clear_efb_gl(*last.clear);
         stats.merged_copies += copies.size() - 1;
     }
-    // Owner thread: hands the queued copies to the GL thread.
+    // Owner thread.
     void flush_copies() {
         if (pending_copies.empty()) return;
         auto& g = *this;
@@ -2331,7 +2260,7 @@ ivec4 pair(int x,int y){
         for (const auto& r : c.covered) { std::memcpy(c.destination + r.first, from, r.second - r.first); from += r.second - r.first; }
     }
     void materialize(const GlesResidentCopy& c) {
-        // A broken stamp means the game reused the memory: the copy no longer exists there.
+        // The game reused the memory.
         if (!c.intact()) return;
         // A written-back copy whose bytes have landed is in memory already.
         if (c.landed) return;
@@ -2370,8 +2299,8 @@ ivec4 pair(int x,int y){
         store_uncovered(c, pixels);
         gl_check("resident texture-copy materialization");
     }
-    // The wait and the fence both flush on Mali: retire before the window is drawn and fence after the swap,
-    // or the presentation and what the swap callback draws over it become two render passes.
+    // The wait and the fence both flush on Mali: retire before the window is drawn and fence after the swap, or what the
+    // swap callback draws becomes a second render pass.
     void retire_frames() {
         while (frames.size() >= frames_in_flight) {
             sync_stats::Wait blocked("frame-fence (previous frame)");
@@ -2561,8 +2490,7 @@ void GlesRenderer::Impl::bloom_resources() {
                                "gl_Position=vec4(p*2.0-1.0,0.0,1.0);}";
     const std::string header = "#version 310 es\nprecision highp float;\nuniform highp sampler2D uImage;\n"
                                "layout(location=0) out vec4 color;\n";
-    // Each quarter-size texel is the 4x4 box of its EFB block (a half-scale copy sampled
-    // at half size), kept where its I8 luminance exceeds the threshold.
+    // The 4x4 box of an EFB block, kept where its I8 luminance exceeds the threshold.
     const std::string mask = header + efb_size_glsl() + "uniform float uThreshold;\nvoid main(){\n"
         " vec2 base=floor(gl_FragCoord.xy)*4.0;vec2 texel=1.0/uEfb;\n"
         " vec3 c=(texture(uImage,(base+vec2(1.0,1.0))*texel).rgb+texture(uImage,(base+vec2(3.0,1.0))*texel).rgb+\n"
@@ -2638,8 +2566,7 @@ void GlesRenderer::Impl::end_bloom_gl(const EfbBloom& p) {
     pass(2, b.textures[1], sizes[2][0], sizes[2][1]);
     std::swap(color, b.scene);
     attach_color();
-    // The colour and depth framebuffer, as the game's draws and depth clear that follow
-    // use it: switching framebuffers would end this render pass and reload the EFB.
+    // The framebuffer the game's next draws use: switching would end this render pass and reload the EFB.
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glViewport(0, 0, render_width, render_height);
     glEnable(GL_BLEND); glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_ONE, GL_ONE);
@@ -2718,8 +2645,7 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     if (s.width && s.height) settle_strip();
     clear_efb_now(operation, false);
 }
-// Fills the scissored part of the bound framebuffer. For patterned clears, and for those of colour
-// or alpha alone: Mali's r20p0 driver lets glClear reach the channels the colour mask leaves out.
+// For patterned clears and those of colour or alpha alone: Mali's r20p0 glClear reaches channels the colour mask leaves out.
 void GlesRenderer::Impl::draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile) {
     if (!clear_program) {
         GlesDrawPipeline p;
@@ -3076,7 +3002,7 @@ void GlesRenderer::copy_texture(const TextureCopy& p, std::uint8_t* destination,
                 gl_check("native EFB texture-copy readback");
             }
         };
-        // Direct draws are recorded and submitted on the GL thread; read back after them, there.
+        // Direct draws run on the GL thread, so the readback follows them there.
         sync_stats::Context ctx_2029("copy-texture-readback");
         if (g.direct) { g.direct->flush(); g.execute(read, true); }
         else read();
@@ -3106,8 +3032,7 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
     if (!destination || (address & 31) || capacity < required || capacity > UINTPTR_MAX-address)
         throw std::invalid_argument("invalid native texture-copy destination span");
     if (contents && !p.clear) {
-        // The copy leaves the EFB as it is, and its bytes are known: no GPU copy. Memory takes
-        // them as a host write would, after earlier write-backs into it, and lookups read them there.
+        // The copy's bytes are known and the EFB stays as it is, so memory takes them as a host write would.
         try {
             std::uint64_t earlier = 0;
             for (const auto& w : g.issued_write_backs)
@@ -3128,8 +3053,7 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
         g.flush_direct();
         std::shared_ptr<Impl::WriteBack> write_back;
         if (contents || g.writes_back(token, required)) {
-            // Copies reach memory in issue order, as on the console: an earlier one into this
-            // memory lands first. Made about a frame earlier, it is usually read back by now.
+            // Copies reach memory in issue order, as on the console. An earlier one is usually read back by now.
             std::uint64_t earlier = 0;
             for (const auto& w : g.issued_write_backs)
                 if (w->token < std::uint64_t{token} + required && token < std::uint64_t{w->token} + w->bytes) earlier = w->sequence;
@@ -3143,7 +3067,6 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
             write_back->sequence = ++g.write_back_sequence;
             write_back->token = token;
             write_back->bytes = required;
-            // With a GL submission thread, readbacks are copied out on the copier's.
             write_back->copier = g.submission.running;
             if (write_back->copier) g.start_copier();
             write_back->packed = Impl::packs_bytes(p);
@@ -3163,7 +3086,6 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
                 g.read_back_unpacked();
                 g.read_back({write_back});
             } else {
-                // Read back with the packed ones issued around it (see land_write_backs).
                 g.unpacked.push_back(write_back);
                 g.last_unpacked = std::chrono::steady_clock::now();
                 if (g.unpacked.size() == 8) g.read_back_unpacked();
@@ -3186,9 +3108,7 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     STARLET_GX_TRACE_RENDERER(land_write_backs, [&](trace::Encoder& e) { e.w.u64(through); e.w.u8(wait); });
     auto& g = *impl_; g.check_owner();
     auto& issued = g.issued_write_backs;
-    // Packed copies are read back together once 2 ms pass without another (Bianco Hills copies
-    // its five goop maps back to back), well before the next frame's copies into the same memory
-    // need them; the next display copy reads back any left.
+    // Packed copies share a readback once 2 ms pass without another: Bianco Hills copies five goop maps back to back.
     if (!g.unpacked.empty() && std::chrono::steady_clock::now() - g.last_unpacked >= std::chrono::milliseconds(2)) {
         try { g.read_back_unpacked(); } catch (...) { g.failed = true; throw; }
     }
@@ -3196,7 +3116,7 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     if (g.failed) throw std::runtime_error("GLES renderer failed; destroy it before further rendering");
     try {
         auto& q = g.submission;
-        // GL work inline on this thread: collect here, as the GL thread does after each task.
+        // Without a GL thread, collect here.
         if (!q.running) g.collect_write_backs();
         while (!issued.empty() && issued.front()->sequence <= through) {
             const auto& w = issued.front();
@@ -3217,7 +3137,6 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     } catch (...) { g.failed = true; throw; }
     return true;
 }
-// As wait_readback, for a write-back's readback.
 void GlesRenderer::Impl::wait_write_back(std::uint64_t sequence) {
     auto& q = submission;
     if (!q.running || q.post || std::this_thread::get_id() == q.id) {
@@ -3349,8 +3268,7 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
 void GlesRenderer::wait_until_idle() {
     STARLET_GX_TRACE_RENDERER(wait_until_idle);
     auto& g = *impl_; g.require_ready();
-    // Direct draws consume their inputs when recorded and keep copies GPU-resident,
-    // so completion needs only GL command order; presentation bounds the queue.
+    // Direct draws consume their inputs when recorded and copies stay on the GPU, so GL command order is enough.
     if (g.direct) return;
     sync_stats::Context ctx_2156("wait-until-idle");
     g.execute([&g] {
@@ -3409,8 +3327,7 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
     g.snapshot_refs[index] = 1;
     g.last_snapshot = static_cast<int>(index);
     g.last_snapshot_writes = g.efb_writes;
-    // The readback covers whole rows of the packed texture between the region's first and
-    // last row; within them only the region's depth and colour columns are transferred.
+    // Whole rows are mapped; within them only the region's columns are transferred.
     const int columns = g.efb_width / scale, rows = g.efb_height / scale;
     int row0 = 0, row_count = rows, column0 = 0, column_count = columns;
     if (!region.empty()) {
@@ -3435,7 +3352,6 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                     [&](const Impl::PendingRead& r) { return r.index == index; }), g.pending_reads.end());
             }
             if (snapshot.texture && snapshot.scale != scale) {
-                // The slot held a snapshot of another resolution: its objects are made anew.
                 if (g.snapshot_pixels[index]) {
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, snapshot.pack); glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); g.snapshot_pixels[index] = nullptr;
@@ -3452,8 +3368,6 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                     throw std::runtime_error("EFB snapshot framebuffer is incomplete");
                 snapshot.scale = scale;
             }
-            // Callbacks read single pixels from the readback a frame later, when the pack
-            // has long retired, instead of waiting for it now.
             g.pack_efb(snapshot.framebuffer, 0, 0, g.efb_width / scale, g.efb_height / scale, scale / g.divisor, true);
             if (!snapshot.pack) {
                 glGenBuffers(1, &snapshot.pack); glBindBuffer(GL_PIXEL_PACK_BUFFER, snapshot.pack);
@@ -3472,7 +3386,7 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                     glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
                     glReadPixels(0, 0, 2 * columns, row_count, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
                 } else {
-                    // Into the buffer at the same offsets as a whole readback: depth, then colour.
+                    // At the offsets of a whole readback: depth, then colour.
                     glPixelStorei(GL_PACK_ROW_LENGTH, 2 * columns); glPixelStorei(GL_PACK_SKIP_ROWS, row0);
                     for (int block = 0; block < 2; ++block) {
                         glPixelStorei(GL_PACK_SKIP_PIXELS, block * columns + column0);
@@ -3502,9 +3416,7 @@ void GlesRenderer::wait_snapshot(int index) {
     sync_stats::Context ctx_2295("snapshot-wait");
     g.wait_readback(index);
 }
-// Waits until the GL thread publishes the snapshot's readback, which it does after each task and,
-// while idle, every millisecond: the wait covers the GPU work up to the snapshot, not the GL work
-// queued after it. A GL thread the host owns (start_submission_on) runs a collection task instead.
+// Waits for the GPU work up to the snapshot, leaving later GL work queued. A GL thread the host owns runs a collection task.
 void GlesRenderer::Impl::wait_readback(int index) {
     auto& q = submission;
     if (!q.running || q.post || std::this_thread::get_id() == q.id) {
@@ -3583,7 +3495,7 @@ void GlesRenderer::start_submission(std::function<void()> release, std::function
     });
     q.id = id.get();
     q.running = true;
-    // Submission serves only the direct path; it exists before the first GX operation.
+    // Submission serves only the direct path.
     g.ensure_direct();
 }
 void GlesRenderer::start_submission_on(std::function<void(std::function<void()>)> post) {
@@ -3699,7 +3611,7 @@ const std::uint8_t* GlesRenderer::Impl::peek_snapshot(int x, int y, bool color) 
         wait_readback(snapshot);
     }
     if (!snapshot_region[std::size_t(snapshot)].contains(x, y)) {
-        // Outside the read-back region: the retained snapshot itself, after queued GL work.
+        // The retained snapshot still holds what was not read back.
         ++stats.region_misses;
         sync_stats::Context ctx_2427("peek-region-miss");
         execute([&] {
@@ -3727,8 +3639,7 @@ std::uint32_t GlesRenderer::peek_depth(int x, int y) {
     if (y>=g.efb_height) return g.peek_strip(x, y, false);
     if (const auto* pixel = g.peek_snapshot(x, y, false)) return packed_depth(pixel);
     ++g.stats.live_peeks;
-    // Points tested in a row with no EFB write between them (RE4's lens flares and glows test 12
-    // each) wait for queued GL work once: the first reads the whole EFB's depth as of that point.
+    // Points tested in a row (RE4's lens flares test 12 each) wait for queued GL work once: the first reads the whole depth.
     if (g.live_depth_writes != g.efb_writes) {
         g.live_depth.resize(std::size_t(g.efb_width) * g.efb_height * 4);
         sync_stats::Context ctx_2454("live-depth-peek");
@@ -3763,7 +3674,6 @@ int GlesRenderer::request_depth_readback() {
                 glGenBuffers(1, &d.pack); glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
                 glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
             }
-            // As read_depth for a live peek, into the pack buffer.
             g.copy_surface();
             g.pack_efb(g.copy_framebuffer, 0, 0, g.render_width, g.render_height);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack); glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -3835,7 +3745,7 @@ std::uint32_t GlesRenderer::peek_color(int x, int y) {
     }, true);
     return argb(pixel.data());
 }
-// The strip's rows lie below the frame, where snapshots do not reach: peeks there read the strip live.
+// Snapshots do not reach these rows.
 std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
     ++stats.live_peeks;
     const int row = EfbLayout::rows - 1 - y;  // The strip's GL row, its top row last.
@@ -3889,7 +3799,7 @@ std::vector<std::uint8_t> GlesRenderer::readback() {
         gl_check("EFB readback"); return pixels;
     } catch (...) { g.failed = true; throw; }
 }
-// Diagnostic counters; with a submission thread running they are read unsynchronized.
+// Read unsynchronized while a submission thread runs.
 GlesProgramBuilderStats GlesRenderer::program_builder() {
     auto& g = *impl_; g.check_owner();
     g.ensure_direct();
