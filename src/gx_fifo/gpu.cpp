@@ -283,7 +283,6 @@ BufferPool buffer_pool;
 // 56 valid, then y1, x1, y0, x0 in 10 bits each above the token.
 std::atomic<std::uint64_t> peek_tokens[1024];
 std::atomic<std::uint64_t> peek_bounds[4096];
-constexpr int peek_margin = 32;
 
 bool token_reads_efb(std::uint16_t token) { return peek_tokens[token >> 6].load(std::memory_order_relaxed) >> (token & 63) & 1; }
 

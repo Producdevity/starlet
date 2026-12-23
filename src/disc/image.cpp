@@ -1,4 +1,5 @@
 #include "starlet/disc/image.hpp"
+#include "../bytes.hpp"
 #include "starlet/disc/sha1.hpp"
 
 #include <zstd.h>
@@ -21,10 +22,6 @@ constexpr std::uint64_t sector = 0x8000, sector_data = 0x7c00, hash_block = 0x20
 constexpr std::uint64_t max_disc = std::uint64_t{1} << 34;
 constexpr std::size_t junk_bytes = 521 * 4, max_exception_list = 2 + 0xffff * 22;
 
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
-std::uint32_t be32(const std::uint8_t* p) {
-    return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
-}
 std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)} << 32 | be32(p + 4); }
 
 std::string hex(std::uint64_t value) {

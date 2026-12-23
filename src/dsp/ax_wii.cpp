@@ -6,6 +6,7 @@
 //
 // Not modelled: the initial time delay and Dolby Pro Logic II mixing (nor are they in Dolphin), and
 // the voices' Wii Remote mix, so the Wii Remote buses go out with their setup values.
+#include "../bytes.hpp"
 #include "accelerator.hpp"
 #include "jaudio.hpp"
 #include "render_thread.hpp"
@@ -65,8 +66,6 @@ constexpr int kCommandWords[kCmdEnd] = {2, 2, 2, 2, 2, 5, 5, 5, 13, 13, 4, 5, 5,
 // The compressor's gain table: attack frames, then release frames.
 constexpr u32 kAttackFrames = 11;
 
-u16 be16(const u8* p) { return static_cast<u16>((p[0] << 8) | p[1]); }
-u32 be32(const u8* p) { return (static_cast<u32>(be16(p)) << 16) | be16(p + 2); }
 void put16(u8* p, u16 v) {
     p[0] = static_cast<u8>(v >> 8);
     p[1] = static_cast<u8>(v);

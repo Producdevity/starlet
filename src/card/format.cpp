@@ -1,4 +1,5 @@
 #include "starlet/card/format.hpp"
+#include "../bytes.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -7,7 +8,6 @@
 namespace starlet::card {
 namespace {
 
-std::uint16_t get16(const std::uint8_t* p) { return std::uint16_t(p[0] << 8 | p[1]); }
 void put16(std::uint8_t* p, std::uint16_t v) { p[0] = std::uint8_t(v >> 8); p[1] = std::uint8_t(v); }
 void put32(std::uint8_t* p, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) p[i] = std::uint8_t(v >> (24 - 8 * i));
@@ -34,7 +34,7 @@ constexpr std::int64_t unix_time_2000 = 946684800;
 bool checksummed(const std::uint8_t* block, std::size_t length, std::size_t at) {
     std::uint16_t sum, inverse;
     checksum(block, length, sum, inverse);
-    return get16(block + at) == sum && get16(block + at + 2) == inverse;
+    return be16(block + at) == sum && be16(block + at + 2) == inverse;
 }
 
 }
@@ -104,7 +104,7 @@ std::string gci_name(const Entry& e) {
 void checksum(const std::uint8_t* bytes, std::size_t length, std::uint16_t& sum, std::uint16_t& inverse) {
     sum = inverse = 0;
     for (std::size_t i = 0; i + 1 < length; i += 2) {
-        const std::uint16_t w = get16(bytes + i);
+        const std::uint16_t w = be16(bytes + i);
         sum = std::uint16_t(sum + w);
         inverse = std::uint16_t(inverse + std::uint16_t(~w));
     }
@@ -225,10 +225,10 @@ Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array
     }
     const std::uint8_t* header = image;
     std::memcpy(out.serial.data(), header, 32);
-    out.size_mbits = get16(header + id_size);
-    out.encoding = Encoding(get16(header + id_encode));
+    out.size_mbits = be16(header + id_size);
+    out.encoding = Encoding(be16(header + id_encode));
     const int blocks = blocks_for(out.size_mbits);
-    if (get16(header + id_device) != 0 || !valid_size(out.size_mbits) || std::size_t(blocks) * block_size != size ||
+    if (be16(header + id_device) != 0 || !valid_size(out.size_mbits) || std::size_t(blocks) * block_size != size ||
         !checksummed(header, id_sum, id_sum) || flash_id_of(header) != flash_id)
         return out;
 
@@ -236,17 +236,17 @@ Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array
     auto newer_valid_copy = [&](std::size_t first, auto valid, std::size_t code_at) -> const std::uint8_t* {
         const std::uint8_t* c[2] = {image + first * block_size, image + (first + 1) * block_size};
         const bool ok[2] = {valid(c[0]), valid(c[1])};
-        if (ok[0] && ok[1]) return std::int16_t(get16(c[0] + code_at) - get16(c[1] + code_at)) < 0 ? c[1] : c[0];
+        if (ok[0] && ok[1]) return std::int16_t(be16(c[0] + code_at) - be16(c[1] + code_at)) < 0 ? c[1] : c[0];
         return ok[0] ? c[0] : ok[1] ? c[1] : nullptr;
     };
     const std::uint8_t* dir = newer_valid_copy(1, [](const std::uint8_t* d) { return checksummed(d, dir_sum, dir_sum); }, dir_check_code);
     const std::uint8_t* fat = newer_valid_copy(3, [&](const std::uint8_t* f) {
         std::uint16_t sum, inverse;
         checksum(f + fat_check_code, block_size - 4, sum, inverse);
-        if (get16(f) != sum || get16(f + 2) != inverse) return false;
+        if (be16(f) != sum || be16(f + 2) != inverse) return false;
         int free_count = 0;
-        for (int b = system_blocks; b < blocks; ++b) free_count += get16(f + 2 * b) == 0;
-        return free_count == get16(f + fat_free);
+        for (int b = system_blocks; b < blocks; ++b) free_count += be16(f + 2 * b) == 0;
+        return free_count == be16(f + fat_free);
     }, fat_check_code);
     if (!dir || !fat) return out;
 
@@ -258,7 +258,7 @@ Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array
         for (std::uint16_t n = 0; n < file.entry.length(); ++n) {
             if (b < system_blocks || b >= blocks) return out;
             file.data.insert(file.data.end(), image + std::size_t(b) * block_size, image + std::size_t(b + 1) * block_size);
-            b = get16(fat + 2 * b);
+            b = be16(fat + 2 * b);
         }
         out.files.push_back(std::move(file));
     }

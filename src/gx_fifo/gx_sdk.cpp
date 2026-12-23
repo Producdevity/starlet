@@ -131,7 +131,6 @@ std::uint64_t submissions = 0;
 
 // Peek groups: docs/OS-and-GX-FIFO.md, EFB peeks.
 constexpr int peek_groups = peek_group_slots / 2;
-constexpr int peek_margin = 32;
 struct PeekGroup {
     std::uint32_t frame = ~0u;
     std::uintptr_t site = 0;

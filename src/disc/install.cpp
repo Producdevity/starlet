@@ -1,4 +1,5 @@
 #include "starlet/disc/install.hpp"
+#include "../bytes.hpp"
 #include "starlet/disc/fst.hpp"
 #include "starlet/disc/sha1.hpp"
 
@@ -20,9 +21,6 @@ constexpr std::size_t copy_block = 1 << 20;
 constexpr std::uint32_t gamecube_magic = 0xc2339f3d, wii_magic = 0x5d1c9ea3;
 constexpr std::uint64_t boot_size = 0x440, bi2_size = 0x2000, apploader_at = 0x2440, spare_space = 64u << 20;
 
-std::uint32_t be32(const std::uint8_t* p) {
-    return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
-}
 std::string lower(std::string text) {
     for (auto& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return text;

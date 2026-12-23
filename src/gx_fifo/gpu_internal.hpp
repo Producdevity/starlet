@@ -68,6 +68,8 @@ void gpu_release_depth_readback(int handle);
 bool gpu_sync_reads();
 // Slots for the guest's peek groups: two frames of up to four.
 constexpr int peek_group_slots = 8;
+// Pixels around those last read that a snapshot takes too.
+constexpr int peek_margin = 32;
 // GPU thread: replaces the slot's snapshot with an exact one of the region as of now, for that guest
 // frame. An empty region is the whole EFB.
 void gpu_take_group_snapshot(int slot, std::uint32_t frame, int x, int y, int width, int height);

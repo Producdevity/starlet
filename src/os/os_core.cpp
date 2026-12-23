@@ -47,6 +47,11 @@ CpuWriteObserver cpu_write_observer = nullptr;
 std::atomic<DmaObserver> dma_observer{nullptr};
 ResetObserver reset_observer = nullptr;
 
+void mask_unprintable(char* text, bool keep_newlines) {
+    for (char* c = text; *c; ++c)
+        if (static_cast<unsigned char>(*c) >= 0x7f || (static_cast<unsigned char>(*c) < 0x20 && !(keep_newlines && *c == '\n'))) *c = '?';
+}
+
 using clock = std::chrono::steady_clock;
 const clock::time_point epoch = clock::now();
 constexpr std::int64_t ticks_per_second = 162000000 / 4;
@@ -285,8 +290,7 @@ void OSVReport(const char* message, va_list args) {
     std::vsnprintf(text, sizeof text, message, args);
     starlet::os::keep_game_message(text);
     if (!print_game_log) return;
-    for (char* c = text; *c; ++c)
-        if (static_cast<unsigned char>(*c) >= 0x7f || (static_cast<unsigned char>(*c) < 0x20 && *c != '\n')) *c = '?';
+    mask_unprintable(text, true);
     std::fputs(text, stdout);
 }
 
@@ -303,8 +307,7 @@ void OSPanic(const char* file, int line, const char* message, ...) {
     char text[512];
     std::vsnprintf(text, sizeof text, message, args);
     va_end(args);
-    for (char* c = text; *c; ++c)
-        if (static_cast<unsigned char>(*c) >= 0x7f || static_cast<unsigned char>(*c) < 0x20) *c = '?';
+    mask_unprintable(text, false);
     std::fflush(stdout);
     std::fprintf(stderr, "starlet: the game stopped at %s:%d: %s\n", file, line, text);
     void* frames[32];

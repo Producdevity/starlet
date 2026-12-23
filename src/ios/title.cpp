@@ -1,4 +1,5 @@
 // Layouts after WiiBrew's Wii disc, Ticket and Title metadata pages.
+#include "../bytes.hpp"
 #include "starlet/ios/ios.hpp"
 
 namespace starlet::ios {
@@ -6,10 +7,6 @@ namespace {
 
 constexpr std::uint64_t kPartitionTable = 0x40000;
 constexpr std::uint32_t kDataPartition = 0;
-
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
-}
 
 } // namespace
 
