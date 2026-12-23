@@ -2425,6 +2425,35 @@ void direct_indexed_clip_culling() {
     bytes_renderer.wait_until_idle();
     check(bytes_renderer.stats().direct.culled_draws == 1, "byte positions are dequantized and culled early");
 }
+void direct_position_changes() {
+    struct Positions : Memory {
+        float xyz[3][3] = {{800, 100, -.5f}, {900, 100, -.5f}, {800, 200, -.5f}};
+        MemoryArrayView array_view(std::uint32_t address) override {
+            if (address != 0x9000) return {};
+            return {{reinterpret_cast<const std::uint8_t*>(xyz), sizeof xyz}, 4, false, 1};
+        }
+    } memory;
+    Fixture f;
+    f.cp(0x50, (3u << 9) | (1u << 13)); f.cp(0xa0, 0x9000); f.cp(0xb0, 12);
+    std::vector<std::uint8_t> fifo;
+    for (std::uint8_t i = 0; i < 3; ++i) {
+        fifo.insert(fifo.end(), {0, i});
+        fifo.insert(fifo.end(), f.vertices.begin() + i * 32 + 12, f.vertices.begin() + i * 32 + 32);
+    }
+    auto command = f.command();
+    command.primitive = 0x90; command.vertex_count = 3; command.vertices = {fifo.data(), fifo.size()};
+    GlesRenderer renderer(batching_limits());
+    const auto draw = [&] { renderer.draw_direct(f.decoder.state(), command, memory); };
+    draw();
+    check(renderer.stats().direct.culled_draws == 1, "all indexed positions are outside the right plane");
+    memory.xyz[2][0] = 100;
+    draw();
+    renderer.wait_until_idle();
+    check(renderer.stats().direct.submissions == 1, "an unreported edit to the final position reaches the draw");
+    const auto last = 2 * command.layout.stride;
+    fifo[last] = fifo[last + 1] = 255;
+    rejects(draw, "a disabled position among offscreen vertices still rejects a partial triangle");
+}
 void direct_submission_thread() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -3482,6 +3511,7 @@ int main() {
         direct_clip_culling();
         direct_guard_band_discard();
         direct_indexed_clip_culling();
+        direct_position_changes();
         direct_submission_thread(); presentation_thread(); direct_texture_copy_readback();
         host_thread_submission(); queued_task_limit();
         host_bloom();
