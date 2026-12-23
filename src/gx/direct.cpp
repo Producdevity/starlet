@@ -45,10 +45,11 @@ std::uint8_t biased_maps(const State& state) {
     for (unsigned i = 0; i < lookups && i < 4; ++i) sampled |= 1u << ((state.bp(0x27) >> (i * 6)) & 7);
     return biased & sampled;
 }
-// Whether GX_PTIDENTITY (post-transform rows 61 to 63) still holds the identity GXInit loads.
+// GX_PTIDENTITY: post-transform rows 61 to 63, which GXInit loads with the identity.
+constexpr std::uint16_t post_identity_xf = 0x5f4;
+constexpr std::uint32_t identity[12] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0};
 bool identity_post(const State& state) {
-    static constexpr std::uint32_t identity[12] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0};
-    return !std::memcmp(state.xf_data() + 0x5f4, identity, sizeof identity);
+    return !std::memcmp(state.xf_data() + post_identity_xf, identity, sizeof identity);
 }
 // Texgens whose Q is always 1.
 std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) {
@@ -155,7 +156,7 @@ std::uint32_t direct_program_register_word(const State& state, DirectShading sha
 
 bool direct_program_state(const std::vector<std::uint32_t>& words, State& state, VertexLayout& layout,
                           std::uint8_t* latched_normal) {
-    if (words.size() != 101) return false;
+    if (words.size() != fast_program_words) return false;
     const auto format = words[0];
     const auto normals = format & 15, colors = (format >> 4) & 15, fetch = (format >> 16) & 15;
     const auto latched = (format >> 21) & 15;
@@ -186,10 +187,7 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
     const auto blend = words[at++];
     bp(0x40, blend & 1u);
     bp(0x42, blend & 0x100u);
-    if (words[at++]) {
-        static constexpr std::uint32_t identity[12] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0};
-        xf(0x5f4, identity, 12);
-    }
+    if (words[at++]) xf(post_identity_xf, identity, 12);
     const auto fog = words[at++];
     bp(0xf1, ((fog & 7u) << 21) | (((fog >> 3) & 1u) << 20));
     bp(0xe8, ((fog >> 4) & 1u) << 10);

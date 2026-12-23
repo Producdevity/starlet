@@ -1,4 +1,5 @@
 #include "starlet/gx/texture.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -23,7 +24,6 @@ bool indexed(TextureFormat f) {
     return f == TextureFormat::ci4 || f == TextureFormat::ci8 || f == TextureFormat::ci14x2;
 }
 bool power_of_two(unsigned n) { return (n & (n - 1)) == 0; }
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>((unsigned{p[0]} << 8) | p[1]); }
 std::uint8_t e4(unsigned n) { return static_cast<std::uint8_t>(n * 17); }
 std::uint8_t e5(unsigned n) { return static_cast<std::uint8_t>((n << 3) | (n >> 2)); }
 std::uint8_t e6(unsigned n) { return static_cast<std::uint8_t>((n << 2) | (n >> 4)); }

@@ -2172,14 +2172,6 @@ ivec4 pair(int x,int y){
         }, false, true);
         pending_copies.clear();
     }
-    // Newer copies own the covered ranges: their bytes stay.
-    static void store_uncovered(const GlesResidentCopy& c, const std::vector<std::uint8_t>& pixels) {
-        std::vector<std::uint8_t> kept;
-        for (const auto& r : c.covered) kept.insert(kept.end(), c.destination + r.first, c.destination + r.second);
-        store_texture_copy(c.plan, {pixels.data(), pixels.size()}, c.destination, c.capacity);
-        auto from = kept.data();
-        for (const auto& r : c.covered) { std::memcpy(c.destination + r.first, from, r.second - r.first); from += r.second - r.first; }
-    }
     void materialize(const GlesResidentCopy& c) {
         // The game reused the memory.
         if (!c.intact()) return;
@@ -2194,7 +2186,7 @@ ivec4 pair(int x,int y){
             glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
             glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
             gl_check("resident texture-copy materialization");
-            store_uncovered(c, pixels);
+            c.store(pixels);
             return;
         }
         const auto bytes = GLsizeiptr(width) * height * 4;
@@ -2217,7 +2209,7 @@ ivec4 pair(int x,int y){
         // Panfrost maps buffers write-combined: one bulk copy, then the encoder reads cached memory.
         std::vector<std::uint8_t> pixels(mapped, mapped + bytes);
         glUnmapBuffer(GL_COPY_READ_BUFFER); glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        store_uncovered(c, pixels);
+        c.store(pixels);
         gl_check("resident texture-copy materialization");
     }
     // The wait and the fence both flush on Mali: retire before the window is drawn and fence after the swap, or what the

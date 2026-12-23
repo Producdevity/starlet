@@ -29,6 +29,8 @@ void direct_program_words(const State&, const VertexLayout&, FramebufferFetch, D
 // those, so compare this word beside it.
 std::uint32_t direct_program_register_word(const State&, DirectShading);
 // Appended to a program's words for its batched or instanced variant.
+// How many words direct_program_words writes for fast shading.
+inline constexpr std::size_t fast_program_words = 101;
 inline constexpr std::uint32_t batched_program_word = 0xba7c4ed1u;
 inline constexpr std::uint32_t instanced_program_word = 0x1a57a2c1u;
 // Flags appended after batched_program_word when any is set.

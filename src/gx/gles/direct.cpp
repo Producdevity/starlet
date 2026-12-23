@@ -82,6 +82,13 @@ bool GlesResidentCopy::cover(std::size_t begin, std::size_t end) {
     covered.insert(it, {begin, end});
     return each_owned([](std::size_t, std::size_t) { return false; });
 }
+void GlesResidentCopy::store(const std::vector<std::uint8_t>& pixels) const {
+    std::vector<std::uint8_t> kept;
+    for (const auto& r : covered) kept.insert(kept.end(), destination + r.first, destination + r.second);
+    store_texture_copy(plan, {pixels.data(), pixels.size()}, destination, capacity);
+    auto from = kept.data();
+    for (const auto& r : covered) { std::memcpy(destination + r.first, from, r.second - r.first); from += r.second - r.first; }
+}
 bool GlesResidentCopy::owns(std::size_t begin, std::size_t end) const {
     return !each_owned([begin, end](std::size_t from, std::size_t to) { return !(from < end && begin < to); });
 }
@@ -2040,16 +2047,9 @@ struct GlesDirect::Impl {
         if (it != copies.end() && it->second.write_back == write_back) c = &it->second;
         for (auto& s : shadowed) if (!c && s.write_back == write_back) c = &s;
         if (!c || c->landed || !c->intact() || (encoded && texels.size() != c->bytes)) return false;
-        // Newer copies own the covered ranges: their bytes stay.
-        if (encoded) {
+        if (encoded)
             c->each_owned([&](std::size_t from, std::size_t to) { std::memcpy(c->destination + from, texels.data() + from, to - from); return true; });
-        } else {
-            std::vector<std::uint8_t> kept;
-            for (const auto& r : c->covered) kept.insert(kept.end(), c->destination + r.first, c->destination + r.second);
-            store_texture_copy(c->plan, {texels.data(), texels.size()}, c->destination, c->capacity);
-            auto from = kept.data();
-            for (const auto& r : c->covered) { std::memcpy(c->destination + r.first, from, r.second - r.first); from += r.second - r.first; }
-        }
+        else c->store(texels);
         // intact() compares only the uncovered bytes, which the encoded texels now equal.
         if (encoded) c->expected = std::make_shared<const std::vector<std::uint8_t>>(std::move(texels));
         else c->expected = std::make_shared<const std::vector<std::uint8_t>>(c->destination, c->destination + c->bytes);

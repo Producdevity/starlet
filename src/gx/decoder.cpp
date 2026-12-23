@@ -9,6 +9,8 @@
 #define STARLET_GX_TRACE_DECODER_RESULT(value) ((void)0)
 #endif
 
+#include "words.hpp"
+
 #include <stdexcept>
 
 #include <algorithm>
@@ -20,13 +22,6 @@
 
 namespace starlet::gx {
 namespace {
-std::uint16_t be16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>((std::uint16_t{p[0]} << 8) | p[1]);
-}
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) |
-           (std::uint32_t{p[2]} << 8) | p[3];
-}
 constexpr std::uint8_t bp_load_tlut = 0x65, bp_invalidate_textures = 0x66, bp_write_mask = 0xfe;
 
 // 0x00, 0x10 and 0x20 control the performance counters and do not affect drawing.

@@ -1,5 +1,6 @@
 #include "starlet/gx/transform.hpp"
 #include "starlet/gx/fast_shader.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,7 +15,6 @@ namespace {
 using V3 = std::array<float, 3>;
 TransformStatus fail(TransformError error, const char* message) { return {error, message}; }
 bool present(const Attribute& a) { return a.mode != AttributeMode::none; }
-float as_float(std::uint32_t value) { float f; std::memcpy(&f, &value, sizeof f); return f; }
 TransformVector color(std::uint32_t w) {
     return {float((w >> 24) & 255), float((w >> 16) & 255), float((w >> 8) & 255), float(w & 255)};
 }
@@ -44,9 +44,13 @@ bool needs_normal(const TransformChannel& c) {
     return c.enabled && c.light_mask &&
         (c.diffuse != TransformDiffuse::none || c.attenuation == TransformAttenuation::specular);
 }
+// i: RGB0, RGB1, A0, A1.
+bool channel_used(const TransformPipeline& p, unsigned i) {
+    return (p.computed_colors & (1u << (i % 2))) && (i < 2 || i % 2 < p.color_count);
+}
 bool uses_lighting_normal(const TransformPipeline& p) {
     for (unsigned i = 0; i < 4; ++i) {
-        if (!(p.computed_colors & (1u << (i%2))) || (i >= 2 && i%2 >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         if (needs_normal(p.channels[i])) return true;
     }
     return false;
@@ -97,7 +101,7 @@ TransformStatus validate(const TransformPipeline& p) {
     if (p.computed_colors != expected)
         return fail(TransformError::unsupported_state, "computed color mask does not match channel/texgen use");
     for (unsigned i = 0; i < 4; ++i) {
-        if (!(expected & (1u << (i%2))) || (i >= 2 && i%2 >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto& c = p.channels[i];
         if (unsigned(c.diffuse) > 2 || unsigned(c.attenuation) > 2)
             return fail(TransformError::unsupported_state, "reserved lighting function");
@@ -202,7 +206,7 @@ TransformEvaluation evaluate_prepared(const TransformPipeline& p, const Transfor
     std::array<std::uint8_t,9> evaluated_lights{};
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned channel = i%2;
-        if (!(p.computed_colors & (1u << channel)) || (i >= 2 && channel >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto& c = p.channels[i];
         TransformVector sum{};
         if (c.enabled) for (unsigned light = 0; light < 8; ++light) {
@@ -333,7 +337,7 @@ TransformStatus capture_transform_pipeline(const State& s, const VertexLayout& l
         if (t.type == 2 || t.type == 3) p.computed_colors |= 1u << (t.type-2);
     }
     for (unsigned i = 0; i < 4; ++i) {
-        if (!(p.computed_colors & (1u << (i%2))) || (i >= 2 && i%2 >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto bits = s.xf(static_cast<std::uint16_t>(0x100e + i));
         if (bits & ~0x7fffu) return fail(TransformError::unsupported_state, "reserved channel bits");
         auto& c = p.channels[i];
@@ -370,7 +374,7 @@ unsigned transform_vertex_color_source(const TransformPipeline& p, unsigned chan
 std::uint8_t transform_vertex_materials(TransformPipeline& p) {
     std::uint8_t moved = 0;
     for (unsigned i = 0; i < 4; ++i) {
-        if (!(p.computed_colors & (1u << (i%2))) || (i >= 2 && i%2 >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         auto& c = p.channels[i];
         if (!c.enabled && !c.material_vertex) { c.material_vertex = true; moved |= 1u << i; }
     }
@@ -380,7 +384,7 @@ std::uint8_t transform_vertex_materials(TransformPipeline& p) {
 std::uint8_t transform_register_materials(const TransformPipeline& p) {
     std::uint8_t registers = 0;
     for (unsigned i = 0; i < 4; ++i) {
-        if (!(p.computed_colors & (1u << (i%2))) || (i >= 2 && i%2 >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         if (!p.channels[i].material_vertex) registers |= 1u << i;
     }
     return registers;
@@ -423,7 +427,7 @@ void direct_transform_shared(const State& s, const TransformPipeline& p, Transfo
     };
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned channel = i % 2;
-        if (!(p.computed_colors & (1u << channel)) || (i >= 2 && channel >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto& c = p.channels[i];
         if (!c.material_vertex) lanes(u.material[channel], color(s.xf(static_cast<std::uint16_t>(0x100c+channel))), i);
         if (!c.enabled) continue;
@@ -598,7 +602,7 @@ TransformShader generate_transform_glsl(const TransformPipeline& p, TransformAri
     }
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned channel = i % 2;
-        if (!(p.computed_colors & (1u << channel)) || (i >= 2 && channel >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto& c = p.channels[i];
         r.key.insert(r.key.end(), {std::uint8_t(c.material_vertex), std::uint8_t(c.enabled)});
         if (c.material_vertex || (c.enabled && c.ambient_vertex)) r.key.push_back(std::uint8_t(vertex_color_source(p, channel)));
@@ -728,7 +732,7 @@ void main() {
     }
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned channel = i%2;
-        if (!(p.computed_colors & (1u << channel)) || (i >= 2 && channel >= p.color_count)) continue;
+        if (!channel_used(p, i)) continue;
         const auto& c = p.channels[i];
         g << "    {\n        vec4 material = " << (c.material_vertex ? vertex_color_glsl(p, channel) : "u_material["+index(channel)+"]") << ";\n";
         if (c.enabled) {

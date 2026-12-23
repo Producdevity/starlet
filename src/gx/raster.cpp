@@ -1,6 +1,7 @@
 #include "starlet/gx/raster.hpp"
 
 #include "starlet/gx/depth.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,11 +10,6 @@
 
 namespace starlet::gx {
 namespace {
-float as_float(std::uint32_t word) {
-    float value;
-    std::memcpy(&value, &word, sizeof value);
-    return value;
-}
 // GX clamps each pixel's depth, GL the ends of the range. The results match when the range ends just past
 // [0,1] or lies wholly outside it.
 bool depth_range_fits(float near_depth, float far_depth) {

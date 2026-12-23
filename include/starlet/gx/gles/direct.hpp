@@ -111,6 +111,8 @@ struct GlesResidentCopy {
     // Calls f(begin, end) for each range of bytes the copy writes and no newer copy covers,
     // in order, until f returns false; returns false then.
     template<class F> bool each_owned(F f) const;
+    // Encodes the texture's RGBA8 texels into memory, leaving the covered ranges as they are.
+    void store(const std::vector<std::uint8_t>& pixels) const;
 };
 template<class F> bool GlesResidentCopy::each_owned(F f) const {
     const bool contiguous = !rows.count || rows.bytes >= rows.stride;

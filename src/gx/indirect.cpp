@@ -1,13 +1,11 @@
 #include "starlet/gx/indirect.hpp"
+#include "words.hpp"
 
 #include <stdexcept>
 #include <string>
 
 namespace starlet::gx {
 namespace {
-std::int32_t signed11(std::uint32_t value) {
-    return static_cast<std::int32_t>(value & 1023) - static_cast<std::int32_t>(value & 1024);
-}
 std::int32_t floor_div(std::int32_t value, unsigned shift) {
     const std::int32_t divisor = 1 << shift;
     return value >= 0 ? value / divisor : -((-value + divisor - 1) / divisor);

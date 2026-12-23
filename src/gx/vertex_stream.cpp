@@ -1,5 +1,7 @@
 #include "starlet/gx/vertex_stream.hpp"
 #include "float_array.hpp"
+#include "primitive.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,10 +33,6 @@ namespace {
 constexpr std::size_t numeric_size[] = {1, 1, 2, 2, 4};
 constexpr std::size_t color_size[] = {2, 3, 4, 2, 3, 4};
 
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>((unsigned{p[0]} << 8) | p[1]); }
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
-}
 bool indexed(const Attribute& a) { return a.mode == AttributeMode::index8 || a.mode == AttributeMode::index16; }
 std::uint8_t expand(unsigned value, unsigned width) {
     return static_cast<std::uint8_t>((value << (8 - width)) | (value >> (2 * width - 8)));
@@ -333,15 +331,6 @@ ColumnFunction column_function(const Input& in) {
         return in.index_bytes == 0 ? color_columns<0>[in.format] : in.index_bytes == 1 ? color_columns<1>[in.format] : color_columns<2>[in.format];
     return in.components == 3 ? numbers_function<3>(in) : in.components == 2 ? numbers_function<2>(in) : numbers_function<0>(in);
 }
-bool primitive_count(std::uint8_t primitive, std::size_t n, std::size_t& count) {
-    switch (primitive) {
-    // Three vertices left after the last full quad draw one triangle (The Wind Waker's stars).
-    case 0x80: count = (n / 4) * 6 + (n % 4 == 3 ? 3 : 0); return n % 4 == 0 || n % 4 == 3;
-    case 0x90: count = n; return n % 3 == 0;
-    case 0x98: case 0xa0: count = n >= 3 ? (n - 2) * 3 : 0; return n == 0 || n >= 3;
-    default: return false;
-    }
-}
 }
 
 std::uint16_t StreamFormat::color_offset(unsigned channel) const {
@@ -544,6 +533,7 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
     std::size_t index_count = 0;
     for (std::size_t r = 0; r < run_count; ++r) {
         const auto primitive = runs[r].primitive;
+        Topology topology;
         std::size_t count = 0;
         if (primitive == 0xa8 || primitive == 0xb0 || primitive == 0xb8) {
             result.topology = primitive == 0xb8 ? Topology::points : Topology::lines;
@@ -551,7 +541,7 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
         }
         if (primitive != 0x80 && primitive != 0x90 && primitive != 0x98 && primitive != 0xa0)
             return fail(VertexError::invalid_primitive, "unsupported GX primitive opcode");
-        if (!primitive_count(primitive, runs[r].vertex_count, count))
+        if (!primitive_size(primitive, runs[r].vertex_count, topology, count))
             return fail(VertexError::partial_primitive, "GX draw has an incomplete primitive");
         index_count += count;
     }

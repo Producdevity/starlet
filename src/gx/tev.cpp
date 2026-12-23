@@ -1,6 +1,7 @@
 #include "starlet/gx/tev.hpp"
 
 #include "starlet/gx/depth.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -99,10 +100,6 @@ bool decode_konst(unsigned selector, bool alpha, TevKonstSelection& selection) {
         selection = {TevKonstKind::component, static_cast<std::uint8_t>(selector & 3), static_cast<std::uint8_t>((selector - 16) / 4)};
     else return false;
     return true;
-}
-std::int16_t signed11(std::uint32_t value) {
-    value &= 2047;
-    return static_cast<std::int16_t>(value < 1024 ? static_cast<int>(value) : static_cast<int>(value) - 2048);
 }
 
 // Inferred rounding, unverified on hardware. The CPU and GLSL versions must match.

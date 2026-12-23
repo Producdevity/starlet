@@ -44,12 +44,12 @@ std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32
     if (words.empty()) return nullptr;
     // A batched variant with options ends with them after the batched word.
     std::uint32_t options = 0;
-    if (words.size() == 103 && words[101] == batched_program_word && words[102] && !(words[102] & ~batched_options_mask)) {
+    if (words.size() == fast_program_words + 2 && words[fast_program_words] == batched_program_word && words.back() && !(words.back() & ~batched_options_mask)) {
         options = words.back();
         words.pop_back();
     }
-    const bool batched = words.size() == 102 && words.back() == batched_program_word;
-    const bool instanced = words.size() == 102 && words.back() == instanced_program_word;
+    const bool batched = words.size() == fast_program_words + 1 && words.back() == batched_program_word;
+    const bool instanced = words.size() == fast_program_words + 1 && words.back() == instanced_program_word;
     if (batched || instanced) words.pop_back();
     words[0] = (words[0] & ~0xf0000u) | (static_cast<std::uint32_t>(fetch) << 16);
     State state;

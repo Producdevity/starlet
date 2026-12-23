@@ -1,4 +1,6 @@
 #include "starlet/gx/vertex.hpp"
+#include "primitive.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,15 +14,8 @@ namespace {
 constexpr std::size_t numeric_size[] = {1, 1, 2, 2, 4};
 constexpr std::size_t color_size[] = {2, 3, 4, 2, 3, 4};
 
-std::uint16_t be16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>((std::uint16_t{p[0]} << 8) | p[1]);
-}
 std::uint32_t be24(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 16) | (std::uint32_t{p[1]} << 8) | p[2];
-}
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) |
-           (std::uint32_t{p[2]} << 8) | p[3];
 }
 bool indexed(const Attribute& a) {
     return a.mode == AttributeMode::index8 || a.mode == AttributeMode::index16;
@@ -172,6 +167,7 @@ bool numbers(ArrayReader& arrays, const Attribute& a, unsigned array, const std:
     }
     return true;
 }
+}
 
 bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, std::size_t& count) {
     topology = Topology::triangles;
@@ -185,7 +181,6 @@ bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, s
     case 0xb8: topology = Topology::points; count = n; return true;
     default: return false;
     }
-}
 }
 
 struct VertexCache::Impl {
