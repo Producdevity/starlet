@@ -1,4 +1,4 @@
-# The AI model with a hand-driven guest CPU and output, so the tests build on any host.
+# The fake platform stands in for the guest CPU and the audio device, so this builds on any host.
 add_executable(starlet_ai_tests
     ai_tests.cpp
     fake_ai_platform.cpp

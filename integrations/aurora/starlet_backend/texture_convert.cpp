@@ -12,8 +12,6 @@ std::size_t i8_tiled_size(std::uint32_t width, std::uint32_t height) {
   return std::size_t{blocks(width, 8)} * blocks(height, 4) * 32;
 }
 
-// Copies linear 8-bit texels into GX I8 layout: 8x4-texel tiles of 32 bytes, left to right, then
-// down. Edge tiles repeat the last row and column.
 void tile_i8(const std::uint8_t* source, std::uint32_t width, std::uint32_t height, std::uint8_t* tiles) {
   for (std::uint32_t tile_y = 0; tile_y < blocks(height, 4); ++tile_y) {
     for (std::uint32_t x = 0; x < width; x += 8) {

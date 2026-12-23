@@ -1,8 +1,7 @@
 #pragma once
 
-// A synthetic JAudio workload: voices of every source type with filters, ramps, stops and an
-// effect line, over tables and samples from a fixed pseudo-random sequence. It holds no game
-// data; jaudio_tests.cpp checks the main memory it leaves against a hash.
+// Voices of every source type with filters, ramps, stops and an effect line, from a fixed
+// pseudo-random sequence. It holds no game data.
 
 #include <cstdint>
 #include <vector>
@@ -21,7 +20,6 @@ struct Random {
         return state >> 8;
     }
     std::uint16_t word() { return static_cast<std::uint16_t>(next()); }
-    // A signed value in [-range, range).
     std::int16_t around(int range) { return static_cast<std::int16_t>(int(next() % (2 * range)) - range); }
 };
 
@@ -102,7 +100,6 @@ inline void build(std::uint8_t* main, std::uint8_t* aram, bool early) {
     }
 }
 
-// The CPU's mails for setup and kFrames frames of kBlocks blocks.
 inline std::vector<std::uint32_t> mails(bool early) {
     std::vector<std::uint32_t> m;
     if (early) {

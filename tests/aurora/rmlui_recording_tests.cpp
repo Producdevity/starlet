@@ -300,7 +300,6 @@ void mask_images_count_as_held_targets() {
     check(!frame->commands.back().hoisted, "nor is a layer that would hold a target");
 }
 
-// Layers flattened after recording draw as effects off records them.
 void flatten_matches_effects_off() {
     const auto body = [](Recording& r) {
         draw(r);

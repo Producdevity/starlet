@@ -72,8 +72,7 @@ void ring_wrap() {
     require(read > 8000, "the test crossed the wrap");
 }
 
-// A producer and a consumer at different paces, without losing or repeating a frame. The
-// consumer starts once the producer has found the ring full.
+// The consumer starts once the producer has found the ring full.
 void ring_threads() {
     AudioRing ring;
     ring.reset(1500);
@@ -106,8 +105,6 @@ void ring_threads() {
 
 void wait_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
-// The producer keeps the ring full, then stops: drops while it is full, underruns once it
-// is empty, and the device's rate in between.
 void push(bool with_device) {
     AudioOutput output;
     constexpr unsigned rate = 48000;
@@ -173,7 +170,6 @@ void pull_slices(void* context, std::int16_t* frames, std::size_t count) noexcep
     counter.inside = false;
 }
 
-// The feeder pulls 5 ms slices at the playback rate, serially, and none after close.
 void pull(bool with_device) {
     PullCounter counter;
     AudioOutput output;
@@ -219,8 +215,7 @@ void rejects() {
     require(!output.write(nullptr, 0), "no write before open");
 }
 
-// STARLET_AUDIO_PROBE writes what the device callback received: the pushed frames in order, after
-// the silence before the device primes.
+// The probe records what the device callback received, silence before the device primes included.
 void probe_dump() {
     const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-test.wav";
     std::remove(path.c_str());
@@ -237,7 +232,7 @@ void probe_dump() {
             if (output.write(block.data(), 160)) written += 160;
             wait_ms(3);
         }
-        // The producer stops: the device drains the ring, then gets silence for the rest.
+        // The device drains the ring, then gets silence.
         wait_ms(900);
         output.close();
     }
@@ -262,14 +257,12 @@ void probe_dump() {
     std::size_t run = 0;
     while (at + run < count && follows(frames.data() + (at + run) * 2, 1, std::uint32_t(run))) ++run;
     require(run >= 1000, "the pushed frames follow each other in the dump: " + std::to_string(run));
-    // After the last pushed frame the device callback wrote only zeros, never stale ring memory.
     std::size_t tail = at + run;
     require(count - tail > 1000, "an underrun follows the pushed frames in the dump");
     for (std::size_t i = tail; i < count; ++i)
         require(frames[i * 2] == 0 && frames[i * 2 + 1] == 0, "an underrun plays silence, not stale samples");
 }
 
-// The probe's file stops at STARLET_AUDIO_PROBE_SECONDS.
 void probe_limit() {
     const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-limit.wav";
     std::remove(path.c_str());

@@ -1,5 +1,3 @@
-// GpuSetup::arrays_host_order: with it on, an array of host-order numbers and a range registered with
-// starlet_gx_big_endian_array holding the same numbers as canonical bytes decode to the same vertices.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx/vertex.hpp"
 #include "starlet/gx_fifo/gpu.hpp"
@@ -91,10 +89,8 @@ int guest_main() {
     __GXPEInit();
 
     const std::int16_t values[9] = {1, -2, 300, -4000, 5, 6, 7, -8, 32767};
-    // Host order, as the port's converters leave loaded vertex data.
     auto* host = reinterpret_cast<std::int16_t*>(arena + fifo_size);
     std::memcpy(host, values, sizeof values);
-    // The same numbers as canonical big-endian bytes, registered as such.
     std::uint8_t* canonical = arena + fifo_size + 64;
     for (int i = 0; i < 9; ++i) {
         canonical[2 * i] = std::uint8_t(std::uint16_t(values[i]) >> 8);
@@ -111,7 +107,6 @@ int guest_main() {
     require(draws[0] == expected, "the host-order array decodes to its numbers");
     require(draws[1] == expected, "the registered big-endian range decodes to the same numbers");
 
-    // Released, the canonical bytes read as host order like every other array.
     starlet_gx_release_array(canonical);
     draw_triangle(canonical);
     GXDrawDone();

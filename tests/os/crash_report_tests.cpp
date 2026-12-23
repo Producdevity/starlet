@@ -1,8 +1,6 @@
-// The fatal signal report describes the original fault when another handler caught it first and
-// raised the signal again: SDL's console cleanup restores the previous handler, unblocks the signal
-// and raises it from inside its own handler; a plain handler's raise arrives after it returns.
-// A fault on a guest thread, a stack overflow included, names that thread. An abort in an interrupt
-// handler taken asynchronously is reported as itself: the interrupt's signal frame is no fault.
+// SDL's console cleanup restores the previous handler, unblocks the signal and raises it from
+// inside its own handler; a plain handler's raise arrives after it returns. The report must
+// describe the original fault either way.
 #include "starlet/os/crash_report.hpp"
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"

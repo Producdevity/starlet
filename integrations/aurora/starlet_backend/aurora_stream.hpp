@@ -14,26 +14,22 @@
 
 namespace aurora::starlet_backend {
 
-// The bridge's own Aurora subcommand, followed by a 64-bit display-list pointer, a u32 size and
-// the list's u64 write stamp when copied (note_display_list): the next size bytes of the FIFO
-// are that copy.
+// The bridge's own Aurora subcommand: u64 display-list pointer, u32 size, u64 write stamp when
+// copied (note_display_list). The next size bytes of the FIFO are that copy.
 constexpr std::uint16_t list_source_command = 0x0f00;
 
-// Receives the EFB work the stream asks for beyond draws: texture copies and offscreen passes.
 class EfbTarget {
 public:
   virtual ~EfbTarget() = default;
   virtual void copy_texture(const starlet::gx::TextureCopy&, std::uint8_t* destination, std::size_t capacity,
                             std::uint32_t address) = 0;
-  // Drops earlier copies in the range: a copy replaces the previous one at its destination.
+  // A copy replaces every earlier one in its destination range.
   virtual void release(std::uint32_t address, std::size_t size) = 0;
-  // GXCreateFrameBuffer and GXRestoreFrameBuffer: draws and copies between them use a separate
-  // cleared target, and the EFB is left as it was.
+  // GXCreateFrameBuffer to GXRestoreFrameBuffer: draws and copies use a separate cleared target.
   virtual void begin_offscreen() = 0;
   virtual void end_offscreen() = 0;
-  // GXClear: clears the EFB (or a rectangle of it) in order with the draws.
   virtual void clear(const starlet::gx::EfbClear&) = 0;
-  // Aurora's depth snapshot for GXPeekZ: reads the EFB depth back as of this point in the stream.
+  // For GXPeekZ: reads the EFB depth back as of this point in the stream.
   virtual void request_depth() = 0;
 };
 
@@ -42,22 +38,19 @@ struct StreamStats {
   std::uint64_t ignored = 0, unmapped = 0, repaired = 0, failed_copies = 0, clears = 0;
 };
 
-// Translates Aurora's GX command stream into the hardware stream Starlet decodes.
-// Hardware commands pass through unchanged. Aurora's extensions carry host pointers and
-// arguments the console kept in registers; they become the register writes they stand
-// for: CP array bases, texture image and TLUT addresses, TLUT loads, and copy registers.
-// Texture copies run through Starlet's planner; offscreen passes go to the EFB target.
+// Translates Aurora's GX command stream into the hardware stream Starlet decodes. Aurora's
+// extensions become the register writes they stand for; copies and offscreen passes go to the EFB
+// target.
 class AuroraStream {
 public:
   AuroraStream(HostMemory& memory, starlet::gx::Decoder& decoder, EfbTarget& efb);
-  // The host opcodes and BP addresses the decoder hands to host_command and filter_bp.
   static void configure(starlet::gx::Limits& limits);
-  // One drained FIFO buffer, big-endian, starting at a command boundary.
+  // One drained FIFO buffer, starting at a command boundary.
   void feed(const std::uint8_t* data, std::size_t size);
   bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
   bool filter_bp(std::uint8_t address, std::uint32_t& value);
   const StreamStats& stats() const { return stats_; }
-  // Set when the stream could not be followed; later buffers are skipped.
+  // Not empty once the stream could not be followed; later buffers are skipped.
   const std::string& failure() const { return failure_; }
 
 private:
@@ -90,14 +83,14 @@ private:
   const std::uint8_t* data_ = nullptr;
   std::size_t size_ = 0; // The host command being handled.
   std::array<std::uint8_t, 20> tlut_formats_{};
-  // Texture-copy registers as GXSetTexCopySrc/Dst would have written them.
+  // As GXSetTexCopySrc/Dst would have written them.
   std::uint32_t copy_source_ = 0x49000000, copy_size_ = 0x4a000000, copy_stride_ = 0x4d000000, copy_command_ = 0;
   bool copy_depth_ = false;
   std::uint32_t copy_width_ = 0, copy_height_ = 0; // GXSetTexCopyDst's size.
   // Aurora names a copy by any pointer, null included.
   const void* copy_destination_ = nullptr;
   bool copy_destination_set_ = false;
-  // The last texture object each map loaded and the BP words that load wrote.
+  // The last texture object each map loaded.
   struct TextureSlot {
     std::array<std::uint8_t, 34> payload{};
     std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
@@ -110,7 +103,7 @@ private:
   std::array<std::vector<std::uint8_t>, 8> linear_tiles_; // Tiled GX copies of PC-format loads per map.
   std::vector<std::uint8_t> tlut_bytes_; // A host-loaded palette padded to whole 32-byte units.
   std::vector<std::uint8_t> scratch_;
-  // The last array each CP array slot was given, valid while the memory epoch is unchanged.
+  // Valid while the memory epoch is unchanged.
   struct ArraySlot {
     const void* pointer = nullptr;
     std::uint32_t size = 0, address = 0;
@@ -118,7 +111,7 @@ private:
     std::uint64_t epoch = 0;
   };
   std::array<ArraySlot, 16> array_slots_{};
-  // The latest matrix arrays (slots 12-15) Aurora named, applied by the next indexed XF load.
+  // Matrix arrays (slots 12-15) wait here for the next indexed XF load.
   struct MatrixArray {
     const void* pointer = nullptr;
     std::uint32_t size = 0;

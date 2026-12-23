@@ -76,8 +76,8 @@ void bounds() {
         for (auto value : p)
             check(value == 0xa9, "failed frame must not publish output");
 }
-// Synthetic frames in THP's JPEG variant: baseline segments, 4:2:0 sampling, and entropy
-// data without byte stuffing, where a restart interval only realigns to a byte.
+// THP's JPEG variant has 4:2:0 baseline frames and no byte stuffing; a restart interval only
+// realigns to a byte.
 constexpr std::array<std::uint8_t, 64> natural_order{
     0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,  12, 19, 26, 33, 40, 48,
     41, 34, 27, 20, 13, 6,  7,  14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
@@ -96,8 +96,7 @@ struct Table {
 };
 const std::vector<std::uint8_t> dc_symbols{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 const std::vector<std::uint8_t> ac_symbols{0x00, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x31, 0x32};
-// Luma codes fit the decoder's lookup table, alone or with their value bits; chroma
-// codes are too long for it.
+// Luma codes fit the decoder's lookup table; chroma codes are too long for it.
 const std::array<Table, 2> dc_tables{{{4, dc_symbols}, {10, dc_symbols}}};
 const std::array<Table, 2> ac_tables{{{4, ac_symbols}, {12, ac_symbols}}};
 
@@ -266,7 +265,7 @@ Block detailed(int dc, int scale) {
 }
 
 void synthetic() {
-    // Flat blocks take the DC-only path; their samples are exact, including clamping.
+    // Flat blocks are exact on the DC-only path.
     Frame flat{32, 16};
     for (int i = 0; i < 12; ++i)
         flat.blocks.push_back({i * 37 % 300 - 150, {}});
@@ -274,8 +273,8 @@ void synthetic() {
     decode_frame(flat, flat_out);
     expect(flat, flat_out, 0);
 
-    // Every run/size path: values resolved with their code, values read after it, long
-    // codes, zero runs of 16 and a coefficient in the last position.
+    // Covers values resolved with their code and read after it, long codes, zero runs of 16 and a
+    // coefficient in the last position.
     Frame detail{16, 16};
     for (int i = 0; i < 6; ++i)
         detail.blocks.push_back(detailed(i * 11 - 30, i % 2 ? 1 : -1));
@@ -283,7 +282,6 @@ void synthetic() {
     decode_frame(detail, detail_out);
     expect(detail, detail_out, 1);
 
-    // Restarts realign after every third MCU and reset the DC predictions.
     Frame restart{32, 32, 3};
     for (int i = 0; i < 24; ++i)
         restart.blocks.push_back(i % 3 ? detailed(i * 5 - 60, 1) : Block{i - 12, {}});
@@ -329,8 +327,8 @@ void synthetic() {
 std::vector<std::pair<const void *, std::size_t>> reported;
 std::size_t game_heap_allocations = 0;
 
-// Guest threads allocate from the game's current heap, which the game frees and reuses (a section
-// heap in Pikmin 2). The decoder outlives it: making and growing it on a guest thread takes none.
+// A game may free the heap guest threads allocate from (a section heap in Pikmin 2) while the
+// decoder is still in use.
 void sdk_decoder_takes_host_memory() {
     Frame frame{64, 32};
     for (int i = 0; i < 48; ++i)
@@ -355,8 +353,7 @@ void sdk_decoder_takes_host_memory() {
     check(game_heap_allocations == 0, "the THP decoder took memory from the game's heap");
 }
 
-// THPVideoDecode reports the planes it wrote, as the SDK's DMA bypassed the data cache, and
-// nothing when it decodes no frame.
+// The SDK's DMA wrote the planes past the data cache, so the port hears of them.
 void sdk_reports_planes() {
     Frame frame{32, 16};
     for (int i = 0; i < 12; ++i)

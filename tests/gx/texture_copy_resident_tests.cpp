@@ -11,7 +11,7 @@
 using namespace starlet::gx;
 namespace {
 void require(bool condition, const std::string& message) { if (!condition) throw std::runtime_error(message); }
-// Copy destinations keep GX's 32-byte alignment; returns the aligned start of bytes.
+// GX copy destinations are 32-byte aligned.
 std::uint8_t* aligned(std::vector<std::uint8_t>& bytes) {
     const auto offset = (32 - reinterpret_cast<std::uintptr_t>(bytes.data()) % 32) % 32;
     return bytes.data() + offset;
@@ -28,7 +28,6 @@ struct Sink final : CommandSink {
     bool bp_write(const State&, std::uint8_t, std::uint32_t) override { return true; }
     bool invalidate_vertices() override { return true; }
 };
-// Decodes encoded copy bytes through the ordinary texture path.
 std::vector<std::uint8_t> sample(const TextureCopy& p, const std::vector<std::uint8_t>& bytes) {
     Memory memory; memory.bytes = bytes; Sink sink; Decoder decoder(memory, sink);
     auto bp = [&](unsigned reg, std::uint32_t value) {
@@ -41,8 +40,7 @@ std::vector<std::uint8_t> sample(const TextureCopy& p, const std::vector<std::ui
     require(bool(captured), captured.message);
     return captured.snapshot->levels()[0].rgba;
 }
-// An I8 lookup taller than the copy it starts at: the copy's texels over the rows memory holds
-// after the copy, as the CPU path decodes them once the copy is written to memory.
+// An I8 lookup taller than the copy it starts at reads the rows memory holds after the copy.
 void copy_tail() {
     std::mt19937 random(11);
     unsigned cases = 0;
@@ -64,7 +62,6 @@ void copy_tail() {
         encode_texture_copy(p, {rgba.data(), rgba.size()}, encoded, size);
         std::copy(encoded, encoded + size, memory_bytes.begin());
         for (std::size_t i = size; i < memory_bytes.size(); ++i) memory_bytes[i] = static_cast<std::uint8_t>(random());
-        // CPU path: the whole texture decoded from memory.
         Memory memory; memory.bytes = memory_bytes; Sink sink; Decoder decoder(memory, sink);
         auto bp = [&](unsigned reg, std::uint32_t value) { require(decoder.write_u8(0x61) && decoder.write_u32((reg << 24) | value), "bp"); };
         bp(0x80, 0); bp(0x84, 0);
@@ -72,7 +69,6 @@ void copy_tail() {
         bp(0x94, 0x10000 >> 5);
         const auto captured = capture_texture(decoder.state(), 0, memory);
         require(bool(captured), captured.message);
-        // GPU plan: the copy's texels, then the decoded tail.
         auto plan = decode_texture_copy(p, {rgba.data(), rgba.size()});
         const auto tail = decode_texture_copy_tail(p, d, {memory_bytes.data() + size, tail_bytes});
         plan.insert(plan.end(), tail.begin(), tail.end());

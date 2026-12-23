@@ -61,7 +61,6 @@ void junk_generator() {
     }
 }
 
-// Reads the image in uneven pieces and at pseudo-random offsets and sizes.
 void same_bytes(DiscImage& image, const Bytes& expected, const std::string& what) {
     require(image.size() == expected.size(), what + ": disc size");
     Bytes got(expected.size());

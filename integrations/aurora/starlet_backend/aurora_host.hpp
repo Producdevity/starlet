@@ -1,7 +1,6 @@
 #pragma once
 
-// Aurora's own headers, which the bridge reaches through Aurora's lib/ on the include path. Both
-// trees build the bridge in place from AURORA_STARLET_DIR.
+// Aurora's own headers, found through its lib/ on the include path.
 #include "aurora_commands.hpp"
 
 #include "dolphin/os/internal.hpp"

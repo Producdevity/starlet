@@ -304,7 +304,7 @@ void failures_and_ownership() {
     pixel(*r.snapshot,1023,1023,{145,145,145,145});check(r.snapshot->levels()[0].rgba.size()==4*1024*1024,"maximum dimensions");
 }
 }
-// A host extent widens a map past the register's 1024 texels while the register holds its low bits.
+// The register holds only the low bits of an extent past 1024 texels.
 void host_extents() {
     Test t;
     t.setup(1,128,128);
@@ -329,7 +329,6 @@ void host_extents() {
     try { t.decoder.set_texture_extent(0,{9000,16}); } catch(const std::invalid_argument&) { rejected=true; }
     check(rejected,"extents stop at 8192");
 }
-// Rows decoded on their own match the same rows of a whole capture, at any tile row and at a partial bottom tile.
 void row_decode() {
     unsigned state=7;
     for(unsigned f:{0u,1u,2u,3u,4u,5u,6u,14u}) {

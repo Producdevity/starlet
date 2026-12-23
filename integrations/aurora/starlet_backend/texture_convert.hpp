@@ -5,8 +5,8 @@
 
 namespace aurora::starlet_backend {
 
-// Converters from Aurora's linear PC texture layouts to GX's tiled big-endian layouts.
-// Each writes tiled_size() bytes and repeats the last row and column (or block) into edge tiles.
+// Aurora's linear PC textures to GX tiles. Each writes tiled_size() bytes and repeats the last row
+// and column (or block) into edge tiles.
 
 // GX_TF_R8_PC to I8: 8x4-texel tiles of 32 bytes.
 std::size_t i8_tiled_size(std::uint32_t width, std::uint32_t height);

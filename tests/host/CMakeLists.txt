@@ -19,10 +19,9 @@ foreach(mode sigterm sigint-after-sdl event exit watchdog)
     list(APPEND starlet_host_tests starlet_host_quit_${mode})
 endforeach()
 
-# SDL runs headless: dummy audio and video drivers. Homebrew's SDL2 is sdl2-compat, which
-# loads SDL3 from its own directory.
 set(starlet_host_environment SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy)
 if(APPLE)
+    # Homebrew's SDL2 is sdl2-compat, which loads SDL3 from its own directory.
     get_filename_component(starlet_sdl2_library_dir "${STARLET_SDL2_LIBRARY}" DIRECTORY)
     list(APPEND starlet_host_environment "DYLD_FALLBACK_LIBRARY_PATH=${starlet_sdl2_library_dir}")
 endif()

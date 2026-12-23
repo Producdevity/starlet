@@ -12,17 +12,16 @@
 
 namespace aurora::starlet_backend {
 
-// Pages written through the data-cache hooks this frame, and texture pointers seen rewritten
-// while in use; both decide which texture loads are copied (texture_data). A copied texture is
-// kept for later loads of the same pointer until a reported write reaches its bytes, so a
-// texture the game does not rewrite is copied once instead of once per load.
+// Decides which texture loads are copied (texture_data): those of pages the game reported writing
+// this frame, or seen rewritten while in use. A copy serves later loads of the pointer until a
+// reported write reaches its bytes.
 class TextureWrites {
 public:
   static constexpr unsigned page_bits = 12;
-  // The first part holds one frame's copies; the rest holds the kept ones.
+  // Copies for one frame, then the kept ones.
   static constexpr std::size_t frame_bytes = 4 << 20, kept_bytes = 12 << 20, pool_bytes = frame_bytes + kept_bytes;
-  // A texture whose kept copy was replaced max_refreshes times is copied for each frame instead;
-  // keeping it is tried again refresh_retry_period frames after its last kept copy.
+  // A texture whose kept copy was replaced max_refreshes times is copied each frame instead, until
+  // refresh_retry_period frames have passed.
   static constexpr unsigned verify_period = 16, max_refreshes = 4, refresh_retry_period = 256;
 
   TextureWrites() : pool_(static_cast<std::uint8_t*>(::operator new(pool_bytes, std::align_val_t(32)))) {}
@@ -41,8 +40,8 @@ public:
       if (it->first + it->second.size > first) it->second.stale = true;
   }
 
-  // The bytes Starlet should read for a texture load of [data, data + size): the pointer itself, or a copy
-  // of the bytes as they are now. copy_destination: data already is a copy Starlet owns.
+  // The bytes to read for this load: data itself, or a copy of them as they are now.
+  // copy_destination: data already is a copy Starlet owns.
   const void* load(const void* data, std::size_t size, bool copy_destination) {
     ++loads;
     if (!data || !size || copy_destination) return data;
@@ -56,7 +55,7 @@ public:
     if (kept != kept_.end() && kept->second.size == size) {
       auto& k = kept->second;
       const auto* bytes = pool_ + frame_bytes + k.offset;
-      // A write the game did not report shows only in the bytes: compared on a staggered period.
+      // Finds writes the game did not report, on a staggered period.
       if (!k.stale && ((frames_ + k.phase) % verify_period != 0 || !std::memcmp(data, bytes, size))) {
         ++hits;
         return bytes;
@@ -90,8 +89,8 @@ public:
     return pool_ + offset;
   }
 
-  // Main thread, after the frame's FIFO drained: its copies have been decoded. True when the kept
-  // copies were dropped to make room; the caller then reports their range as written.
+  // Main thread, after the frame's FIFO drained. True when the kept copies were dropped to make
+  // room; the caller then reports their range as written.
   bool end_frame() {
     used_ = 0;
     ++frames_;

@@ -104,7 +104,7 @@ void lines() {
     require(near(at(out, 0).x, -1) && near(at(out, 1).x, 1) && at(out, 1).s == 1 && at(out, 0).s == 0 &&
             near(at(out, 0).y, 0) && near(at(out, 2).y, 100), "a tall line spreads left and right with S on its right side");
     require(indices[6] == 4 && indices[11] == 7, "strip segments continue the index range");
-    // A list ignores a trailing odd vertex only through its caller; here two pairs make two quads.
+    // The caller drops a trailing odd vertex.
     out.clear(); indices.clear();
     const auto pairs = records({{0, 0, -1, 0, 0}, {5, 0, -1, 0, 0}, {0, 5, -1, 0, 0}, {0, 9, -1, 0, 0}});
     result = expand_lines_points(0xa8, pairs.data(), 4, textured(), setup, out, indices, 0);

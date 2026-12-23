@@ -360,11 +360,11 @@ int main(int argc, char** argv) {
             default: break;
             }
         }
-        // Run until the step's mails and interrupts are out and the DSP waits for the CPU: it
-        // polls an empty mailbox from a loop of a few words for kIdleWindow cycles. Microcode
-        // also peeks at the mailbox while it works, so a poll alone is not enough. Microcode
-        // that waits for an interrupt-driven flag polls no mailbox: kQuietWindow cycles in at
-        // most kQuietPcs sampled addresses count as waiting too.
+        // A step ends once its mails and interrupts are out and the DSP waits for the CPU. It then
+        // either polls an empty mailbox from a loop of a few words for kIdleWindow cycles (a single
+        // poll is not enough, microcode also peeks while it works), or waits for an
+        // interrupt-driven flag, staying within kQuietPcs sampled addresses for kQuietWindow
+        // cycles.
         constexpr u64 kIdleWindow = 8192, kQuietWindow = 65536;
         constexpr u16 kLoopSpan = 16;
         constexpr size_t kQuietPcs = 16;

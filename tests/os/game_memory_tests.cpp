@@ -1,5 +1,4 @@
-// A port's executable image keeps its link address: under window_base 0x80000000 its physical
-// addresses resolve back to the image, and game memory may not lie where they would point.
+// A port's image keeps its link address, so its statics have physical addresses too.
 #include "starlet/os/game_memory.hpp"
 
 #include <cstdint>

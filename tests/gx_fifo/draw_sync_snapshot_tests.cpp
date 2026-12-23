@@ -1,8 +1,5 @@
-// Draw-sync callbacks that read the EFB: the first reads the live EFB; later tokens of that value
-// carry a snapshot taken as the token executed, with the pixels read so far as its region, and the
-// callback reads it instead of waiting for the work queued after the token. Interrupts stay in
-// command order, a token waiting for its readback holds back the draw done behind it, and every
-// snapshot is released.
+// The first draw-sync callback that reads the EFB reads it live; later tokens of that value carry a
+// snapshot, so the callback does not wait for the work queued after the token.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -131,15 +128,12 @@ int guest_main() {
     });
     GXSetDrawDoneCallback([] { interrupts.push_back("done"); });
 
-    // First token 0x10: no snapshot yet, the callback reads the live EFB.
     token(0x10);
     GXDrawDone();
     require(renderer.taken == 0 && renderer.live_peeks == 2, "the first callback reads the live EFB");
     interrupts.clear();
     peeked.clear();
 
-    // Later: a snapshot at the token, over the pixels read last time and a margin; the callback
-    // reads the EFB as of the token, though more work follows it.
     token(0x10);
     token(0x11);
     token(0x11);
@@ -154,8 +148,6 @@ int guest_main() {
     interrupts.clear();
     peeked.clear();
 
-    // A readback not ready yet: the token and the draw done behind it wait; with nothing else
-    // queued the GPU thread waits for the readback.
     renderer.ready_at_once = false;
     token(0x10);
     GXDrawDone();
@@ -165,7 +157,6 @@ int guest_main() {
 
     peeked.clear();
 
-    // A pixel outside the read-back region reads the retained snapshot after the queued work.
     GXSetDrawSyncCallback([](u16 value) {
         if (value != 0x10) return;
         u32 z = 0;

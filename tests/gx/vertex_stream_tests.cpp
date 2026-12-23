@@ -235,8 +235,7 @@ void randomized() {
     require(compared > 3000, "too few randomized layouts");
 }
 
-// Arrays native code wrote (Aurora's little-endian arrays) decode like their big-endian
-// copies in both vertex paths: numbers in host order at their own width, bytes as stored.
+// Native code writes numbers in host order at their own width, and bytes as stored.
 void host_order_arrays() {
     const float positions[4][3] = {{1.5f, -2.0f, 3.25f}, {4, 5, 6}, {-7, 8.5f, 9}, {10, 11, -12.75f}};
     const std::uint8_t colors[4][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}, {13, 14, 15, 16}};
@@ -270,7 +269,6 @@ void host_order_arrays() {
     }
 }
 
-// A merged draw converts to the records and indices of its runs converted one by one.
 void merged_runs() {
     Fixture f;
     // Indexed16 XYZ float positions, direct RGBA8 color.

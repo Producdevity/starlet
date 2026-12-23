@@ -95,7 +95,6 @@ void decode_capture_and_keys() {
     require(generate_tev_shader(changed, model).key != shader.key, "active equation included in key");
     changed = p; changed.stages[1].texture_map ^= 1;
     require(generate_tev_shader(changed, model).key != shader.key, "texture routing included in pipeline key");
-    // Same-bank masks update only selected bits, then material decode reads the retained bank.
     bp(d, 0xfe, 0xff); bp(d, 0xe4, 99);
     auto masked = capture_tev(d.state());
     require(masked.material->uniforms.konst[2] == TevColor{{99,6,7,8}} && masked.material->uniforms.registers[2] == TevSignedColor{{1,2,3,4}},
@@ -235,7 +234,7 @@ void alpha_tests_and_errors() {
     }
     p=blank();p.stage_count=0;require(evaluate_tev(p,{}, {},model).status.error==TevError::invalid_pipeline,"zero stage count");
     p.stage_count=17;require(!generate_tev_shader(p,model),"stage bound in generator");
-    // A last stage writing other registers still outputs its own results; PREV keeps its value.
+    // PREV keeps its value when the last stage writes other registers.
     p=blank();p.stages[0].color.inputs[3]=TevColorInput::reg1_rgb;p.stages[0].alpha.inputs[3]=TevAlphaInput::reg2;
     p.stages[0].color.destination=TevRegister::reg0;p.stages[0].alpha.destination=TevRegister::reg2;
     u={};u.registers[0]={{200,200,200,200}};u.registers[2]={{11,12,13,14}};u.registers[3]={{1,2,3,77}};
@@ -373,7 +372,6 @@ void disabled_lookup_constant() {
             black_shader.functions.find("textures[0]") == std::string::npos, "generated TEV reads zero");
     require(black_shader.key != white_shader.key, "the constant is pipeline identity");
 
-    // Stages not reading their disabled lookup keep their keys and text.
     auto unused = blank(), unused_black = blank(); unused_black.disabled_texture = 0;
     const auto a = generate_tev_shader(unused, model), b = generate_tev_shader(unused_black, model);
     require(a && b && a.key == b.key && a.fragment == b.fragment, "an unread disabled lookup is no identity");

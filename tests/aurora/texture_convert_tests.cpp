@@ -35,7 +35,6 @@ struct Sink : CommandSink {
     bool invalidate_vertices() override { return true; }
 };
 
-// Decodes tiled bytes through Starlet's texture decoder as the given GX format.
 std::vector<std::uint8_t> decode(TextureFormat format, unsigned width, unsigned height, std::vector<std::uint8_t> tiled) {
     Memory memory;
     Sink sink;
@@ -87,7 +86,7 @@ std::uint8_t expand5(unsigned n) { return static_cast<std::uint8_t>((n << 3) | (
 std::uint8_t expand6(unsigned n) { return static_cast<std::uint8_t>((n << 2) | (n >> 4)); }
 Color expand565(unsigned n) { return {expand5(n >> 11), expand6((n >> 5) & 63), expand5(n & 31), 255}; }
 
-// One texel of a BC1 block as the S3TC model Starlet's decoder uses gives it.
+// Interpolates as S3TC does, like Starlet's decoder.
 Color bc1_texel(const std::uint8_t* block, unsigned x, unsigned y) {
     const unsigned a = block[0] | block[1] << 8, b = block[2] | block[3] << 8;
     const Color c0 = expand565(a), c1 = expand565(b);
@@ -110,7 +109,7 @@ Color bc1_texel(const std::uint8_t* block, unsigned x, unsigned y) {
 void bc1(unsigned width, unsigned height) {
     const unsigned columns = (width + 3) / 4, rows = (height + 3) / 4;
     auto linear = random_bytes(std::size_t{columns} * rows * 8, width * 13 + height);
-    // Cover both the four-colour and the three-colour-plus-transparent block kinds.
+    // Even blocks use four colours, odd ones three and transparent.
     for (std::size_t block = 0; block < std::size_t{columns} * rows; ++block) {
         auto* bytes = linear.data() + block * 8;
         if (block % 2 == 0 && (bytes[0] | bytes[1] << 8) <= (bytes[2] | bytes[3] << 8)) std::swap_ranges(bytes, bytes + 2, bytes + 2);

@@ -3,10 +3,9 @@
 #include "draw_fixture.hpp"
 
 namespace starlet::gx::test {
-// JSystem's JFWDisplay::clearEfb(0, 0, 640, 456, color) as the GX SDK writes it: a screen quad
-// coloured from TEV register C0 whose depth is replaced by a 4x4 GX_TF_Z24X8 texture holding
-// Z = 0xffffff. alpha selects the gameplay display (RGBA6, dither, GXSetDstAlpha(GX_ENABLE, 0));
-// title and menu screens use RGB8.
+// JSystem's JFWDisplay::clearEfb(0, 0, 640, 456, color) as the GX SDK writes it: a quad coloured
+// from C0 whose depth comes from a 4x4 GX_TF_Z24X8 texture of 0xffffff. alpha selects the gameplay
+// display (RGBA6, dither, GXSetDstAlpha(GX_ENABLE, 0)); title and menu screens use RGB8.
 inline void jfw_clear_efb(Fixture& f, std::array<std::uint8_t, 4> color, bool alpha = false) {
     // clearEfb_init: RGBA8 tiles, AR pairs (00, ff) then GB pairs (ff, ff).
     f.memory.bytes.assign(64, 0xff);

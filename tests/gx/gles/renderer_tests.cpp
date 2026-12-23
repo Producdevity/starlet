@@ -399,11 +399,11 @@ void clear_boundary() {
     rejects([&]{renderer.clear_efb(clear);renderer.present(640,480);},"clear propagates driver failure");
     rejects([&]{renderer.present(640,480);},"failed clear poisons renderer");
 }
-// A clear of alpha or colour alone is drawn: Mali's glClear reaches the masked channels too.
+// Mali's glClear reaches the masked channels too, so a clear of alpha or colour alone is drawn.
 void masked_clears() {
     GlesRenderer renderer; EfbClear clear; clear.rectangle={0,0,640,456}; clear.rgba6=true;
     clear.color_write=true; clear.alpha_write=true; clear.depth_write=false; renderer.clear_efb(clear); renderer.present(640,480);
-    // The clears and draws of a present, with a clear waiting or without.
+    // Returns the clears and draws a present costs.
     const auto present=[&](const EfbClear* waiting) {
         const auto clears=fake::clears, draws=fake::draws;
         if (waiting) renderer.clear_efb(*waiting);
@@ -419,8 +419,8 @@ void masked_clears() {
     clear.rgba6=false; clear.rectangle={0,0,640,456}; renderer.clear_efb(clear); renderer.present(640,480);
     check(present(&clear)==cleared,"an RGB8 clear uses glClear: its alpha stays opaque");
 }
-// A constant clear starts the pass that next uses its attachments, so it never costs a pass of its own:
-// the EFB's waits across an offscreen pass, and the pair's, still waiting when the pass ends, is dropped.
+// A constant clear starts the pass that next uses its attachments, so it never costs a pass of its
+// own.
 void waiting_clears() {
     GlesRenderer renderer; Fixture f;
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
@@ -435,7 +435,6 @@ void waiting_clears() {
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
     check(fake::clears==before+2 && fake::draws==draws+1,"the EFB's clear runs before the next draw into it");
 }
-// A renderer serves one EFB layout; work planned for another frame height is refused.
 void efb_layout_boundary() {
     GlesLimits limits; limits.efb = EfbLayout{480};
     GlesRenderer renderer(limits); EfbClear clear; clear.efb = EfbLayout{480}; clear.rectangle={0,0,640,480};
@@ -501,8 +500,7 @@ void depth_query_transfer_bounds() {
     fake::error=GL_INVALID_OPERATION;rejects([&]{failing.peek_depth(0,0);},"driver depth failure reported");
     rejects([&]{failing.peek_depth(0,0);},"failed depth renderer remains poisoned");
 }
-// Rows below a 456-row frame are the strip's: peeks there read the strip target, depth peeks
-// sharing one readback of its rows until the next EFB write.
+// Rows below a 456-row frame live in the strip target.
 void strip_row_peeks() {
     GlesRenderer renderer; Fixture f; const auto command=f.command();
     renderer.draw_direct(f.decoder.state(),command,f.memory);
@@ -518,8 +516,6 @@ void strip_row_peeks() {
     renderer.peek_depth(10,10);
     check(fake::read_pixels==reads+1 && fake::pack_required==640u*456u*4u,"frame peeks still read the frame's rows");
 }
-// A constant clear across the frame's last row waits in two parts: the frame's for the next GL
-// work, the strip's for the strip's next use.
 void split_clear_waits_per_target() {
     GlesRenderer renderer; EfbClear clear; clear.rectangle={0,0,32,24}; clear.strip_rectangle={0,40,32,8};
     clear.color_write=true; clear.depth_write=false;
@@ -532,8 +528,6 @@ void split_clear_waits_per_target() {
     renderer.peek_color(5,500);
     check(fake::clears==count+2,"the strip's part runs once");
 }
-// Live depth peeks with no EFB write between them share one readback of the whole EFB's depth;
-// an EFB write in between makes the next peek read it again.
 void live_depth_peeks_share_a_readback() {
     GlesRenderer renderer; Fixture f; const auto command=f.command();
     renderer.draw_direct(f.decoder.state(),command,f.memory);
@@ -551,9 +545,6 @@ void live_depth_peeks_share_a_readback() {
     renderer.peek_depth(10,10);
     check(fake::read_pixels==reads+1,"an EFB clear counts as a write");
 }
-// An asynchronous depth readback: requests with no EFB write between them share one readback of
-// the whole EFB, values arrive after the wait, a write in between takes another, and a released
-// handle's slot is reused.
 void asynchronous_depth_readback() {
     GlesRenderer renderer; Fixture f; const auto command=f.command();
     renderer.draw_direct(f.decoder.state(),command,f.memory);
@@ -595,8 +586,7 @@ void explicit_completion() {
     rejects([&] { renderer.clear({{0,0,0}}); }, "failed completion latches renderer failure");
     fake::wait_result = GL_ALREADY_SIGNALED;
 }
-// A driver that builds uncached programs while it submits their draws can take seconds to retire a
-// frame; the renderer waits instead of failing.
+// A driver that builds programs while it submits their draws can take seconds to retire a frame.
 void slow_retirement_is_a_hitch() {
     GlesRenderer renderer;
     for (int frame = 0; frame < 4; ++frame) renderer.present(640, 480);
@@ -656,8 +646,6 @@ void program_follows_lod_bias() {
     f.bp(0x83,0);
     check(misses()==biased,"a zero bias returns to the first program");
 }
-// Unready programs: a draw waits for the builder only up to unready_link_ms, and request
-// workers take the oldest or the newest request.
 void unready_program_policy() {
     using std::chrono::milliseconds;
     check(!link_unready_program(false, milliseconds(1000), 50), "a program is requested before the GL thread links it");
@@ -701,7 +689,6 @@ void rejected_program_skips_draws() {
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
     check(fake::draws==before+1,"other programs still draw after a rejection");
 }
-// A reader that names texture sources with a write generation (MemoryReader::source_identity).
 struct GenerationMemory : test::Memory {
     std::uint64_t generation = 1;
     ByteView view(std::uint32_t address, std::size_t size) override {
@@ -787,7 +774,6 @@ void direct_draw_path() {
     renderer.draw_direct(f.decoder.state(),command,f.memory); renderer.wait_until_idle();
     s=renderer.stats().direct;
     check(s.program_misses==1 && s.state_plans==5,"alpha reference is per-draw state");
-    // Texture registers written again with the same values keep the plan and resolved textures.
     renderer.draw_direct(f.decoder.state(),command,f.memory);
     const auto lookups=renderer.stats().direct.texture_lookups, plans=renderer.stats().direct.state_plans;
     f.bp(0x97,f.decoder.state().bp(0x97)); renderer.draw_direct(f.decoder.state(),command,f.memory);
@@ -797,8 +783,8 @@ void direct_draw_path() {
     f.bp(0x88,f.decoder.state().bp(0x88)^1); renderer.draw_direct(f.decoder.state(),command,f.memory);
     s=renderer.stats().direct;
     check(s.texture_lookups==lookups+1 && s.state_plans==plans+1,"a changed register plans and resolves again");
-    // BP 0xe0-0xe7 hold the last colour or konst write: a colour change followed by an unchanged
-    // konst write leaves the BP value equal, as nw4r layout materials write them.
+    // BP 0xe0-0xe7 hold the last colour or konst write, so a colour change followed by an unchanged
+    // konst write leaves the BP value equal. nw4r layout materials write them this way.
     f.bp(0xe2,0x0ff0ff); f.bp(0xe2,(1u<<23)|0x10); renderer.draw_direct(f.decoder.state(),command,f.memory);
     const auto tev_plans=renderer.stats().direct.state_plans;
     f.bp(0xe2,0x000000); f.bp(0xe2,(1u<<23)|0x10); renderer.draw_direct(f.decoder.state(),command,f.memory);
@@ -818,8 +804,8 @@ void direct_draw_path() {
     check(verified.stats().direct.texture_mutations==1 && verified.stats().direct.submissions==2 && fake::draw_first==0x17,
           "verification hashes every use and splits submissions on new content");
 }
-// The RGB XFB presentation shader's mapping (renderer.cpp) against a nearest blit's, rows
-// flipped: destination pixel centres mapped to source coordinates, floored, over the extents ports use.
+// The mapping in the RGB XFB presentation shader (renderer.cpp) against a nearest blit's, over the
+// extents ports use.
 void present_mapping() {
     for (const auto& [source, destination] : std::vector<std::pair<int, int>>{{448, 480}, {456, 480}, {480, 480}, {640, 640},
                                                                             {640, 720}, {456, 720}, {608, 640}, {448, 1080}}) {
@@ -892,7 +878,6 @@ void resident_copies() {
     renderer.draw_direct(f.decoder.state(),flat,f.memory);
     check(renderer.stats().direct.zero_area==zero+1,"byte-identical vertices are zero-area draws");
 }
-// A lookup of the copy's top rows with its stride: texel (x, y) is the copy's texel (x, y).
 void resident_copy_crops() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -924,8 +909,7 @@ void resident_copy_crops() {
     s=renderer.stats().direct;
     check(s.materialized==1 && s.resident_crops==2 && fake::read_pixels==reads+1,"a lookup with another stride still materializes");
 }
-// A CI lookup of a copy's index values (Twilight Princess draws its map into an offscreen target,
-// copies it as R8 and samples it as C8): the palette applies on the GPU and nothing is read back.
+// Twilight Princess draws its map into an offscreen target, copies it as R8 and samples it as C8.
 void resident_copy_palettes() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -966,8 +950,7 @@ void resident_copy_palettes() {
     s=renderer.stats().direct;
     check(s.materialized==1 && fake::read_pixels==reads+1,"a CI lookup with another stride still materializes");
 }
-// A lookup taller than the copy at its address (Sirena's 512x512 I8 over a 512x448 copy): the copy's
-// rows come from the GPU copy, the rows below from memory, and nothing is read back.
+// Sirena Beach in Sunshine samples 512x512 I8 over a 512x448 copy.
 void resident_copy_extension() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -995,8 +978,6 @@ void resident_copy_extension() {
     s=renderer.stats().direct;
     check(s.resident_crops==2 && s.materialized==0 && fake::uploads==uploads+2,"a change to the rows below rebuilds the texture");
 }
-// A downsample chain into memory holding an earlier copy: each copy replaces the start
-// of the previous one, whose remaining bytes stay on the GPU until a lookup needs them.
 // An I8 atlas 32x8 at 0x8000 (128-byte tile rows) and two cells whose tile rows interleave.
 void strided_resident_copies() {
     Fixture f; f.memory.bytes.resize(256,0xa5);
@@ -1015,8 +996,7 @@ void strided_resident_copies() {
     const auto s=renderer.stats().direct;
     check(s.resident_composed==1 && s.materialized==0 && fake::read_pixels==reads,"cells whose tile rows interleave leave each other intact");
 }
-// Cells of an I8 atlas 32x8 at 0x8000 (128-byte tile rows): copies 4 texels tall, width wide,
-// whose tile rows sit stride apart.
+// Cells of an I8 atlas 32x8 at 0x8000 (128-byte tile rows).
 void composed_resident_copies() {
     Fixture f; f.memory.bytes.resize(256,0xa5);
     const auto cell=[](int width,int height=4,unsigned stride=128){TextureCopy p; p.width=width; p.height=height; p.format=1; p.luminance=true; p.stride=stride; return p;};
@@ -1066,7 +1046,7 @@ void resident_copy_chain() {
     TextureCopy narrow; narrow.width=8; narrow.height=4; narrow.format=1; narrow.luminance=true; narrow.stride=32; // 32 bytes
     const auto lookup=[&](GlesRenderer& r,std::uint32_t image){f.bp(0x8b,image);r.draw_direct(f.decoder.state(),f.command(),f.memory);r.wait_until_idle();};
     const std::uint32_t rgba_16x8=15u|(7u<<10)|(6u<<20), i8_16x4=0x100c0f, i8_8x4=0x100c07, rgba_8x4=7u|(3u<<10)|(6u<<20);
-    // What a readback of a copy returns from the fake, stored as the CPU encoder stores it.
+    // The fake's readback pattern, stored as the CPU encoder does.
     const auto stored=[](const TextureCopy& p){
         const unsigned width=p.destination_width(),height=p.destination_height();
         std::vector<std::uint8_t> pixels(std::size_t(width)*height*4);
@@ -1131,8 +1111,6 @@ void resident_copy_chain() {
     }
     fake::map_pattern=false; fake::read_pattern_row=0;
 }
-// Host transfers (DMA on the game's behalf) over a resident copy see memory as the console has
-// it: a read gets the copy's bytes, a write replaces them, and bytes a write leaves keep the copy's.
 void dma_over_resident_copies() {
     Fixture f; f.memory.bytes.resize(512,0xa5);
     TextureCopy rgba; rgba.width=16; rgba.height=8; rgba.format=6; rgba.stride=256; // 512 bytes
@@ -1233,16 +1211,13 @@ void stamped_resident_copies() {
     check(renderer.stats().direct.materialized==2 && std::all_of(bytes.begin(),bytes.end(),[](std::uint8_t b){return b==0x22;}),
           "a fully overwritten copy materializes nothing");
 }
-// Written-back copies (GlesRenderer::write_back): read back into a buffer without a wait (packed
-// ones together, before the next display copy or a landing that needs them), their bytes stored
-// once landed as materializing would, and still sampled on the GPU.
 void written_back_copies() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(64,0xa5); f.bp(0x8b,0x100c0f);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
     TextureCopy p; p.width=16; p.height=4; p.format=8; p.stride=64;
     alignas(32) std::array<std::uint8_t,64> bytes{}; bytes.fill(0x11);
-    // An R8 copy is packed into its own tiled bytes on the GPU, so the readback (the fake maps a
-    // pack buffer as (offset + i) % 251) is what memory gets.
+    // An R8 copy is packed into its tiled bytes on the GPU, so memory gets the fake's readback
+    // pattern.
     alignas(32) std::array<std::uint8_t,64> expected{};
     for (std::size_t i=0;i<expected.size();++i) expected[i]=std::uint8_t(i%251);
     const auto all=[&](std::uint8_t v){ return std::all_of(bytes.begin(),bytes.end(),[v](std::uint8_t b){return b==v;}); };
@@ -1284,7 +1259,6 @@ void written_back_copies() {
     const auto before=fake::read_pixels;
     renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
     check(renderer.write_backs_issued()==4 && fake::read_pixels==before,"copies outside write-back ranges stay on the GPU only");
-    // Two packed copies into separate ranges are read back in one buffer, stacked.
     alignas(32) std::array<std::uint8_t,64> other{}; other.fill(0x33); bytes.fill(0x22);
     alignas(32) std::array<std::uint8_t,64> second{};
     for (std::size_t i=0;i<second.size();++i) second[i]=std::uint8_t((64+i)%251);
@@ -1293,16 +1267,13 @@ void written_back_copies() {
     renderer.copy_texture_resident(p,other.data(),other.size(),0x9000);
     check(renderer.land_write_backs(6,true) && fake::read_pixels==before+1 && fake::pack_required==128 && bytes==expected &&
           other==second && renderer.stats().write_backs==5,"packed copies are read back together and land each its own rows");
-    // Without a landing that needs it, a packed copy is read back once 2 ms pass without another.
+    // A packed copy no landing needs is read back once 2 ms pass without another.
     renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     check(renderer.land_write_backs(7,false) && fake::read_pixels==before+2 && renderer.stats().write_backs==6,
           "a packed copy is read back after a quiet 2 ms");
     fake::map_pattern=false;
 }
-// Copies whose bytes the caller computed (GlesRenderer::copy_texture_known): memory takes them at
-// once, nothing is rendered or read back, lookups read memory, and a written-back copy into the
-// same memory before it lands first.
 void known_copies() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(64,0xa5); f.bp(0x8b,0x100c0f);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -1333,8 +1304,6 @@ void known_copies() {
     check(s.resident_hits==1 && s.materialized==0 && fake::read_pixels==reads+1,"the resident copy it replaced is dropped; lookups read memory");
     fake::map_pattern=false;
 }
-// JFWDisplay::clearEfb on every draw path: the Z texel becomes the fragment depth, the depth
-// test runs ALWAYS with writes, and the bias is a uniform of the program.
 void z_texture_clear() {
     fake::track_uniforms = true;
     const auto fragment_depth = [](std::size_t first) {
@@ -1368,10 +1337,8 @@ void z_texture_clear() {
           fake::depth_mask && bias() == 0x654321, "the packet path draws the clear with its Z texture");
     fake::track_uniforms = false;
 }
-// Luigi's Mansion's intro: in an RGBA6 frame the SDK selects Z24 for a depth copy, whose
-// clear leaves the EFB in the RGB8 layout, then draws RGBA6 again and copies the result.
-// Exact shading converts the EFB back before that draw; fast shading never reinterprets, so
-// the later RGBA6 copy reads what the fast programs drew.
+// Luigi's Mansion's intro: in an RGBA6 frame the SDK selects Z24 for a depth copy, whose clear
+// leaves the EFB in the RGB8 layout, then draws RGBA6 again and copies the result.
 void format_after_depth_copy() {
     for (const auto shading : {DirectShading::fast, DirectShading::exact}) {
         const unsigned exact = shading == DirectShading::exact;
@@ -1394,8 +1361,6 @@ void format_after_depth_copy() {
         check(renderer.stats().format_conversions == cleared + exact, "the RGBA6 copy reinterprets nothing it was drawn in");
     }
 }
-// Same-size copies of the rows below the frame fill up to eight targets per draw, their clears
-// after them. One whose source a queued copy clears, or whose memory one fills, waits for the next pass.
 void strip_copy_runs() {
     alignas(32) static std::array<std::uint8_t, 64 * 1024> bytes{};
     const auto tile = [](int x, bool cleared) {
@@ -1479,8 +1444,6 @@ void strip_copy_runs() {
         fake::draw_buffer_limit = 8;
     }
 }
-// Resident copies with nothing between them render in one pass when only their targets differ:
-// one blit into every target's draw buffer, or one copy program writing each target.
 void merged_copies() {
     alignas(32) std::array<std::uint8_t, 4096> bytes{};
     const auto copy = [](int format, int x) {
@@ -1548,8 +1511,8 @@ void merged_copies() {
         EfbClear tile; tile.color_write = true;
         tile.rectangle = {0, 456 - 8, 16, 8}; left.clear = tile;
         tile.rectangle = {16, 456 - 8, 16, 8}; right.clear = tile;
-        // The first clear sets the EFB's format, which clears that change it do at once; later
-        // rounds reuse the spare targets of earlier ones instead of creating them.
+        // The first clear sets the EFB's format, so clears that change it run at once. Later rounds
+        // reuse the spare targets of earlier ones.
         for (int round = 0; round < 4; ++round) {
             renderer.copy_texture_resident(left, bytes.data(), 512, 0x8000);
             renderer.copy_texture_resident(right, bytes.data() + 512, 512, 0x8200);
@@ -1588,9 +1551,8 @@ void merged_copies() {
         check(fake::draws == draws + 3 && fake::array_targets.size() == 1, "program copies of other formats render apart");
     }
 }
-// A copy whose clear rewrites the whole EFB depth leaves the depth the copy does not read
-// dead before the pass ends: it is invalidated. Partial clears, clears that keep depth and
-// depth copies (which read it) keep it.
+// A copy reads either colour or depth. When its clear rewrites the whole other attachment, that one's
+// old contents are dead.
 void copy_clear_invalidation() {
     GlesRenderer renderer; Fixture f;
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
@@ -1660,8 +1622,6 @@ GlesLimits batching_limits() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.direct.background_programs = false;
     return limits;
 }
-// Tiles drawn one after the other into one strip rectangle take places side by side in a target of
-// their own, and their copies share a pass. The strip gets what is left when something needs it.
 void strip_tiles() {
     alignas(32) static std::array<std::uint8_t, 16 * 1024> bytes{};
     const auto copy = [](GlesRenderer& r, int slot, bool cleared, unsigned format = 5, int width = 32, int height = 32) {
@@ -2121,7 +2081,6 @@ void direct_batched_materials() {
           lit.shared_blocks == s.shared_blocks + 2 && lit.submissions == s.submissions + 2,
           "a lit channel's register material splits batches with a new GXTransform block");
 }
-// A lit draw with a normal attribute whose texgens read rows 60 and 30: see direct_uniform_blocks.
 void lit_two_matrices(Fixture& f) {
     use_normals(f);
     f.xf(0x100e, 2u | (1u << 2) | (2u << 7)); // RGB0 lit by light 0, clamped; register material and ambient.
@@ -2135,8 +2094,6 @@ void lit_two_matrices(Fixture& f) {
 bool same_lanes(GLintptr offset, unsigned row, const TransformVector& v, unsigned first = 0, unsigned end = 4) {
     return !std::memcmp(fake::uniform_bytes.data() + offset + row * 16 + first * 4, v.data() + first, (end - first) * 4);
 }
-// Unbatched draws pack the matrix rows they read into GXMatrices and share GXTransform, which
-// is recorded again only when a lane the program reads changes.
 void direct_uniform_blocks() {
     fake::uniform_alignment = 16; fake::uniform_bindings.clear();
     GlesRenderer renderer; Fixture f; lit_two_matrices(f);
@@ -2164,8 +2121,6 @@ void direct_uniform_blocks() {
     for (unsigned k = 0; k < 5; ++k) read = read && same_lanes(0, 6 + k, (&full.lights[0].color)[k]);
     check(read, "GXTransform holds the projection, colours and light the program reads, bit for bit");
 
-    // In one segment: matrix changes add only GXMatrices blocks; a read light, projection or
-    // material lane adds a GXTransform block; unread lanes and lights add nothing.
     const auto before = renderer.stats().direct;
     const auto draw = [&] { renderer.draw_direct(f.decoder.state(), f.command(), f.memory); };
     for (float x : {1.0f, 2.0f, 3.0f}) { f.f(3, x); draw(); }
@@ -2180,7 +2135,6 @@ void direct_uniform_blocks() {
           "GXTransform is recorded once for draws sharing it and again for each read change");
     check(s.uniform_bytes - before.uniform_bytes == 4 * transform_shared_bytes + 3 * 160, "each matrix change adds its ten packed rows");
 
-    // Post-transformed texgens read GXPost, recorded with GXTransform's rule.
     f.xf(0x1012, 1); f.xf(0x1050, 20); f.xf(0x1051, 20);
     for (unsigned i = 0; i < 12; ++i) f.f(0x500 + 20 * 4 + i, 1.0f + i);
     const auto plain = renderer.stats().direct;
@@ -2196,7 +2150,6 @@ void direct_uniform_blocks() {
           "GXPost holds the post rows read and is recorded once for the segment");
     fake::uniform_alignment = 0;
 }
-// Vertices with their own matrix indices read GXMatrices in the full form.
 void direct_full_matrix_block() {
     GlesRenderer renderer; Fixture f;
     f.cp(0x50, 1u | (1u << 9) | (1u << 13));
@@ -2221,7 +2174,7 @@ void direct_full_matrix_block() {
     }
     check(format.matrices && words, "each vertex names its normal matrix by its full-form row");
 }
-// The fragment or vertex source of the last batched program compiled since sources.
+// Of the programs compiled since sources; vertex picks the vertex source.
 std::string last_batched_fragment(std::size_t sources, bool vertex = false) {
     std::string found;
     for (auto i = sources; i < fake::shader_sources.size(); ++i)
@@ -2336,8 +2289,7 @@ void direct_clip_culling() {
         check(renderer.stats().direct.culled_draws == 1, "clip-disabled draws are never culled");
     }
 }
-// A scissor reaching past the viewport is a guard-band rejection, unless the draw's
-// screen bounds miss the scissor: then no pixel can be written and it is dropped silently.
+// A scissor reaching past the viewport is refused unless the draw's screen bounds miss it.
 void direct_guard_band_discard() {
     // The fixture quad lands on EFB x 251..314, y 200..222 inside a 200x100 viewport at 220,178.
     const auto setup = [](Fixture& f, int left, int top, int right, int bottom) {
@@ -2477,8 +2429,7 @@ void direct_submission_thread() {
     check(s.draws == 4 && s.submissions >= 2 && fake::draws > before, "recorded draws are submitted in order");
     check(s.resident_copies == 1, "resident copies are created on the submission thread");
 }
-// The fake context is shared, so GL calls of the two threads must not overlap here: the test holds the
-// swap while the submission thread works.
+// The fake context is shared, so the test holds the swap while the submission thread works.
 void presentation_thread() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -2536,8 +2487,6 @@ void presentation_thread() {
     check(bound && unbound && swap_thread != gl_thread && swap_thread != std::this_thread::get_id(),
           "presentation runs on a thread of its own");
 }
-// Presentation waits for the frame frames_in_flight presentations back; sync points still read
-// after every queued operation.
 void frames_in_flight() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -2578,8 +2527,8 @@ void frames_in_flight() {
     frame();
     check(fake::waited_fences.size() == 2, "one frame in flight again waits for both queued frames");
 }
-// A skipped frame records its draws and drops them at end_frame, unless something read or wrote the EFB:
-// later frames sample what a copy took from it.
+// Later frames can sample what a copy took from the EFB, so a skipped frame that read or wrote it
+// keeps its draws.
 void skipped_frames() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -2654,7 +2603,6 @@ void direct_texture_copy_readback() {
     check(fake::read_pixels > reads && fake::read_thread == gl_thread, "direct texture copies read back on the submission thread");
     check(fake::draws_at_read > before, "direct texture copies read back after the draws recorded before them");
 }
-// A host worker that already runs GL; tasks run in the order they are posted.
 struct HostThread {
     std::mutex mutex;
     std::condition_variable ready;
@@ -2702,8 +2650,8 @@ void host_thread_submission() {
         renderer->end_frame();
     }
     bool presented = false;
-    // Waited for: stop_submission waits only for submitted frame work, and present_into
-    // throws on the host thread once submission has stopped.
+    // Waited for: stop_submission waits only for submitted frame work, and present_into throws on
+    // the host thread once submission has stopped.
     host.run([&] { renderer->present_into(0, 608, 448, 0, 0, 640, 480); presented = std::this_thread::get_id() == gl_thread; });
     rejects([&] { renderer->present_into(0, 640, 456, 0, 0, 640, 480); }, "present_into refuses the recording thread");
     renderer->stop_submission();
@@ -2712,7 +2660,6 @@ void host_thread_submission() {
     const auto s = renderer->stats().direct;
     check(s.draws == 3 && fake::draws > before, "draws recorded here are submitted on the host thread");
 }
-// The recording thread waits once queued_tasks GL tasks are pending.
 void queued_task_limit() {
     for (const std::size_t limit : {2, 6}) {
         GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.queued_tasks = limit;
@@ -2859,7 +2806,6 @@ void half_resolution() {
     check(snapshot >= 0 && fake::pack_required == 640u * 228 * 4, "exact snapshots hold every rendered pixel");
     renderer.release_snapshots();
 }
-// A depth copy of part of the EFB packs and reads only the rendered pixels under it.
 void partial_depth_reads() {
     for (const int divisor : {1, 2}) {
         GlesLimits limits; limits.render_divisor = divisor; limits.direct.shading = DirectShading::fast;
@@ -2883,9 +2829,6 @@ void partial_depth_reads() {
         check(bytes == expected, "partial depth reads return the rendered pixel each EFB pixel lies in");
     }
 }
-// Exact snapshots (EFB peeks outside draw-sync callbacks) are full resolution where draw-sync
-// snapshots are quarter resolution, never share a slot with those, and a slot reused at the
-// other resolution reads back at its new one.
 void exact_snapshots() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -2918,7 +2861,7 @@ void exact_snapshots() {
     fake::map_pattern = false;
     renderer.release_snapshots();
 }
-// Panfrost reads back through compute passes into buffers, at the offsets glReadPixels uses.
+// Panfrost reads back through compute passes, at the offsets glReadPixels uses.
 void panfrost_readback() {
     const char* name = fake::renderer_name;
     fake::renderer_name = "Mali-G31 (Panfrost)";
@@ -2949,8 +2892,6 @@ void panfrost_readback() {
     }
     fake::renderer_name = name;
 }
-// A snapshot whose fence signals after its readback task ran is published by the idle GL thread,
-// with no later GL work; wait_snapshot waits for that publication rather than for queued work.
 void idle_snapshot_publication() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.direct.snapshot_scale = 1;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -2988,8 +2929,7 @@ void region_snapshots() {
     check(index >= 0 && fake::pack_required == ((455 - 200) * 1280 + 640 + 100 + 15) * 4 + 4,
           "a region snapshot transfers only the region's rows and columns");
     fake::map_pattern = true; fake::read_pattern_row = 1280;
-    // What a whole snapshot answers (full_resolution_snapshots): bottom-up rows of 640
-    // depth then 640 colour texels.
+    // The layout of a whole snapshot: bottom-up rows of 640 depth then 640 colour texels.
     const auto whole = [](int x, int y) {
         const auto at = std::uint32_t(((455 - y) * 1280 + 640 + x) * 4);
         const auto byte = [&](std::uint32_t k) { return std::uint32_t((at + k) % 251); };
@@ -3118,8 +3058,8 @@ void direct_geometry_cache() {
     std::string error; check(f.decoder.state().vertex_layout(0, draw.layout, error), error.c_str());
     draw.vertices = {fifo.data(), fifo.size()};
     GlesRenderer renderer;
-    // The payload has no source, as vertices a port writes itself: it is cached once its
-    // content shows up again.
+    // Without a source, as vertices a port writes itself, the payload is cached once its content
+    // repeats.
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     auto s = renderer.stats().direct;
     check(s.geometry_misses == 0 && s.geometries == 0 && s.vertex_bytes > 0, "sourceless geometry streams when first seen");
@@ -3137,7 +3077,6 @@ void direct_geometry_cache() {
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.geometry_misses == 2 && s.geometry_hits == 1 && s.vertex_bytes > streamed, "changed FIFO bytes never hit and stream first");
-    // Content that differs every frame, such as animated vertices, is never cached.
     const auto original = fifo[5];
     for (unsigned frame = 0; frame < 4; ++frame) {
         renderer.end_frame();
@@ -3147,7 +3086,7 @@ void direct_geometry_cache() {
     s = renderer.stats().direct;
     check(s.geometry_misses == 2 && s.geometry_hits == 1, "sourceless content that changes every frame is streamed");
     fifo[5] = original;
-    // Enough settled entries to be packed into an arena at a frame boundary.
+    // Enough settled entries for a frame boundary to pack them into an arena.
     std::vector<std::vector<std::uint8_t>> variants;
     for (unsigned v = 0; v < 70; ++v) { variants.push_back(fifo); append_float(variants.back(), 0); std::memcpy(variants.back().data() + 5, &v, 4); variants.back().pop_back(); variants.back().pop_back(); variants.back().pop_back(); variants.back().pop_back(); }
     auto draw_all = [&] {
@@ -3171,8 +3110,6 @@ void direct_geometry_cache() {
     check(drawn == 70 && fake::draws - packed_draws == 1 && fake::submitted_index_count == 70 * each,
           "equal-state draws of meshes packed together become one draw");
 }
-// Resident draws of one geometry that change only their position matrix become one
-// instanced draw whose per-instance rows are each draw's own matrix, bit for bit.
 void direct_instancing() {
     struct Indexed : test::Memory {
         std::vector<std::uint8_t> positions;
@@ -3186,7 +3123,7 @@ void direct_instancing() {
     Fixture f; Indexed memory; memory.bytes = f.memory.bytes;
     for (unsigned i = 0; i < 8; ++i) for (float c : {100.0f + 25 * i, 100.0f + 10 * i, -0.5f}) append_float(memory.positions, c);
     f.cp(0x50, (2u << 9) | (1u << 13)); f.cp(0xa0, 0x9000); f.cp(0xb0, 12);
-    // More vertices than draws that are batched instead take.
+    // Smaller draws are batched instead.
     std::vector<std::uint8_t> fifo;
     for (unsigned i = 0; i < 68; ++i) {
         fifo.push_back(static_cast<std::uint8_t>(i % 8));
@@ -3219,7 +3156,6 @@ void direct_instancing() {
     check(std::any_of(fake::shader_sources.begin(), fake::shader_sources.end(),
                       [](const std::string& v) { return v.find("u_instance[ib]") != std::string::npos; }),
           "the instanced variant reads the position matrix per instance");
-    // Rewriting unchanged state between draws keeps the run.
     renderer.present(640, 480);
     const auto before = renderer.stats().direct;
     for (float shift : shifts) { f.bp(0x41, 0xf4a9); f.f(3, shift); renderer.draw_direct(f.decoder.state(), draw, memory); }
@@ -3227,13 +3163,11 @@ void direct_instancing() {
     s = renderer.stats().direct;
     check(s.instanced_draws == before.instanced_draws + 2 && s.submissions == before.submissions + 1,
           "identical state written again still joins the instance run");
-    // A texture or state change, or a different geometry, starts a separate draw.
     f.f(3, 7.0f); renderer.draw_direct(f.decoder.state(), draw, memory);
     f.bp(0x41, 0xf118); f.f(3, 8.0f); renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.draws == before.draws + 5 && s.instanced_draws == before.instanced_draws + 2 && s.submissions == before.submissions + 3,
           "a state change ends the instance run");
-    // An evicted instanced variant is planned again, not reused.
     GlesLimits small = limits; small.direct.programs = 2;
     GlesRenderer evicting(small);
     f.bp(0x41, 0xf4a9);
@@ -3252,8 +3186,6 @@ void direct_instancing() {
     check(again.instanced_draws == first.instanced_draws + 1 && again.program_misses == first.program_misses + 2,
           "an evicted instanced variant is planned again");
 }
-// A reader that reports write generations per byte range lets unchanged spans skip the
-// byte comparison; a new generation makes the next draw compare and reconvert.
 void direct_range_generations() {
     struct Tracked : test::Memory {
         std::vector<std::uint8_t> positions;
@@ -3301,8 +3233,6 @@ void direct_range_generations() {
     s = renderer.stats().direct;
     check(s.geometry_misses == 2 && s.geometry_hits == 9, "a new range generation with the same bytes compares and hits");
 }
-// A reader that names a write epoch lets a resident geometry skip its span checks while the epoch
-// holds; a vertex array rewritten in place must still be seen on the next draw once it advances.
 void direct_write_epoch() {
     struct Epoch : test::Memory {
         std::vector<std::uint8_t> positions;
@@ -3360,8 +3290,7 @@ void direct_write_epoch() {
     draw_frame();
     check(renderer.stats().direct.geometry_hits == hits, "a rewritten FIFO payload never hits a resident entry");
 }
-// A display list rewritten in place under the same pointer: a reported write is seen at once, an
-// unreported one by the comparison each entry makes once every 64 frames.
+// Each entry is compared once every 64 frames, which finds rewrites no writer reported.
 void direct_rewritten_list() {
     struct Listed : test::Memory {
         std::vector<std::uint8_t> arrays;
@@ -3397,8 +3326,6 @@ void direct_rewritten_list() {
     for (unsigned i = 0; i < 64 && !seen; ++i) { draw_frame(); seen = renderer.stats().direct.geometry_misses > misses; }
     check(seen, "a list rewritten without a report is found by the periodic comparison");
 }
-// Display-list payloads named by their source: one list drawn from several vertex arrays
-// keeps an entry per array, and a list whose arrays move every frame is streamed.
 void direct_source_geometry() {
     struct Sourced : test::Memory {
         std::vector<std::uint8_t> arrays;

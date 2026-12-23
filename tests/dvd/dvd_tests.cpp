@@ -76,8 +76,8 @@ int remove_entry(const char* path, const struct stat*, int, struct FTW*) { retur
 
 }
 
-// A caller that polls the drive status until it reports idle finds its block final and its
-// callback run: the drive stays busy until the completion interrupt has delivered.
+// The drive stays busy until the completion interrupt has run, so a caller polling the status finds
+// its block final and its callback run.
 int async_callbacks = 0;
 int async_reads() {
     // Other interrupts (the game's retraces) wake a waiting status poll before the read's own.
@@ -118,7 +118,7 @@ int main() {
         std::vector<char> boot(0x440, 0);
         std::memcpy(boot.data(), "GTST01", 6);
         std::ofstream(root + "/sys/boot.bin", std::ios::binary).write(boot.data(), std::streamsize(boot.size()));
-        // The files, four bytes each as the table says.
+        // Four bytes each, as the table says.
         for (const char* dir : {"/files", "/files/dir", "/files/dir/Sub"}) mkdir((root + dir).c_str(), 0755);
         for (const char* file : {"/files/b.bin", "/files/dir/x.bin", "/files/dir/Sub/deep.bin", "/files/c.szs"})
             std::ofstream(root + file, std::ios::binary) << "data";
@@ -137,7 +137,7 @@ int main() {
     expect_entry("/dir", 2);
     expect_entry("/", 0);
     expect_entry("", 0);
-    // Every '/' restarts at the root: the game builds "dir//full/path" names.
+    // An empty component restarts at the root: games build "dir//full/path" names.
     expect_entry("/dir//b.bin", 1);
     expect_entry("/dir/Sub///dir/x.bin", 3);
     expect_entry("/dir/../c.szs", 6);
@@ -164,7 +164,6 @@ int main() {
     char current[64];
     expect(DVDGetCurrentDir(current, sizeof current) && std::string(current) == "/dir", "DVDGetCurrentDir");
 
-    // Listings: a directory's entries in table order, its subdirectories skipped over.
     DVDDir listing;
     DVDDirEntry item;
     std::string seen;

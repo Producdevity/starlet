@@ -599,7 +599,6 @@ void latched_normal_capture() {
     d.vertices = {v.data(), v.size()};
     require(latest_normal(f.decoder.state(), d, f.memory, later) == 3 && later != old,
             "the array really changed after the capturing draw");
-    // Draws without normals and unreadable arrays leave the latch alone.
     f.configure(1u << 9, 0, 1 | (4u << 1));
     v.assign(12, 0); run(v, 1);
     f.configure(1u << 9 | 2u << 11, 0, 1 | (4u << 1) | (3u << 10));

@@ -42,10 +42,10 @@ struct ColdFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Milliseconds every glLinkProgram takes beyond the driver's: llvmpipe links in a few milliseconds, Mali in 28-230.
+// Added to every glLinkProgram: llvmpipe links in a few milliseconds, Mali in 28-230.
 std::atomic<unsigned> link_delay_ms{0};
 
-// Advances whenever the replay or its GL thread does work; the cold mode's watchdog ends a run that stops.
+// The cold mode's watchdog ends a run once this stops advancing.
 struct Progress {
     std::atomic<std::uint64_t> ticks{0};
     std::atomic<unsigned> pass{0};
@@ -111,7 +111,7 @@ private:
 class Memory final : public MemoryReader {
 public:
     Shadow spaces[3];
-    // Reports write generations as the ports do. Off, everything is unknown and the renderer checks all contents.
+    // As in the ports. Off, every generation is unknown and the renderer checks all contents.
     bool generations = false;
 
     void store(unsigned space, std::uint32_t address, const std::uint8_t* bytes, std::size_t size) {
@@ -169,7 +169,6 @@ private:
     std::uint64_t clock_ = 1;
 };
 
-// The host GL thread: runs posted tasks in order with the context current.
 class GlThread {
 public:
     void post(std::function<void()> task) {
@@ -211,21 +210,22 @@ struct Options {
     bool quiet = false;
     // Renders at half resolution; the frames then differ from a trace's reference.
     bool half = false;
-    // Cold-cache mode: the program builder on, an empty program cache, the trace's frames replayed
-    // until no draw waits for a program or limit seconds pass. profile names the unready-link and
-    // builder settings; list is a program list the builder prebuilds first.
+    // Cold-cache mode: replays the frames until no draw waits for a program or limit seconds pass.
+    // profile names the unready-link and builder settings; list is a program list the builder
+    // prebuilds.
     bool cold = false;
     std::string profile = "default", list;
     double limit = 30;
-    // Milliseconds per frame in the cold mode, as a game's: programs wait their requests out across frames.
+    // Milliseconds per frame in the cold mode, as a game's, so that programs wait their requests
+    // out across frames.
     unsigned pace = 33;
-    // Bench mode: replays the trace this many times and reports the time spent in Starlet's calls.
+    // Bench mode: how often the trace is replayed; 0 is off.
     unsigned bench = 0;
-    // Milliseconds added to every program link in the cold mode, so builds take as long as the requests queue.
+    // Milliseconds added to every program link in the cold mode.
     unsigned link_delay = 80;
 };
 
-// Wall time inside the decoder and in the renderer's draws on the replaying thread, without the replayer's own work.
+// Time inside Starlet's calls on the replaying thread, without the replayer's own work.
 class Stopwatch {
 public:
     enum Phase { harness, decode, draw, other, phases };
@@ -256,7 +256,7 @@ public:
         limits.direct.program_lists.clear();
         if (options_.half) limits.render_divisor = 2;
         if (options_.cold) configure_cold(limits.direct);
-        // A fresh cache: fast shading lists every program it links there (programs.list).
+        // Fast shading lists every program it links in the cache directory (programs.list).
         if (cache.empty()) {
             char directory[] = "/tmp/starlet-replay-XXXXXX";
             if (!mkdtemp(directory)) throw std::runtime_error("cannot make a program cache directory");
@@ -331,9 +331,9 @@ public:
         settle();
         return {renderer_->stats().direct, renderer_->program_builder()};
     }
-    // After the last pass: waits for the builder to drain, then checks its books against the program
-    // cache directory. Empty when consistent.
-    // delivered: a pass skipped no draw, so every requested program became ready.
+    // Checks the builder's counts against the program cache directory once it has drained; returns
+    // the problems found. delivered: a pass skipped no draw, so every requested program became
+    // ready.
     std::vector<std::string> audit(bool delivered) {
         std::vector<std::string> problems;
         auto b = renderer_->program_builder();
@@ -390,7 +390,6 @@ public:
         return problems;
     }
     const std::string& info() const { return info_; }
-    // What the trace exercises: renderer calls by kind.
     std::string summary() const {
         auto n = [&](Op op) { return ops_[std::size_t(op)]; };
         char text[256];
@@ -433,7 +432,6 @@ private:
         }
         renderer_->build_programs_in_background();
     }
-    // Waits for the GL thread to run its queue, sampling the builder meanwhile.
     void settle() {
         std::promise<void> done;
         auto finished = done.get_future();
@@ -511,7 +509,6 @@ private:
         if (got != op)
             diverge("expected recorded op " + std::to_string(int(op)) + ", trace has " + std::to_string(int(got)));
     }
-    // Marks the time until the end of the scope; the bench mode reads it.
     class Timed {
     public:
         Timed(Replay& r, Stopwatch::Phase phase) : r_(r), timed_(r.options_.bench) { if (timed_) before_ = r_.stopwatch_.enter(phase); }
@@ -985,7 +982,7 @@ void crashed(int signal) {
     std::_Exit(128 + signal);
 }
 
-// Ends the process when neither the replay nor its GL thread has done anything for stall seconds.
+// Ends the process after stall seconds without progress.
 void start_watchdog(unsigned stall) {
     std::thread([stall] {
         auto last = progress.ticks.load();
@@ -1004,9 +1001,9 @@ void start_watchdog(unsigned stall) {
     }).detach();
 }
 
-// Replays the trace's frames again and again on one renderer, with its program builder on and an empty
-// program cache, until a pass skips no draw for a program or options.limit seconds pass. The last pass's
-// frames are the output.
+// Replays the trace on one renderer with the program builder on and an empty cache until a pass
+// skips no draw or options.limit seconds pass, then prints the frames of a new renderer on the
+// warmed cache.
 int run_cold(const Options& options) {
     const auto bytes = read_all(options.trace);
     link_delay_ms = options.link_delay;
@@ -1073,8 +1070,8 @@ int run_cold(const Options& options) {
         cache = replay->cache();
         progress.phase = "stopping the renderer";
         replay.reset();
-        // The frames to compare come from a new renderer on the warmed cache: the trace's memory starts as
-        // recorded, and every program is a binary the builder stored.
+        // The passes above ran on memory a previous pass had changed, so the frames to compare come
+        // from a new renderer.
         if (delivered) {
             progress.phase = "starting the renderer";
             replay = std::make_unique<Replay>(header, options, cache);
@@ -1121,7 +1118,7 @@ int run_cold(const Options& options) {
     return 0;
 }
 
-// Replays the trace options.bench times on one renderer and prints the median milliseconds per frame.
+// Prints the median milliseconds per frame.
 int run_bench(const Options& options) {
     const auto bytes = read_all(options.trace);
     constexpr unsigned warmup = 3;

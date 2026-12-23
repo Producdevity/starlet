@@ -149,7 +149,7 @@ std::shared_ptr<Texture> load_png(const Rml::String& source) {
   return texture;
 }
 
-// Main thread. RmlUi renders through this into a Recording the GL thread replays.
+// Main thread.
 class Recorder final : public Rml::RenderInterface {
 public:
   explicit Recorder(bool effects) : recording_(effects), effects_(effects) {}
@@ -160,7 +160,7 @@ public:
       visible = context.GetDocument(i)->IsVisible();
     }
     visible = visible && width > 0 && height > 0;
-    // With effects on, one empty frame after the UI hides lets the GL thread free its offscreen targets.
+    // With effects on, one empty frame after the UI hides lets the GL thread free its targets.
     if (!visible && recording_.idle() && (!effects_ || !shown_)) {
       return;
     }
@@ -368,7 +368,7 @@ private:
 };
 
 Recorder& recorder() {
-  // RmlUi releases its resources during Rml::Shutdown, which may run after static destruction starts.
+  // Leaked: RmlUi releases its resources in Rml::Shutdown, which may run during static destruction.
   static auto* instance = new Recorder(effects());
   return *instance;
 }

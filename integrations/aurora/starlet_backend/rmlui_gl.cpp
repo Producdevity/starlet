@@ -160,7 +160,7 @@ bool link(Program& program, const ProgramSource& source) {
   return true;
 }
 
-// Links on first use. A program that fails is not tried again, and what needs it is not drawn.
+// Links on first use; a program that fails is not tried again.
 const Program* program(ProgramId id) {
   Program& p = gl.programs[id];
   if (p.name == 0 && !p.failed && !link(p, kProgramSources[id])) {
@@ -195,9 +195,8 @@ void ready() {
   gl.ready = true;
 }
 
-// The GL state the UI changes, put back for Starlet's renderer and the overlay when it goes out of
-// scope. State that only offscreen layers, clip masks and mask images change is saved the first
-// time extend() is called.
+// Restores the GL state the UI changes. extend() saves what only offscreen layers, clip masks and
+// mask images change.
 class SavedState {
 public:
   SavedState() {
@@ -437,7 +436,6 @@ void release_target(int target) {
   if (target >= 0 && gl.uses[target] == Use::Busy) gl.uses[target] = Use::Free;
 }
 
-// Binds the target's framebuffer.
 bool attach_stencil(Target& target) {
   if (gl.stencil == 0) {
     glGenRenderbuffers(1, &gl.stencil);
@@ -467,8 +465,8 @@ enum class Phase : std::uint8_t { Prelude, Prepare, Window };
 
 constexpr int kWindow = -1, kUnbound = -2, kSavedTexture = -3;
 
-// Replays commands. Layer targets are the size of the UI viewport, with row 0 at the bottom; a saved
-// texture has row 0 at the top of its region.
+// Layer targets are the size of the UI viewport with row 0 at the bottom; a saved texture has row 0
+// at the top.
 class Pass {
 public:
   Pass(SavedState& state, int width, int height, int left, int bottom)
@@ -493,7 +491,6 @@ public:
     }
   }
 
-  // Draws a layer saved with effects off straight into its texture.
   void render_saved(SavedLayer& layer) {
     if (effects()) state_.extend();
     Texture& texture = *layer.texture;
@@ -570,7 +567,7 @@ private:
     scissor_box_ = box;
   }
 
-  // A scissor region in UI coordinates, on the bound framebuffer.
+  // region is in UI coordinates.
   void scissor(const std::optional<Rect>& region) {
     if (!region) {
       scissor_test(false);
@@ -585,10 +582,10 @@ private:
     scissor_box(ox + r.left, oy + height_ - r.bottom, r.width(), r.height());
   }
 
-  // A region of a layer target, in its pixels with row 0 at the bottom.
+  // r is in the target's pixels with row 0 at the bottom.
   void scissor_pixels(const Rect& r) { scissor_box(r.left, r.top, r.width(), r.height()); }
 
-  // The scissor region of a composite in target pixels, the whole target when it has none.
+  // In target pixels; the whole target when the composite has no scissor.
   Rect pixels_of(const Composite& c) const {
     if (!c.scissor) return {0, 0, width_, height_};
     const Rect& s = *c.scissor;
@@ -618,8 +615,7 @@ private:
     glDrawElements(GL_TRIANGLES, g.index_count, GL_UNSIGNED_INT, nullptr);
   }
 
-  // Renders the clip mask into the bound target's stencil buffer when it holds another, then tests
-  // against it.
+  // Renders the mask into the bound target's stencil buffer only when that holds another.
   void clip(int target, const std::shared_ptr<const ClipMask>& mask) {
     if (!mask) {
       stencil_test(false);

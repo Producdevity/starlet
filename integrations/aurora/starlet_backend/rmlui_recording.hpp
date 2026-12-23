@@ -8,11 +8,10 @@
 #include <variant>
 #include <vector>
 
-// What RmlUi's render interface records on the main thread for the GL thread to draw, and the
-// bookkeeping of its layers. No RmlUi or GL types appear here.
+// What RmlUi draws, recorded on the main thread for the GL thread. Uses no RmlUi or GL types.
 namespace aurora::starlet_backend::rmlui {
 
-// Defined by the GL side; the recording only holds them.
+// Defined by the GL side.
 struct Geometry;
 struct Texture;
 struct Gradient;
@@ -23,7 +22,7 @@ struct Vec2 {
   float x = 0.f, y = 0.f;
 };
 
-// Corners (left, top) and (right, bottom), the second exclusive.
+// right and bottom are exclusive.
 struct Rect {
   int left = 0, top = 0, right = 0, bottom = 0;
   int width() const { return right - left; }
@@ -46,7 +45,7 @@ int clip_depth(const ClipMask& mask);
 
 enum class FilterKind : std::uint8_t { Opacity, Blur, DropShadow, ColorMatrix, Mask };
 
-// A layer saved as a mask image; filters refer to it by identity.
+// Filters refer to a mask image by identity.
 struct MaskImage {};
 
 struct Filter {
@@ -92,18 +91,18 @@ struct SaveMask {
 
 struct Command {
   int layer = 0;        // 0 is the window; Push and Pop name the layer they add or remove
-  bool hoisted = false; // runs before the window's pass: part of a layer that reads nothing from the window
+  bool hoisted = false; // runs before the window's pass
   std::variant<Draw, Push, Pop, Composite, SaveTexture, SaveMask> op;
 };
 
-// A layer saved as a texture with effects off: its draws render straight into the texture.
+// With effects off, a saved layer's draws render straight into its texture.
 struct SavedLayer {
   std::shared_ptr<Texture> texture;
   Rect region;
   std::vector<Draw> draws;
 };
 
-// The layers that save textures in a frame that was never presented, with that frame's viewport.
+// The texture-saving layers of a frame that was never presented, with its viewport.
 struct Prelude {
   int width = 0, height = 0;
   std::vector<Command> commands;
@@ -120,25 +119,21 @@ struct Frame {
   std::vector<std::shared_ptr<Texture>> dead_textures;
 };
 
-// The frame as effects off would have recorded it. For a frame recorded with effects on, when
-// layers cannot be composited.
+// Turns the frame into what effects off would have recorded, for when layers cannot be composited.
 void flatten(Frame& frame);
 
 // Main thread.
 class Recording {
 public:
-  // Offscreen targets kept past their layer's pop in one frame: by hoisted layers that composite
-  // into the window, and by mask images.
+  // Targets kept past their layer's pop in one frame, by hoisted layers and mask images.
   static constexpr int kMaxHeldTargets = 2;
 
   explicit Recording(bool effects) : effects_(effects) {}
 
   void begin(int x, int y, int width, int height);
-  // Nothing drawn, nothing to free and nothing waiting: the GL thread has no work.
   bool idle() const { return !pending_ && dead_geometry_.empty() && dead_textures_.empty(); }
   void publish();
   std::shared_ptr<Frame> take() { return std::move(pending_); }
-  // A frame waits that has something to draw.
   bool pending_draws() const;
 
   void release(std::shared_ptr<Geometry> geometry) { dead_geometry_.push_back(std::move(geometry)); }
@@ -156,8 +151,7 @@ public:
   int push_layer();
   void composite(int source, int destination, bool replace, std::vector<Filter> filters);
   void pop_layer();
-  // The region a texture saved from the top layer now would hold: the scissor, when a layer is
-  // pushed and the scissor is not empty.
+  // What a texture saved from the top layer now would hold: the scissor, when a layer is pushed.
   std::optional<Rect> saveable_region() const;
   // Requires saveable_region().
   void save_texture(std::shared_ptr<Texture> texture);

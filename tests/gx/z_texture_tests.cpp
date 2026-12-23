@@ -50,7 +50,6 @@ void jfw_clear() {
         check(!has(frag, "early_fragment_tests") && !has(frag, "gxZReference"), "replace reads no rasterized Z");
         check(frag.find("gl_FragDepth") > frag.find("discard;"), "depth is written after the alpha test");
 
-        // Direct exact path: the same program and per-draw state.
         const auto exact = direct(f, DirectShading::exact);
         check(bool(exact), exact.status.message.c_str());
         check(exact.program->fragment == frag && exact.program->vertex == gpu.vertex && exact.program->maps == 1, "direct exact parity");
@@ -60,7 +59,6 @@ void jfw_clear() {
         check(exact_state.coordinate_scale[0] == gpu.coordinate_scale[0] && exact_state.tev.z_texture_bias == 0 &&
               !exact_state.raster.early_depth, "direct exact state");
 
-        // Fast shading, the Pikmin 2 configuration, and its batched variant for small draws.
         for (const bool batched : {false, true}) {
             const auto fast = direct(f, DirectShading::fast, batched);
             check(bool(fast), fast.status.message.c_str());
@@ -133,7 +131,6 @@ void depth_and_fog_gates() {
 }
 
 void swaps_and_rejections() {
-    // The Z texel bypasses the stage's swap table.
     Fixture f; jfw_clear_efb(f, {{0, 0, 0, 0}});
     f.bp(0xc1, 0x80000 | (7u << 13) | (7u << 10) | (7u << 7) | (1u << 4) | (1u << 2)); f.bp(0xf8, 0); f.bp(0xf9, 0);
     const auto captured = f.capture();
@@ -158,7 +155,7 @@ void swaps_and_rejections() {
     }
 }
 
-// The frame loop enables constant alpha while the EFB is still RGB8 after the logo scene: legal, no effect.
+// Galaxy's frame loop enables constant alpha while the EFB is still RGB8 after the logo scene.
 void constant_alpha_in_rgb8() {
     for (const std::uint32_t blend : {0u, 1u | (4u << 8) | (5u << 5)}) {
         Fixture off; jfw_clear_efb(off, {{0x20, 0x40, 0x60, 0xff}}); off.bp(0x41, off.decoder.state().bp(0x41) | blend);

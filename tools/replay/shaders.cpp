@@ -76,8 +76,8 @@ private:
         renderer_ = std::make_unique<GlesRenderer>(limits);
         renderer_->program_builder(); // Starts the direct path.
     }
-    // Runs one step; a step that fails after GL work began (the renderer then reports failed())
-    // is a shader failure, and the renderer is rebuilt for the next step.
+    // A step that fails after GL work began (the renderer then reports failed()) is a shader
+    // failure, and the renderer is rebuilt for the next step.
     bool step(const std::string& name, const std::function<void()>& f) {
         try {
             f();
@@ -136,8 +136,8 @@ private:
                                     if (ok) defines_.insert(std::make_tuple(format, half, rgba6, luminance, depth, filter, int(p.split)));
                                 }
     }
-    // Runs of same-size strip copies with clears write the same bytes, and leave the same strip,
-    // as the same copies with a renderer call after each, which renders them one by one.
+    // Copies of same-size strip tiles that share a pass must write the same bytes, and leave the
+    // same strip, as copies made one by one. A renderer call after each one separates them.
     void strip_copies() {
         constexpr int tiles = 20, size = 32;
         constexpr std::size_t slot = 4096, strip_bytes = 18 * 160 * 64;
@@ -200,10 +200,9 @@ private:
         if (merged[1] || (merged[0] != 0) != runs) failures_.push_back(std::string(shading_name()) + " " + name + ": unexpected merging");
         std::printf("shaders: %s strip copies: %llu of %d merged, %zu bytes compared\n", shading_name(), (unsigned long long)merged[0], tiles, results[0].size());
     }
-    // Tiles drawn into strip rectangles in turn, each copied before the next one, write the same
-    // bytes and leave the same strip as the same tiles drawn in the strip. A dot drawn first, which
-    // every tile then covers, keeps them there. Colours interpolated at another column may round
-    // differently, so formats that drop bits get flat ones.
+    // Tiles given places of their own must write the same bytes, and leave the same strip, as tiles
+    // drawn in the strip, where a dot drawn first keeps them. Colours interpolated at another
+    // column may round differently, so formats that drop bits get flat ones.
     void strip_tiles() {
         constexpr int tiles = 48, size = 32;
         constexpr std::size_t slot = 4096, strip_bytes = 18 * 160 * 64, bytes = slot * tiles + strip_bytes;
@@ -394,7 +393,7 @@ private:
         if (different) failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(different) + " bytes differ from the copy and draw");
         std::printf("shaders: %s alpha fill: %zu pixels without alpha, %zu bytes compared\n", shading_name(), filled, bytes);
     }
-    // A whole-EFB clear in the given pixel format: a format change reinterprets the EFB.
+    // A format change reinterprets the EFB.
     void clear(bool rgba6, bool constant) {
         auto plan = efb_clear(efb_, rgba6, {0, 0, EfbLayout::width, efb_.height}, {40, 80, 120, 255});
         if (!constant) plan.tile[1] = {200, 10, 10, 255};
@@ -495,7 +494,6 @@ private:
         }
     }
 
-    // Builds every program of a program list in a fresh cache through the renderer's own builder.
     void program_list(const std::string& list) {
         char directory[] = "/tmp/starlet-shaders-XXXXXX";
         if (!mkdtemp(directory)) { failures_.push_back("cannot make a cache directory"); return; }

@@ -105,7 +105,6 @@ constexpr std::array<spo_axis, 6> kAxes{SPO_LX, SPO_LY, SPO_RX, SPO_RY, SPO_LT, 
 
 void* resolve(const char* name, void*) { return reinterpret_cast<void*>(SDL_GL_GetProcAddress(name)); }
 
-// Gives the overlay the held buttons and axes of a controller that was connected before it started.
 void sync_gamepad(SDL_JoystickID id) {
   SDL_Gamepad* pad = SDL_GetGamepadFromID(id);
   if (pad == nullptr) {
@@ -164,8 +163,7 @@ void frame(int width, int height) {
     }
     g_ready = true;
   }
-  // The overlay assumes the default state of the window's framebuffer and of texture unit 0;
-  // the renderer's last pass leaves neither.
+  // The overlay assumes this default state; the renderer's last pass leaves another.
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   const GLenum back = GL_BACK;
   glDrawBuffers(1, &back);

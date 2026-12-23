@@ -51,7 +51,6 @@ void z_texture_values(){
     }
     require(z_texture_depth({1,2,0xffffff},{{0xff,0xff,0xff,0}},2)==0x000000,"the adders wrap to 24 bits");
     require(z_texture_depth({2,2,0},{{0xff,0xff,0xff,0}},0)==0xffffff,"JFWDisplay's clear texel is the far plane");
-    // An active Z texture makes the comparison late: alpha failure keeps the old depth.
     Fixture f;f.bp(0x40,0x13);f.bp(0x43,64);f.bp(0xf5,10);auto captured=capture_depth(f.decoder.state());
     require(bool(captured)&&captured.snapshot->z_texture.op==2&&captured.snapshot->z_texture.type==2,"Z texture captured with depth");
     auto r=evaluate_depth(*captured.snapshot,7,9,false);require(r&&!r.decision.depth_write&&r.decision.depth_code==9,"Z texture forces the late depth test");

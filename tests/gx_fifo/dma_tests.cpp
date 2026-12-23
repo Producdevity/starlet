@@ -1,9 +1,5 @@
-// ARAM and disc DMA over an EFB texture copy that Starlet's GLES renderer (on a recording GL fake)
-// keeps on the GPU: the transfers see memory as the console has it once the copy has run. A read
-// gets the copy's bytes, a write replaces them, and a later read of a partly written copy gets the
-// copy's remaining bytes beside the written ones. Transfers reaching no byte a copy still owns
-// return without the GPU thread, none takes memory from the game's heap, and a guest thread waiting
-// for the GPU thread takes interrupts.
+// ARAM and disc DMA over an EFB copy the GLES renderer still keeps on the GPU must see the memory
+// the console has once the copy has run.
 #include "starlet/ar/ar.hpp"
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/dvd/dvd.hpp"
@@ -79,7 +75,7 @@ void copy_to(std::uint8_t* destination) {
     GXDrawDone();
 }
 
-// What materializing the copy writes: the fake's readback pattern, stored as the CPU encoder does.
+// The fake's readback pattern, stored as the CPU encoder does.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
     p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
@@ -103,8 +99,8 @@ bool all(const std::uint8_t* bytes, std::size_t size, std::uint8_t value) {
     return std::all_of(bytes, bytes + size, [value](std::uint8_t b) { return b == value; });
 }
 
-// A game heap that is gone, as Resident Evil 4's current heap between destroying its movie heap
-// and transferring the game heap back from ARAM: allocations from it are counted.
+// As in Resident Evil 4 between destroying its movie heap and transferring the game heap back from
+// ARAM.
 std::atomic<bool> heap_gone{false};
 std::atomic<unsigned> game_allocations{0};
 os::GameHeap gone_heap() {
@@ -129,7 +125,6 @@ int guest_main() {
     std::uint8_t* aram = ar::memory();
     const auto stats = [] { return renderer->stats().direct; };
 
-    // MRAM -> ARAM reads the resident copy's bytes.
     std::memset(x, 0x11, copy_bytes);
     copy_to(x);
     require(stats().resident_copies == 1 && renderer->resident_in(x, copy_bytes) && all(x, copy_bytes, 0x11),
@@ -139,7 +134,6 @@ int guest_main() {
                 std::equal(expected.begin(), expected.end(), x) && !renderer->resident_in(x, copy_bytes),
             "a DMA reading a resident copy gets the copy's bytes");
 
-    // ARAM -> MRAM replaces the copy: a later read gets the DMA's bytes, not the copy's.
     copy_to(x);
     std::memset(aram + 0x200000, 0x5a, copy_bytes);
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(x), copy_bytes);
@@ -148,7 +142,6 @@ int guest_main() {
     aram_dma(ARQ_TYPE_MRAM_TO_ARAM, physical(x), 0x300000, copy_bytes);
     require(stats().materialized == 1 && all(aram + 0x300000, copy_bytes, 0x5a), "the dropped copy is never materialized");
 
-    // A DMA writing part of a copy leaves the copy's other bytes.
     copy_to(x);
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(x + 256), 64);
     aram_dma(ARQ_TYPE_MRAM_TO_ARAM, physical(x), 0x400000, copy_bytes);
@@ -158,7 +151,6 @@ int guest_main() {
                 std::equal(expected.begin() + 320, expected.end(), swapped + 320),
             "a DMA reading a partly written copy gets the written bytes beside the copy's others");
 
-    // A disc read into the destination replaces the copy too.
     copy_to(x);
     DVDFileInfo file{};
     char path[] = "/a.bin";
@@ -169,7 +161,6 @@ int guest_main() {
     aram_dma(ARQ_TYPE_MRAM_TO_ARAM, physical(x), 0x500000, copy_bytes);
     require(stats().materialized == 2 && all(aram + 0x500000, copy_bytes, 0x77), "the disc's bytes reach ARAM");
 
-    // Transfers elsewhere leave resident copies alone.
     copy_to(x);
     auto* y = arena + (2u << 20);
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(y), copy_bytes);
@@ -177,7 +168,6 @@ int guest_main() {
     require(stats().materialized == 2 && stats().dma_overwritten == 3 && renderer->resident_in(x, copy_bytes),
             "DMA beside a copy leaves it resident");
 
-    // A partly written copy owns only its other bytes: transfers within the written range leave it.
     auto* z = arena + (3u << 20);
     copy_to(z);
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(z + 256), 64);
@@ -189,7 +179,6 @@ int guest_main() {
     require(stats().dma_overwritten == 4 && stats().materialized == 2 && all(aram + 0x700000, 64, 0x5a),
             "transfers within a copy's written range leave the copy");
 
-    // While the GPU thread waits for a readback, transfers reaching no resident byte return.
     const auto settled = stats().dma_settled;
     fake::hold_readbacks = true;
     std::thread reader([z] { os::before_dma_read(z, copy_bytes); });
@@ -218,8 +207,7 @@ int guest_main() {
     require(stats().materialized == 3 && stats().dma_settled == settled + 1 && !renderer->resident_in(z, copy_bytes),
             "only the read reaching the copy was settled by the renderer");
 
-    // A guest thread waiting for the GPU thread takes interrupts, as the console's CPU did while it
-    // waited: an interrupt raised during the wait runs before the wait ends.
+    // The console's CPU takes interrupts while it waits for the GPU.
     copy_to(z);
     fake::hold_readbacks = true;
     std::atomic<bool> handled{false}, handled_while_waiting{false};
@@ -235,7 +223,6 @@ int guest_main() {
     raiser.join();
     require(handled_while_waiting, "an interrupt raised while a guest thread waits for the GPU thread runs during the wait");
 
-    // A guest thread whose game heap is gone reaches the GPU thread without allocating from it.
     os::set_game_heap(gone_heap());
     copy_to(z);
     heap_gone = true;
@@ -303,7 +290,6 @@ int main() {
     setup.renderer = &backend;
     setup.efb = limits.efb;
     setup.flush_dirty_state = [] {};
-    // GL work runs on the renderer's own submission thread, as in the ports: a read waits for it.
     setup.start = [] {
         renderer->adopt_thread();
         renderer->start_submission([] {}, [] {}, [] {});

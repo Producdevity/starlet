@@ -1,10 +1,6 @@
-// EFB peeks answered one frame late (GpuSetup::sync_reads off). Peeks with no command between them
-// form a group; a group seen for the first time reads the EFB as of its point and leaves a
-// snapshot, and the same group one frame (VIFlush) later is answered from that snapshot without
-// waiting for the GPU thread. Draw-sync callbacks that read the EFB get the snapshot their token
-// took one frame (display copy) earlier. A CPU write into the EFB (note_efb_poke) makes the rest of
-// the frame exact. With the argument "exact" (run under STARLET_GX_SYNC_READS=1) every peek reads
-// the EFB as of its point.
+// Peeks with no command between them form a group. A new group reads the EFB as of its point and
+// leaves a snapshot that answers the same group one frame (VIFlush) later; draw-sync tokens do the
+// same per display copy. The argument "exact" runs under STARLET_GX_SYNC_READS=1.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -136,7 +132,6 @@ void token(std::uint16_t value) {
     bp(0x47, value);
 }
 
-// A display copy into an XFB: the GPU thread's frame ends.
 void display_copy() {
     std::uint8_t* xfb = arena + 4 * 64 * 1024;
     bp(0x4e, 256);
@@ -147,7 +142,7 @@ void display_copy() {
     bp(0x52, 1u << 14);
 }
 
-// One call site for every group of the tests, and another.
+// Groups are told apart by call site, so these must not be inlined.
 __attribute__((noinline)) u32 peek_z(u16 x, u16 y) {
     u32 z = 0;
     GXPeekZ(x, y, &z);
@@ -159,7 +154,7 @@ __attribute__((noinline)) u32 peek_z_elsewhere(u16 x, u16 y) {
     return z;
 }
 
-// The live EFB, read exactly: a CPU write makes the rest of the frame read the EFB.
+// After a CPU write the rest of the frame reads the live EFB.
 u32 current_efb() {
     GXDrawDone();
     gx_fifo::note_efb_poke();
@@ -167,7 +162,6 @@ u32 current_efb() {
 }
 
 void exact_reads() {
-    // Every peek reads the EFB as of its point, frame after frame; no group snapshots.
     for (int frame = 0; frame < 3; ++frame) {
         token(1);
         const int live = renderer.live_peeks;
@@ -194,8 +188,6 @@ int guest_main() {
         return 0;
     }
 
-    // Frame 0: two groups, a token between them. Each is new: it reads the EFB as of its point
-    // and leaves an exact snapshot there for the next frame.
     token(1);
     int live = renderer.live_peeks;
     const u32 g0 = peek_z(100, 200);
@@ -208,7 +200,6 @@ int guest_main() {
     require(renderer.exact == 2, "each group's first peek takes a snapshot");
     VIFlush();
 
-    // Frame 1: the same groups are answered from frame 0's snapshots, without the GPU thread.
     token(1);
     GXDrawDone();
     live = renderer.live_peeks;
@@ -228,14 +219,12 @@ int guest_main() {
     require(renderer.exact == 4, "every group occurrence takes a snapshot for the next frame");
     VIFlush();
 
-    // Frame 2: a group starting at another call site is not the same group; it reads the live EFB.
     token(1);
     live = renderer.live_peeks;
     peek_z_elsewhere(100, 200);
     require(renderer.live_peeks == live + 1, "a group from another call site reads the live EFB");
     VIFlush();
 
-    // Frames 3 to 5: a group missing from the previous frame is new again; then it is late again.
     token(1);
     VIFlush();
     token(1);
@@ -248,8 +237,6 @@ int guest_main() {
     require(peek_z(100, 200) == fresh && renderer.live_peeks == live, "and is answered late in the next frame");
     VIFlush();
 
-    // Frame 6: the snapshot frame 5 took covers the pixels read in frame 4 and a margin. A peek
-    // outside it still reads that snapshot, through the GPU thread.
     token(1);
     live = renderer.live_peeks;
     const u32 before_poke = peek_z(100, 200);
@@ -257,7 +244,6 @@ int guest_main() {
     const int waits = renderer.forced_waits;
     require(peek_z(600, 400) == before_poke && renderer.live_peeks == live + 1 && renderer.forced_waits == waits + 1,
             "a peek outside the snapshot's region reads the retained snapshot");
-    // A CPU write into the EFB makes the rest of the frame exact.
     live = renderer.live_peeks;
     gx_fifo::note_efb_poke();
     const u32 after_poke = peek_z(100, 200);
@@ -266,7 +252,6 @@ int guest_main() {
     require(peek_z(100, 200) == after_poke + 1 && renderer.live_peeks == live + 2, "the whole frame after the write is exact");
     VIFlush();
 
-    // Frame 7: late again, from the snapshot frame 6's group took before the write.
     token(1);
     live = renderer.live_peeks;
     require(peek_z(100, 200) == after_poke && renderer.live_peeks == live, "the next frame is late again");
@@ -275,8 +260,6 @@ int guest_main() {
     GXDrawDone();
     require(renderer.held() == 0, "groups that stop are released");
 
-    // Draw-sync callbacks: the first reads the live EFB and teaches the token; later tokens take a
-    // snapshot. A token seen in the previous frame answers from that frame's snapshot.
     GXSetDrawSyncCallback([](u16 value) {
         if (value != 0x10) return;
         u32 z = 0;

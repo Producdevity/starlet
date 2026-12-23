@@ -215,7 +215,6 @@ void layout_revision_ignores_arrays() {
             sink.draws[2].layout.position.components == 3, "draws decode with the current VAT layout");
 }
 
-// A reader that keeps matrix arrays in host order converts them in copy_indexed_xf.
 void indexed_xf_reader_hook() {
     struct HostMatrices final : MemoryReader {
         Memory canonical;
@@ -530,8 +529,7 @@ void merged_primitives() {
 }
 
 void host_commands_and_filtered_bp() {
-    // Opcode 0x50 carries a length byte and the commands it stands for; BP 0x12 writes are
-    // dropped, BP 0x13 writes gain bit 8 and also write BP 0x14.
+    // A made-up command: opcode 0x50 carries a length byte and the commands it stands for.
     struct HostSink final : Sink {
         Decoder* decoder = nullptr;
         unsigned hosts = 0;
@@ -573,8 +571,7 @@ void host_commands_and_filtered_bp() {
         require(d.feed({invalidate, 1}).error == Error::reentrant_call, "draw-side callbacks cannot inject");
     }
     {
-        // A host list call injects a real CALL_DL; the list's own commands pass the filter and
-        // reach host_command again.
+        // The list's own commands pass the filter and reach host_command again.
         Memory lists;
         lists.regions[0x8000] = {0x61,0x13,0,0,2, 0x50,5, 0x61,0x12,0,0,4, 0x61,0x16,0,0,6};
         HostSink sink; Decoder d(lists, sink, limits); sink.decoder = &d;
@@ -602,7 +599,6 @@ void host_commands_and_filtered_bp() {
 }
 
 void tev_banks_in_fed_writes() {
-    // Plain feed writes of E0-E7 keep both banks and leave the state revision alone for color values.
     Memory memory; Sink sink; Decoder d(memory, sink);
     const std::uint8_t konst[] = {0x61,0xe2,0x80,0x01,0x02};
     ok(d.feed({konst, sizeof konst}));
@@ -628,8 +624,7 @@ void every_split_boundary() {
 }
 
 void list_fast_path_matches_general_path() {
-    // The same commands applied by inject (always the general path) and from a display list
-    // (fast_command) leave identical state, revisions and BP callbacks.
+    // inject() always takes the general path, a display list the fast one.
     struct Recorder final : Sink {
         std::vector<std::pair<std::uint8_t, std::uint32_t>> writes;
         bool bp_write(const State& s, std::uint8_t address, std::uint32_t value) override {
@@ -927,8 +922,6 @@ void sdk_state_write_cache() {
     require(write(0x41000008) && starlet_gx_xf_keep(&cache, 0x40, 123, 0), "generation wrap cannot resurrect old state");
 }
 
-// recover() clears a latched failure and drops the unfinished command; the registers keep what
-// the commands before it wrote.
 void recovery_keeps_state() {
     Memory memory; Sink sink; Decoder d(memory, sink);
     position_xy_u8(d); bp(d, 0x12, 0x123456);

@@ -85,7 +85,6 @@ inline bool is_directory(const std::string& path) {
     return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
-// A fresh directory under TMPDIR, removed with its contents when this goes away.
 class Scratch {
 public:
     explicit Scratch(const char* name) {
@@ -115,14 +114,13 @@ inline Bytes zstd(const Bytes& data) {
     return out;
 }
 
-// Generated padding at [begin, end) of some data offset space, inside one 0x8000-byte block.
+// Generated padding inside one 0x8000-byte block.
 struct JunkRun {
     std::uint64_t begin = 0, end = 0;
     std::array<std::uint8_t, 68> seed{};
 };
 
-// Fills data[begin, end) with disc padding, a fresh seed for each 0x8000-byte block as on a
-// real disc, and records the runs an RVZ writer packs.
+// A fresh seed for each 0x8000-byte block, as on a real disc.
 inline void add_junk(Bytes& data, std::uint64_t begin, std::uint64_t end, std::vector<JunkRun>& runs, unsigned salt) {
     while (begin < end) {
         JunkRun run;
@@ -303,9 +301,8 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
     return path;
 }
 
-// A small GameCube disc: boot.bin, bi2.bin, apploader, main.dol and FST, then files that
-// cross 0x8000-byte groups, an empty file and folder, padding, zero areas and a file that
-// ends at the end of the disc.
+// The files cross 0x8000-byte groups and end at the end of the disc. An empty file and folder,
+// padding and zero areas cover the rest of the layout.
 struct GameCubeDisc {
     static constexpr std::uint32_t size = 0x5c000, dol_at = 0x4000, dol_size = 0x380, fst_at = 0x5000,
                                    apploader_size = 0x1220, junk_at = 0x30100, junk_end = 0x38000;
@@ -394,9 +391,7 @@ struct GameCubeDisc {
     }
 };
 
-// A small Wii disc: the disc header, partition table at 0x40000 and one DATA partition whose
-// header at 0x50000 places its data at 0x70000. The partition data holds boot.bin, bi2.bin,
-// apploader, main.dol, FST and files crossing sectors, then padding.
+// One DATA partition whose files cross sectors.
 struct WiiDisc {
     static constexpr std::uint32_t partition = 0x50000, data = partition + 0x20000, sectors = 8, split = 3;
     static constexpr std::uint32_t dol_at = 0x2580, dol_size = 0x140, fst_at = 0x3000, apploader_size = 0x120;

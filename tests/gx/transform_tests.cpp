@@ -205,8 +205,6 @@ void emboss() {
     plain.xf(0x103f,2); plain.xf(0x1041,(1u<<4)|(2u<<15));
     require(plain.capture(pv).status.error==TransformError::missing_input,"emboss without NBT is rejected");
 }
-// The instanced variant reads the position and normal matrix rows per instance and
-// everything else from the shared block.
 void instanced_variant() {
     Fixture lit; auto v=vertex(); v.position={0,0,0};
     lit.xf(0x1009,1); lit.xf(0x100c,0xffffffff); lit.xf(0x100a,0);
@@ -557,7 +555,6 @@ void unused_raster_colors() {
     Fixture f(false, 0, 0);auto v=vertex();
     f.xf(0x1009,1);f.channel(0,false,true,false,0,0,0);f.channel(2,false,true,false,0,0,0);
     auto vertices=f.vertices({v});require(bool(vertices),"no-color vertex capture");
-    // A live channel without a vertex color reads white.
     const auto live=capture_transform(f.decoder.state(),*vertices.snapshot);ok(live);
     const auto white=evaluate(live,vertices.snapshot->vertices()[0]);
     require(white.colors[0]==std::array<float,4>{{1,1,1,1}},"missing vertex color reads white");

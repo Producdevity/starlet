@@ -25,13 +25,13 @@ void check(bool ok, const char* what) {
 }
 
 constexpr std::uint32_t kMemory = 0x100000;
+constexpr std::uint8_t kNumberOfCompletedPackets = 0x13;   // HCI event code
 constexpr std::uint64_t kTitleId = 0x0001000053545354ull;   // "STST"
 
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
 }
 
-// Guest memory, a console clock and the reply side of Hollywood.
 class FakeHost final : public ios::Host {
 public:
     std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(kMemory);
@@ -66,7 +66,6 @@ public:
     bool replied(std::uint32_t request) const {
         return std::find(replies.begin(), replies.end(), request) != replies.end();
     }
-    // Runs console time until the request is answered, at most limit_ns from now.
     bool wait(std::uint32_t request, std::uint64_t limit_ns = 3000000000ull) {
         const std::uint64_t end = now + limit_ns;
         while (!replied(request)) {
@@ -88,7 +87,6 @@ public:
 FakeHost host;
 std::uint32_t next_request = 0x1000;
 
-// Sends a request and runs until its reply, which must carry the command back.
 std::int32_t call(std::uint32_t command, std::int32_t fd, std::initializer_list<std::uint32_t> args) {
     const std::uint32_t at = next_request;
     next_request = next_request + 0x40 < 0x6000 ? next_request + 0x40 : 0x1000;
@@ -339,11 +337,10 @@ public:
         const Vectors in(6, {0xE800, 1});
         check(ioctlv(fd_, 0, in, {{0xE000, std::uint32_t(c.size())}}) == std::int32_t(c.size()), "HCI command");
     }
-    // The next HCI event that is not Number_Of_Completed_Packets.
     std::vector<std::uint8_t> event() {
         for (;;) {
             std::vector<std::uint8_t> e = read(0x81);
-            if (e[0] != 0x13) return e;
+            if (e[0] != kNumberOfCompletedPackets) return e;
         }
     }
     std::vector<std::uint8_t> acl() { return read(0x82); }
@@ -362,7 +359,6 @@ public:
     }
 
 private:
-    // A transfer left pending until the controller has a packet.
     std::vector<std::uint8_t> read(std::uint8_t endpoint) {
         const std::uint32_t at = post(endpoint), buffer = endpoint == 0x81 ? 0xE100 : 0xE200;
         check(host.wait(at), "a Bluetooth read is answered");
@@ -398,7 +394,6 @@ private:
 
 std::uint16_t le16(const std::vector<std::uint8_t>& p, std::size_t at) { return std::uint16_t(p[at] | p[at + 1] << 8); }
 
-// Answers the remote's L2CAP connection to psm with our channel `ours`; both sides configure.
 void accept_channel(Stack& stack, std::uint16_t psm, std::uint16_t ours) {
     std::vector<std::uint8_t> p = stack.acl();
     check(p.size() >= 16 && le16(p, 6) == 1 && p[8] == 0x02 && le16(p, 12) == psm, "the remote opens a channel");

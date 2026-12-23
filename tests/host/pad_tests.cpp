@@ -26,10 +26,9 @@ void require(bool value, const std::string& why) {
 
 using Shape = StickResponse::Shape;
 
-// Each port's layout as data, and its input code before Starlet, transcribed as the reference.
+// Each port's mapping as data, with its input code from before Starlet as the reference.
 
-// Pikmin 2: face buttons by their printed Nintendo labels, shoulders as L and R, either
-// trigger as Z, a radial dead zone (src/application/host_app.cpp, Controller).
+// Pikmin 2 (Controller in its src/application/host_app.cpp): face buttons by printed label.
 GameCubeMapping pikmin2_mapping() {
     GameCubeMapping m;
     m.a = bit(Input::east);
@@ -88,9 +87,7 @@ GameCubePad pikmin2_reference(const Gamepad& pad) {
     return state;
 }
 
-// gc-recomp: face buttons by GameCube position, the right shoulder as Z, triggers as analog
-// L and R, a 12% axial dead zone without rescaling, sticks as SI bytes around 128
-// (frontend/src/frontend.cpp, Pads).
+// gekko-recomp (Pads in its frontend/src/frontend.cpp): face buttons by GameCube position.
 GameCubeMapping gc_recomp_mapping() {
     GameCubeMapping m;
     m.a = bit(Input::south);
@@ -156,8 +153,8 @@ SiPad gc_recomp_reference(const Gamepad& pad) {
     return p;
 }
 
-// Galaxy reads the sticks itself for its Remote and Nunchuk: an axial dead zone with
-// rescaling, its own circle limit later (src/platform/sdl_input.cpp, axis).
+// Galaxy reads the sticks itself for its Remote and Nunchuk (axis in its
+// src/platform/sdl_input.cpp) and applies its own circle limit later.
 const StickResponse galaxy_stick{Shape::axial, 8000, true, 32768.f, false, 71};
 
 float galaxy_axis(int value) {
@@ -174,7 +171,6 @@ bool same(const GameCubePad& a, const GameCubePad& b) {
 
 std::string describe(std::int16_t x, std::int16_t y) { return "(" + std::to_string(x) + ", " + std::to_string(y) + ")"; }
 
-// Every value of one axis against a few of the other, then random pairs.
 template <class Check> void sweep(Check check) {
     const std::int16_t others[] = {0, 1, -1, 3932, -3933, 4096, -4096, 5700, 8000, -8001, 20000, -24000, 32767, -32768};
     for (int v = -32768; v <= 32767; ++v)
@@ -210,8 +206,8 @@ void pikmin2_reproduced() {
             }
 }
 
-// gc-recomp rounds 128 + x * 100, so an exact half below the centre rounds up; Starlet rounds
-// the signed value half away from zero. Only the raw values whose x * 100 is -n.5 differ, by one.
+// gekko-recomp rounds 128 + x * 100, so an exact half below the centre rounds up; Starlet rounds
+// half away from zero. Only raw values whose x * 100 is -n.5 differ, by one.
 void gc_recomp_reproduced() {
     const auto mapping = gc_recomp_mapping();
     const auto half_below = [](int up) { return up < 0 && (-up) % 8192 == 4096; };
@@ -329,7 +325,7 @@ void gamecube_sticks() {
                 const int high = std::max(std::abs(ux), std::abs(uy)), low = std::min(std::abs(ux), std::abs(uy));
                 require(r->gate_corner * high + (r->range - r->gate_corner) * low <= r->gate_corner * r->range + r->range,
                         "gamecube stays within the octagon");
-                // The octagon's own norm: constant along an edge, so only rounding (one unit) may lower it.
+                // Constant along an octagon edge, so only rounding (one unit) may lower it.
                 const int mag = r->gate_corner * high + (r->range - r->gate_corner) * low;
                 require(mag + r->gate_corner >= last, "gamecube magnitude never falls as the stick moves out");
                 last = mag;
@@ -355,8 +351,7 @@ void layouts() {
     require(same(to_gamecube(pad, pikmin2_mapping()), GameCubePad{}), "a disconnected pad reads nothing");
 }
 
-// The firmware path: a joystick SDL has no mapping for, the mapping a frontend supplies, and
-// controllers arriving and leaving. SDL 2.0.14 runtimes provide virtual joysticks.
+// SDL 2.0.14 and newer provide virtual joysticks.
 using Attach = int (*)(SDL_JoystickType, int, int, int);
 using Detach = int (*)(int);
 using SetButton = int (*)(SDL_Joystick*, int, Uint8);
@@ -374,7 +369,7 @@ int controllers() {
         std::puts("SKIP: this SDL has no virtual joysticks");
         return 77;
     }
-    // Only the virtual joysticks: the host's own controllers stay out.
+    // Keeps the host's own controllers out.
     for (const char* hint : {"SDL_JOYSTICK_HIDAPI", "SDL_JOYSTICK_IOKIT", "SDL_JOYSTICK_MFI", "SDL_JOYSTICK_GAMEINPUT"})
         setenv(hint, "0", 1);
     std::vector<std::string> lines;
@@ -439,7 +434,6 @@ int controllers() {
     require(gc.stick_x == 51 && gc.stick_y == 51 && gc.substick_y < 0 && gc.substick_x == 0, "Pikmin 2's sticks on the controller");
     require(state.left_stick_bound && state.right_stick_bound, "both sticks bound");
 
-    // A one-stick handheld's mapping, applied to the open controller.
     std::string one_stick = std::string(guid) + ",Starlet virtual pad,";
     for (int i = 0; i < button_count; ++i) one_stick += std::string(buttons[i]) + ":b" + std::to_string(i) + ",";
     one_stick += "leftx:a0,lefty:a1,righty:a3,lefttrigger:a4,righttrigger:a5,";
@@ -458,9 +452,8 @@ int controllers() {
 
     lines.clear();
     detach(index);
-    // SDL 2.0.14's virtual driver detaches by its own, newest-first order, so the device index
-    // of the first joystick removes the second there; SDL 2.26 and the handhelds' 2.28 and
-    // 2.32 remove the first. The slot of whichever left must empty and the other stay.
+    // SDL 2.0.14's virtual driver detaches newest first, so this index removes the second joystick
+    // there; SDL 2.26, 2.28 and 2.32 remove the first.
     SDL_JoystickUpdate();
     const bool first_left = !SDL_JoystickGetAttached(first), second_left = !SDL_JoystickGetAttached(second);
     require(first_left != second_left, "one virtual joystick leaves");

@@ -27,7 +27,7 @@ void dma() {
     check(fake_ai::output_rate == 32028, "AI opens the output at 32028 Hz");
     check(AIGetDSPSampleRate() == AI_SAMPLERATE_32KHZ, "AI starts at the 32 kHz selector");
     AIRegisterDMACallback(dma_callback);
-    // Blocks of 560 frames; samples are right channel first.
+    // The AI's samples are right channel first.
     alignas(32) static s16 a[1120], b[1120];
     for (unsigned i = 0; i < 560; ++i) {
         a[i * 2] = s16(i);
@@ -46,7 +46,6 @@ void dma() {
     out = fake_ai::pull(100);
     check(out[120] == -1000 && out[121] == 1000, "the programmed block follows");
     check(interrupts == 1, "one interrupt per finished block");
-    // Nothing programmed in time: the block repeats after a bounded wait.
     out = fake_ai::pull(560);
     check(out[1040] == -1000 && out[1041] == 1000, "an unprogrammed DMA replays its block");
     const auto stats = starlet::ai::stats();
@@ -57,7 +56,6 @@ void dma() {
     check(std::all_of(out.begin(), out.end(), [](s16 v) { return v == 0; }), "a stopped DMA plays silence");
 }
 
-// Interrupts queue on the guest; the DMA keeps playing the latched blocks meanwhile.
 void guest_addresses() {
     std::memset(fake_ai::memory.data(), 0, 64);
     fake_ai::memory[0] = 0x34;

@@ -30,7 +30,6 @@ void require(bool value, const std::string& why) {
 
 double since(Clock::time_point start) { return std::chrono::duration<double>(Clock::now() - start).count(); }
 
-// A signal wakes a timed and an untimed waiter, and only sets the flag.
 int signal_mode(int number, bool sdl_first) {
     if (sdl_first) require(SDL_Init(SDL_INIT_EVENTS) == 0, std::string("SDL events: ") + SDL_GetError());
     install_quit_signals();
@@ -66,7 +65,6 @@ int signal_mode(int number, bool sdl_first) {
     return 0;
 }
 
-// SDL_QUIT from the event queue requests the quit; every event reaches the handler.
 int event_mode() {
     require(SDL_Init(SDL_INIT_EVENTS) == 0, std::string("SDL events: ") + SDL_GetError());
     SDL_Event user{};
@@ -86,7 +84,7 @@ int event_mode() {
     return 0;
 }
 
-// Runs body in a child that reports on a pipe; returns its exit status and report.
+// Returns the child's exit status and what it wrote to the pipe.
 template <class Body> int child(Body body, std::string& report, double& seconds) {
     int ends[2];
     require(pipe(ends) == 0, "a report pipe");
@@ -114,7 +112,6 @@ void say(int fd, const char* text) {
     (void)written;
 }
 
-// Two threads exit at once: the flushes run once, in order, past one that throws.
 int exit_mode() {
     std::string report;
     double seconds = 0;
@@ -148,8 +145,7 @@ int exit_mode() {
     return 0;
 }
 
-// The frontend's SIGTERM reaches a process whose main loop is stalled: the watcher flushes
-// and exits after the grace period plus the flush, well inside gptokeyb's 3 s.
+// SIGTERM with the main loop stalled: the watcher must exit well inside gptokeyb's 3 s.
 int watchdog_mode() {
     int report[2], ready[2];
     require(pipe(report) == 0 && pipe(ready) == 0, "pipes");

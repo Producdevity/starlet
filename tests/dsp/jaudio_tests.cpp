@@ -41,7 +41,6 @@ struct FakeHost : Host {
     const std::uint8_t* aram() override { return aram_bytes.data(); }
     void log(const char* line) override { lines.emplace_back(line); }
 
-    // Mails since the previous call.
     std::vector<std::pair<std::uint32_t, bool>> take() { return std::exchange(mails, {}); }
 };
 
@@ -142,7 +141,7 @@ void jasystem_protocol() {
 
 constexpr std::uint32_t kLaterTable = 0x100000, kLaterVoices = 20;
 
-// Voice blocks of 0x180 bytes, enabled, each a constant source (type 6) with no sends.
+// A constant source with no sends.
 void later_voices(FakeHost& host) {
     for (std::uint32_t v = 0; v < kLaterVoices; ++v) {
         std::uint8_t* b = &host.main[kLaterTable + v * 0x180];
@@ -180,7 +179,6 @@ void later_protocol(std::uint32_t hash) {
     check(host.lines.empty(), "later: voices render without reports");
 }
 
-// The render thread sends the same mails and leaves the same memory as inline rendering.
 void later_threaded(std::uint32_t hash) {
     auto run = [&](bool render_inline, Mails& mails) {
         FakeHost host;
@@ -206,9 +204,8 @@ void later_threaded(std::uint32_t hash) {
           "later threaded: same mails and memory as inline");
 }
 
-// Luigi's Mansion's model reads only the enabled and done words of a voice the microcode skips,
-// except the table's last block, which stays in data memory; with full_reads it reads every
-// block whole. Main memory and data memory outside the voice loop come out the same.
+// The early model reads only the enabled and done words of a voice the microcode skips. The table's
+// last block is read whole, since it stays in data memory; full_reads reads every block whole.
 void early_skipped_voices() {
     struct ReadHost final : FakeHost {
         std::vector<std::pair<std::uint32_t, std::uint32_t>> voice_reads;
@@ -259,7 +256,7 @@ void early_skipped_voices() {
     check(same, "early: skipped reads leave main memory and block data memory unchanged");
 }
 
-// Main memory after the fixture, as gc-recomp's model left it before the move (dsp-record 3eb9c02).
+// The expected hashes come from gekko-recomp's model before it moved here (dsp-record 3eb9c02).
 void fixture(std::uint32_t hash, bool early, bool render_inline) {
     FakeHost host;
     jaudio_fixture::build(host.main.data(), host.aram_bytes.data(), early);
@@ -277,7 +274,6 @@ void fixture(std::uint32_t hash, bool early, bool render_inline) {
     check(got == expected && host.lines.empty(), what.c_str());
 }
 
-// Each DMA names what it moves, at the address the microcode programs.
 void dma_kinds() {
     struct KindHost final : FakeHost {
         struct Dma {

@@ -563,8 +563,7 @@ void fast_program_rebuild(Fixture& f, const char* name) {
         check(rebuilt && rebuilt.program->vertex == fast.program->vertex && rebuilt.program->fragment == fast.program->fragment, name);
     }
 }
-// A lit draw without normals lights with the latched normal; program lists record the latch
-// in the words, and a list entry must plan the same program the draw did.
+// Program lists store the normal latch in the program words.
 void latched_normal_program_rebuild() {
     Fixture f; f.xf(0x1009, 1); f.xf(0x100e, (1u << 1) | (1u << 2) | (2u << 7));
     const auto command = f.command();
@@ -616,8 +615,6 @@ void fast_program_rebuilds() {
     { Fixture f; f.bp(0xe2, 0x7ffu | (300u << 12)); fast_program_rebuild(f, "fast program with wide registers rebuilds"); }
     { Fixture f; f.bp(0xf1, 4u << 21); f.bp(0xe8, 1u << 10); fast_program_rebuild(f, "fast program with fog rebuilds"); }
     {
-        // Fog off with projection and range adjustment left set: they are not program identity,
-        // and the state plan accepts the program.
         Fixture plain, f; f.bp(0xf1, 1u << 20); f.bp(0xe8, 1u << 10);
         const auto command = f.command();
         std::vector<std::uint32_t> a, b;
@@ -638,8 +635,7 @@ void fast_program_rebuilds() {
     check(!direct_program_state(words, state, layout), "words without the fast flag are refused");
     latched_normal_program_rebuild();
 }
-// The default fixture's stage reads TEXC from map 3; with its lookup disabled the draw binds and
-// samples no texture and reads the constant.
+// The default fixture's stage reads TEXC from map 3.
 void disabled_lookup_draws() {
     for (const bool texgens : {true, false}) {
         Fixture f; f.bp(0x28, 0x0b);
@@ -717,7 +713,6 @@ void draw_register_groups() {
     check(!f.decoder.state().draw_registers().matches(original, false), "host texture extents reach state-plan keys");
 }
 void lazy_register_sync() {
-    // Keys read after every write against keys read after bursts: the same final registers give the same keys.
     Fixture eager, lazy;
     std::mt19937 random(0x1a2b);
     for (unsigned i = 0; i < 6000; ++i) {
@@ -738,9 +733,8 @@ void lazy_register_sync() {
     }
 }
 
-// Every BP and XF address, one write at a time, against the register words read back from the
-// decoder. Random writes can leave a mapping error unvisited; this walk visits each address and
-// compares both register images with a copy whose keys the same writes rebuilt in one flat pass.
+// Random writes can leave a mapping error unvisited, so this visits every BP and XF address and
+// compares the keys with ones rebuilt in one pass.
 void every_register_updates_its_keys() {
     Fixture stepped, flat;
     const auto layout = stepped.command().layout;

@@ -33,7 +33,6 @@ struct Fixture {
         check(bool(decoder.write_u32(reg)), "XF header");
         check(bool(decoder.write_f32(value)), "XF payload");
     }
-    // A full-frame viewport and scissor for the layout's frame.
     void defaults(EfbLayout efb) {
         const float half = efb.height / 2.0f;
         const float viewport[] = {320, -half, 16777216, 662, 342 + half, 16777216};
@@ -113,7 +112,6 @@ void depth() {
     f.xf(0x101c,16777200);f.xf(0x101f,16777400);captured=f.capture();plan=plan_gles_raster(*captured.snapshot);
     check(bool(plan) && plan.plan.depth_range[1]==1.0f && plan.plan.depth_range[0]>0 && plan.plan.depth_range[0]<1e-4f,
           "a depth range within 1/256 of [0,1] is clamped");
-    // Z textures: every op, type and bias plans with the configured depth state, tested late.
     for (unsigned op = 1; op < 3; ++op) for (unsigned type = 0; type < 3; ++type) for (unsigned mode : {7u, 15u, 31u}) {
         Fixture texture; texture.bp(0xf4, 0x123456); texture.bp(0xf5, (op << 2) | type); texture.bp(0x40, mode); texture.bp(0x43, 64);
         captured = texture.capture();
@@ -139,7 +137,7 @@ void viewport_and_scissor() {
     auto c = f.capture(); auto p = plan_gles_raster(*c.snapshot);
     check(bool(p), "subviewport plan"); rect(p.plan.viewport, 100, 306, 200, 100);
     rect(p.plan.scissor, 100, 306, 200, 100);
-    // A single lower-right pixel uses inclusive GX end coordinates.
+    // GX scissor ends are inclusive.
     f.bp(0x20, (641u << 12) | 491u); c = f.capture(); p = plan_gles_raster(*c.snapshot);
     check(bool(p), "one-pixel scissor"); rect(p.plan.scissor, 299, 306, 1, 1);
     f.bp(0x20, (642u << 12) | 492u); c = f.capture(); p = plan_gles_raster(*c.snapshot);
@@ -279,9 +277,8 @@ void fast_constant_alpha() {
     p = plan(blend | color | alpha | (4u << 8) | (1u << 5));
     check(!p.premultiply && p.source_factor == 4 && !p.alpha_factors && !p.tev_alpha, "constant alpha disabled");
 }
-// GXSetDstAlpha under RGB8_Z24 is legal: the EFB stores no alpha, so the constant replaces nothing and
-// colour still blends with the TEV alpha. SMG's logo scene runs in RGB8 while the frame loop already
-// enables it after the scene switch.
+// GXSetDstAlpha under RGB8_Z24 is legal: the EFB stores no alpha, so the constant replaces nothing
+// and colour still blends with the TEV alpha. SMG's logo scene draws this way.
 void constant_alpha_without_alpha_plane() {
     constexpr std::uint32_t blend = 1, color = 8, alpha = 16, subtract = 1u << 11;
     for (const std::uint32_t color_mode : {blend | color | (4u << 8) | (5u << 5), blend | color | (1u << 8) | (1u << 5),
@@ -309,7 +306,6 @@ void constant_alpha_without_alpha_plane() {
             check(!plan(0x200, fast) && !plan(0x300, fast), "YUV destination state is still refused");
         }
     }
-    // The same state in RGBA6 stays a stored-alpha replacement.
     Fixture f; f.bp(0x43, 1); f.bp(0x41, blend | color | alpha | (1u << 8) | (1u << 5)); f.bp(0x42, 0x100);
     const auto c = f.capture(); const auto p = plan_gles_raster_fast(*c.snapshot);
     check(bool(p) && p.plan.alpha_write && p.plan.alpha_factors == 1, "RGBA6 still stores the constant");

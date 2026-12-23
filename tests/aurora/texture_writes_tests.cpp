@@ -49,7 +49,6 @@ void a_reported_write_replaces_the_copy() {
     const auto* second = writes.load(data.data(), data.size(), false);
     check(second != first && same(second, data), "a reported write is read at the next load");
     check(same(first, texture(4096, 3)), "the earlier copy keeps the bytes of its load");
-    // A write after the load leaves the loaded copy with the bytes the draw was recorded with.
     auto before = data;
     data[7] ^= 0x11;
     writes.note(data.data() + 7, 1);

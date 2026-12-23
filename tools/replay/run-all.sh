@@ -102,10 +102,8 @@ for trace in /traces/*.trace /traces/*.trace.zst; do
   fi
 done
 
-# Cold-cache mode: each trace again and again on one renderer with the program builder on and an empty
-# program cache, until no draw waits for a program; the last pass is compared with the reference.
-# A profile is the unready-link and builder settings (default, waker, eager), plus "+half" for a program
-# list of every second program of the reference's list.
+# A profile names the unready-link and builder settings (default, waker, eager); "+half" adds a
+# program list of every second program of the reference's list.
 cold_job() { # trace name profile
   local trace=$1 name=$2 profile=$3 base=${3%+half} dir list=()
   dir=/out/$name/cold-$profile

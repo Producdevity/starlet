@@ -5,20 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 
-// The Aurora subcommands the bridge decodes: ids, and the payload bytes after the 3-byte header
-// (GX_AURORA, u16 id), as lib/gx/command_processor.cpp and the writers in lib/dolphin/gx read and
-// write them. Ids are checked against GXAurora.h at compile time. An id that Aurora renumbers
-// fails the build here; a payload that changes size must be updated by hand in this table.
-//
-// Aurora trees differ in which commands they have, and share ids with different meanings:
-//   fork     bmdhacks/aurora 3fbacee (GLES backend): 0x38 is REQUEST_DEPTH_SNAPSHOT, no payload.
-//   upstream encounter/aurora, which grows over time: 3227d76 has 0x38 as REQUEST_DEPTH_SNAPSHOT;
-//            5179721 has none of 0x38, 0x3b and 0x52; 5794daa has 0x38 as SET_TEX_IMG_PTR
-//            (u8 map, u64 pointer), 0x3b and 0x52.
-// Each optional command is compiled in when GXAurora.h defines its macro, so the table follows
-// the tree the bridge is built against. STARLET_AURORA_UPSTREAM selects the host glue (the fork
-// owns its GL context through its render worker; upstream trees do not). Only the fork has a GL
-// device, lib/gl.
+// The Aurora subcommands the bridge decodes, and their payload bytes after the 3-byte header
+// (GX_AURORA, u16 id). The build checks the ids against GXAurora.h; payload sizes must be kept in
+// step by hand. Aurora trees differ in the commands they have and use 0x38 for two different ones,
+// so each optional command is compiled in when GXAurora.h defines its macro. Only the GLES fork
+// (bmdhacks/aurora) has lib/gl and owns its GL context through its render worker.
 #if __has_include("gl/gl_core.hpp")
 #define STARLET_AURORA_UPSTREAM 0
 #else
@@ -29,7 +20,6 @@ namespace aurora::starlet_backend::commands {
 
 constexpr bool upstream = STARLET_AURORA_UPSTREAM != 0;
 
-// Commands with a fixed payload; both generations.
 struct Fixed {
   std::uint16_t id;
   std::uint8_t payload;
@@ -106,7 +96,6 @@ constexpr std::uint16_t clear = 0x0052;                 // u8 flags, 4 x u32 rec
 static_assert(clear == GX_AURORA_CLEAR);
 #endif
 
-// Payload sizes of the fixed commands; the first ones are the same in both generations.
 constexpr Fixed fixed[] = {
     {viewport_render, 24},
     {scissor_render, 16},
@@ -140,7 +129,6 @@ constexpr Fixed fixed[] = {
 #endif
 };
 
-// Fixed-size part of the variable-length commands.
 constexpr std::size_t arraybase_payload = 13;
 constexpr std::size_t draw_sized_header = 5;
 constexpr std::size_t draw_indexed_header = 7;
@@ -157,7 +145,6 @@ constexpr bool find_fixed(std::uint16_t id, std::size_t& payload) {
   return false;
 }
 
-// The table has no id twice.
 constexpr bool unique_ids() {
   for (std::size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
     for (std::size_t j = i + 1; j < sizeof fixed / sizeof fixed[0]; ++j) {

@@ -1,6 +1,3 @@
-// The guest CPU runs one thread at a time by Dolphin OS priority, switches only
-// inside OS calls, and takes interrupts on the running thread, or on its interrupt thread while
-// no thread runs. Guest threads are contexts on one host thread.
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
 #include "starlet/os/host_allocation.hpp"
@@ -44,8 +41,6 @@ void* mark(void* letter) {
     return letter;
 }
 
-// A higher-priority thread runs as soon as it is resumed; a lower one only
-// once the creator blocks.
 void priorities() {
     trace.clear();
     static const char a = 'a', b = 'b';
@@ -72,7 +67,6 @@ void* echo(void*) {
     return nullptr;
 }
 
-// A full queue blocks the sender until the lower-priority receiver drains it.
 void messages_block() {
     trace.clear();
     OSInitMessageQueue(&queue, messages, 1);
@@ -109,7 +103,6 @@ void mutex_and_condition() {
 
 std::atomic<bool> handler_ran{false};
 
-// Interrupts from host threads run on the guest CPU; a blocked thread is woken by them.
 void interrupts() {
     OSInitMessageQueue(&queue, messages, 4);
     std::thread([] {
@@ -145,7 +138,6 @@ void alarms() {
     expect(elapsed < OSMillisecondsToTicks(500), "alarm not late");
 }
 
-// With interrupts disabled, a pending interrupt waits for them to be enabled again.
 void disabled_interrupts() {
     handler_ran = false;
     const BOOL enabled = OSDisableInterrupts();
@@ -157,8 +149,7 @@ void disabled_interrupts() {
     expect(handler_ran, "delivery on enable");
 }
 
-// A loop on a variable an interrupt handler sets (the game's retrace waits) sleeps until the
-// interrupt arrives and takes it.
+// Games wait for retraces in loops like this.
 void wait_for_interrupt() {
     static volatile int count = 0;
     count = 0;
@@ -172,8 +163,6 @@ void wait_for_interrupt() {
     expect(OSGetTime() - start >= OSMillisecondsToTicks(15), "waited for the interrupt");
 }
 
-// Ended threads hand their native stacks back: more thread lifetimes than the pool holds stacks
-// (detached ones, as the game's task threads are, then joined ones) do not exhaust it.
 void stacks_return() {
     static int ran = 0;
     ran = 0;
@@ -191,8 +180,6 @@ void stacks_return() {
     expect(ran == 300, "300 short-lived threads ran in a pool of 63 stacks");
 }
 
-// The switch trace (set_switch_trace) names each hand-over: a message to a higher-priority
-// thread preempts the sender, which stays ready and gets the CPU back when the receiver sleeps.
 std::vector<std::pair<char, std::uint32_t>> switches;
 void record_switch(char kind, std::uint32_t value) { switches.push_back({kind, value}); }
 
@@ -223,7 +210,7 @@ void preempting_messages() {
         expect((switches[3].second & 0xff) == 16, "the receiver slept");
         expect((switches[4].second & 0x7f) == 17 && (switches[5].second & 0x7f) == 17, "the sender got it back");
     }
-    // Many such round trips, as a game's draw-sync manager makes them, keep one thread on the CPU.
+    // Games' draw-sync managers make round trips like these.
     static std::atomic<int> inside{0};
     static std::atomic<bool> overlap{false};
     std::atomic<bool> stop{false};
@@ -249,9 +236,6 @@ void preempting_messages() {
     expect(!overlap, "guest code never ran on two threads at once");
 }
 
-// An interrupt that arrives while a thread runs is taken on that thread, as on the console: no
-// hand-over to the interrupt thread and back. A thread the handler wakes with a better priority
-// runs before the interrupted one goes on.
 void* note_woken(void*) {
     trace += 'w';
     return nullptr;
@@ -295,8 +279,6 @@ void interrupts_in_place() {
     expect(kinds == "ijxhgxhg", "no hand-over for the interrupt; one each way for the woken thread");
 }
 
-// Guest threads run on the guest CPU's host thread, each on its own stack in game memory, and keep
-// their own errno and host allocation routing across switches.
 std::thread::id main_host;
 void* main_stack = nullptr;
 
@@ -336,8 +318,7 @@ void switching() {
     expect(starlet::os::allocating_for_guest(), "the main thread's routing kept");
 }
 
-// The guest CPU thread sleeps while no guest thread is ready and an interrupt from a host thread
-// wakes it, however close the two come (a lost wakeup hangs this test).
+// A lost wakeup hangs this test.
 void interrupts_wake_the_cpu() {
     OSInitThreadQueue(&alarm_waiters);
     static std::atomic<int> raised{0}, published{0};
@@ -376,8 +357,6 @@ void interrupts_wake_the_cpu() {
     expect(current_in_handler == OSGetCurrentThread(), "the interrupt thread names the last guest thread");
 }
 
-// A thread that an interrupt readies with a better priority preempts the running one at its next
-// checkpoint; a thread readied by the running one preempts it at once.
 void priority_preemption() {
     trace.clear();
     OSInitThreadQueue(&alarm_waiters);
@@ -400,7 +379,6 @@ void priority_preemption() {
     OSJoinThread(&thread_c, nullptr);
     OSJoinThread(&thread_b, nullptr);
     expect(trace == "mLHl", "the woken thread preempted the busy lower one at its checkpoint");
-    // Equal priority does not preempt; a yield gives way to it.
     trace.clear();
     OSCreateThread(&thread_a, mark, const_cast<char*>("a"), stack_a + sizeof stack_a, sizeof stack_a, 16, 0);
     OSResumeThread(&thread_a);
@@ -423,8 +401,7 @@ void note_thread_switch(OSThread* from, OSThread* to) {
     ++switch_count;
 }
 
-// The switch callback sees each hand-over of the CPU between OS threads, as JKRThreadSwitch keeps
-// a current heap per thread with it.
+// JKRThreadSwitch keeps a current heap per thread with this callback.
 void switch_callback_sees_switches() {
     static const char a = 'a';
     OSThread* main_thread = OSGetCurrentThread();

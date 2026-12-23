@@ -48,9 +48,7 @@ std::uint16_t be16(const std::uint8_t* p) { return std::uint16_t(p[0] << 8 | p[1
 // __CARDCheckSum stores 0xFFFF as 0.
 std::uint16_t stored(std::uint32_t sum) { return std::uint16_t(sum) == 0xFFFF ? 0 : std::uint16_t(sum); }
 
-// Pikmin 2's save file as Dolphin exports it: the entry the SDK wrote (GPVE, maker 01,
-// CI8 banner, icon at 0, two CI8 icon frames at speed 3, public, first block 5, 27
-// blocks, comment at 0x1C00).
+// Pikmin 2's save file entry as Dolphin exports it.
 const std::uint8_t pikmin_entry[entry_size] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x01, 'P', 'i', 'k', 'm', 'i', 'n', '2', '_',
     'S', 'a', 'v', 'e', 'D', 'a', 't', 'a', 0, 0, 0, 0, 0, 0, 0, 0,
@@ -166,7 +164,7 @@ void images() {
     check(be16(full->data() + 3 * block_size + 6) == 251 - 30, "free blocks count the files");
 
     auto damaged = *full;
-    damaged[block_size + 10] ^= 0xFF;  // Directory copy 0.
+    damaged[block_size + 10] ^= 0xFF;
     check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == ready, "one damaged directory copy is repaired");
     damaged[2 * block_size + 10] ^= 0xFF;
     check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == broken, "both directory copies damaged is broken");
@@ -235,7 +233,6 @@ void sdk() {
     again.serial(serial3);
     check(serial3 != serial, "a formatted card has a new serial");
 
-    // A damaged identity and stray files.
     { std::ofstream(path + "/card.txt") << "junk"; }
     { std::ofstream(path + "/broken.gci") << "not a gci"; }
     Card damaged(folder, "GPVE", "01");
@@ -267,7 +264,6 @@ void hardware() {
     check(parsed.result == ready && parsed.files.size() == 1 && parsed.files[0].entry.name() == "super_mario_sunshine",
           "the device sees a formatted card holding the folder's file");
 
-    // The game writes its file and creates a second one through the device.
     parsed.files[0].data[100] = 0xAB;
     parsed.files.push_back(sample("GMSE", "01", "second", 2, 0x33));
     Identity id;
@@ -279,7 +275,6 @@ void hardware() {
     check(card.open("super_mario_sunshine", info) == ready && card.read(info, block.data(), 512, 0) == ready && block[100] == 0xAB,
           "the changed file is in the folder");
 
-    // The game formats the card: a new format time, no files.
     Identity formatted = id;
     formatted.format_time += 4050;
     auto blank = build_image(4, formatted, {});
@@ -288,7 +283,6 @@ void hardware() {
     folder->load_identity(now);
     check(now.format_time == formatted.format_time && card.mount() == ready && card.open("second", info) == no_file,
           "formatting through the device empties the folder and keeps the new identity");
-    // A card formatted on another console (another flash ID) imports its files.
     Identity foreign;
     foreign.flash_id.fill(0x77);
     foreign.format_time = 123456789;
