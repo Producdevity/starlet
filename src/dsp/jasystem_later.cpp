@@ -7,21 +7,12 @@
 // the block.
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
-#include "render_wait.hpp"
-#include "starlet/os/thread_name.hpp"
+#include "render_thread.hpp"
 
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <ctime>
 #include <deque>
 #include <mutex>
-#if defined(__linux__)
-#include <pthread.h>
-#include <sched.h>
-#endif
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -35,15 +26,6 @@ public:
     JasystemLater(Host& host, JaudioDsp::Variant variant, const Options& options)
         : host_(host), verbosity_(options.verbosity), inline_(options.render_inline), variant_(variant),
           dsp_(host, variant, options) {}
-    ~JasystemLater() override {
-        if (!worker_.joinable()) return;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-            wake_.notify_one();
-        }
-        worker_.join();
-    }
     const char* name() const override {
         switch (variant_) {
         case JaudioDsp::Variant::WindWaker: return "JASystem (The Wind Waker)";
@@ -54,7 +36,7 @@ public:
     }
 
     void start() override {
-        drain();
+        thread_.drain();
         voices_ = 0;
         dsp_.reset();
         commands_.clear();
@@ -102,58 +84,21 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             queue_.push_back(std::move(unit));
         }
-        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
-        queued_.fetch_add(1);
-        if (wake && worker_blocked_.load()) {
-            // Once the lock has been free, a blocked worker waits on wake_. Notifying outside the lock
-            // spares it a second block on the mutex.
-            { std::lock_guard<std::mutex> lock(mutex_); }
-            wake_.notify_one();
-        }
+        thread_.submit(wake);
         // The CPU spins on a flag that the acknowledgement's interrupt clears (dspproc.c), and the guest
         // takes interrupts only where its code calls in, as here.
-        if (acknowledged) drain();
+        if (acknowledged) thread_.drain();
     }
 
-    void drain() {
-        const std::uint32_t n = queued_.load(std::memory_order_relaxed);
-        auto ready = [&] { return applied_.load() == n; };
-        if (ready() || spin(ready)) return;
-        std::unique_lock<std::mutex> lock(mutex_);
-        idle_.wait(lock, ready);
-    }
-
-    void work() {
-        os::name_thread("dsp-render");
-#if defined(__linux__)
-        // A batch thread woken on the guest CPU's core does not preempt the guest.
-        sched_param param{};
-        pthread_setschedparam(pthread_self(), SCHED_BATCH, &param);
-#endif
-        RenderWait wait;
-        bool frame_end = true;   // no block waits for a release
-        for (;;) {
-            auto ready = [this] { return applied_.load() != queued_.load(); };
-            if (!(wait.poll(frame_end) && spin(ready, kRenderPoll)) && !ready()) {
-                std::unique_lock<std::mutex> lock(mutex_);
-                worker_blocked_.store(true);
-                wake_.wait(lock, [&] { return ready() || stop_; });
-                worker_blocked_.store(false);
-                if (!ready() && stop_) return;
-            }
-            wait.arrived();
-            Unit unit;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                unit = std::move(queue_.front());
-                queue_.pop_front();
-            }
-            apply(unit);
-            frame_end = state_ != State::Voices;
+    bool apply_next() {
+        Unit unit;
+        {
             std::lock_guard<std::mutex> lock(mutex_);
-            applied_.fetch_add(1);
-            idle_.notify_all();
+            unit = std::move(queue_.front());
+            queue_.pop_front();
         }
+        apply(unit);
+        return state_ != State::Voices;   // no block waits for a release
     }
 
     void apply(Unit& unit) {
@@ -179,8 +124,6 @@ private:
 
     bool galaxy() const { return variant_ == JaudioDsp::Variant::Galaxy; }
     bool four_channel() const { return galaxy() || variant_ == JaudioDsp::Variant::TwilightPrincess; }
-    void send_task(std::uint16_t low) { host_.send_mail(0xDCD10000u | low, true); }
-    void send_audio(std::uint16_t low) { host_.send_mail(0xF3550000u | low, false); }
 
     void run() {
         for (;;) {
@@ -233,13 +176,13 @@ private:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
         }
-        send_task(kTaskSync);
-        send_audio(high);
+        send_task(host_, kTaskSync);
+        send_audio(host_, high);
     }
 
     void begin_block() {
         if (blocks_left_ == 0) {
-            send_task(kTaskFrameEnd);
+            send_task(host_, kTaskFrameEnd);
             state_ = State::WaitTaskAction;
             return;
         }
@@ -251,18 +194,13 @@ private:
 
     void end_block() {
         released_ = 0;
-        send_task(kTaskSync);
-        send_audio(static_cast<std::uint16_t>(0xFF00 | block_index_));
+        send_task(host_, kTaskSync);
+        send_audio(host_, static_cast<std::uint16_t>(0xFF00 | block_index_));
         --blocks_left_;
         dsp_.finish_block();
         begin_block();
     }
 
-    static std::uint64_t thread_cpu_ns() {
-        timespec t{};
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-        return std::uint64_t(t.tv_sec) * 1000000000ull + std::uint64_t(t.tv_nsec);
-    }
     void report_cost(std::uint64_t ns) {
         cost_ns_ += ns;
         const auto now = std::chrono::steady_clock::now();
@@ -292,15 +230,10 @@ private:
     bool cost_started_ = false;
     std::uint32_t frames_ = 0;
     int reported_ = 0;
-    // Units from the mail thread to the render thread. Sequentially consistent: a thread sets its
-    // blocked flag, then checks the other's counter under the mutex.
+    // From the mail thread to the render thread, under the mutex.
     std::deque<Unit> queue_;
-    std::atomic<std::uint32_t> queued_{0}, applied_{0};
-    std::atomic<bool> worker_blocked_{false};
     std::mutex mutex_;
-    std::condition_variable wake_, idle_;
-    bool stop_ = false;
-    std::thread worker_;
+    RenderThread thread_{[this] { return apply_next(); }, true};
 };
 
 } // namespace

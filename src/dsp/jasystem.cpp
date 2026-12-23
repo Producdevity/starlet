@@ -14,17 +14,12 @@
 // other DSP task).
 #include "jaudio.hpp"
 #include "jaudio_dsp.hpp"
-#include "render_wait.hpp"
-#include "starlet/os/thread_name.hpp"
+#include "render_thread.hpp"
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
-#include <ctime>
 #include <deque>
-#include <mutex>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,16 +32,6 @@ public:
         : host_(host), verbosity_(options.verbosity), split_(!options.render_inline),
           dsp_(host, JaudioDsp::Variant::Jasystem, options) {
         dsp_.set_drain([this] { drain(); });
-    }
-    ~Jasystem() override {
-        if (!worker_.joinable()) return;
-        drain();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-            wake_.notify_one();
-        }
-        worker_.join();
     }
     const char* name() const override { return "JASystem"; }
 
@@ -109,9 +94,6 @@ private:
         run();
     }
 
-    void send_task(std::uint16_t low) { host_.send_mail(0xDCD10000u | low, true); }
-    void send_audio(std::uint16_t low) { host_.send_mail(0xF3550000u | low, false); }
-
     void task_action(std::uint16_t action) {
         if (action == kActionContinue) {
             state_ = State::Idle;
@@ -160,15 +142,15 @@ private:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
         }
-        send_task(kTaskSync);
-        send_audio(high);
+        send_task(host_, kTaskSync);
+        send_audio(host_, high);
     }
 
     void begin_block() {
         if (blocks_left_ == 0) {
             dsp_.undefer();
             drain();
-            send_task(kTaskFrameEnd);
+            send_task(host_, kTaskFrameEnd);
             state_ = State::WaitTaskAction;
             return;
         }
@@ -181,15 +163,15 @@ private:
         ++block_index_;
         dsp_.render_voices();
         gate_ = true;
-        send_task(kTaskSync);
-        send_audio(static_cast<std::uint16_t>(0xFF00 | block_index_));
+        send_task(host_, kTaskSync);
+        send_audio(host_, static_cast<std::uint16_t>(0xFF00 | block_index_));
         --blocks_left_;
         dsp_.finish_block();
         ++blocks_;
         if (dsp_.take_finished()) {
             ++split_blocks_;
-            frame_end_[submitted_.load(std::memory_order_relaxed) % kJobs] = blocks_left_ == 0;
-            submit();
+            frame_end_[thread_.submitted() % kJobs] = blocks_left_ == 0;
+            thread_.submit();
         }
         begin_block();
     }
@@ -198,67 +180,27 @@ private:
 
     // Waits until a job is free.
     JaudioDsp::Synthesis* slot() {
-        const std::uint32_t n = submitted_.load(std::memory_order_relaxed);
-        wait_guest([&] { return n - completed_.load() < kJobs; });
+        const std::uint32_t n = thread_.submitted();
+        thread_.wait(n - kJobs + 1);
         return &jobs_[n % kJobs];
     }
-    void submit() {
-        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
-        submitted_.fetch_add(1);
-        if (worker_blocked_.load()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            wake_.notify_one();
-        }
-    }
     void drain() {
-        const std::uint32_t n = submitted_.load(std::memory_order_relaxed);
-        if (completed_.load() == n) return;
         const auto since = std::chrono::steady_clock::now();
-        wait_guest([&] { return completed_.load() == n; });
+        thread_.drain();
         if (verbosity_ >= 1) wait_ns_ += std::chrono::nanoseconds(std::chrono::steady_clock::now() - since).count();
     }
-    template <class Ready> void wait_guest(Ready ready) {
-        if (ready() || spin(ready)) return;
-        std::unique_lock<std::mutex> lock(mutex_);
-        guest_blocked_.store(true);
-        idle_.wait(lock, ready);
-        guest_blocked_.store(false);
-    }
-    void work() {
-        os::name_thread("dsp-render");
-        RenderWait wait;
-        bool frame_end = true;
-        for (;;) {
-            auto ready = [this] { return completed_.load() != submitted_.load(); };
-            if (!(wait.poll(frame_end) && spin(ready, kRenderPoll)) && !ready()) {
-                std::unique_lock<std::mutex> lock(mutex_);
-                worker_blocked_.store(true);
-                wake_.wait(lock, [&] { return ready() || stop_; });
-                worker_blocked_.store(false);
-                if (stop_) return;
-            }
-            wait.arrived();
-            const std::uint32_t n = completed_.load(std::memory_order_relaxed);
-            frame_end = frame_end_[n % kJobs];
-            const std::uint64_t cpu = verbosity_ >= 1 ? thread_cpu_ns() : 0;
-            dsp_.synthesize(jobs_[n % kJobs]);
-            if (verbosity_ >= 1) worker_ns_.fetch_add(thread_cpu_ns() - cpu, std::memory_order_relaxed);
-            completed_.store(n + 1);
-            if (guest_blocked_.load()) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                idle_.notify_all();
-            }
-        }
+    bool synthesize() {
+        const std::uint32_t n = next_job_++ % kJobs;
+        const std::uint64_t cpu = verbosity_ >= 1 ? thread_cpu_ns() : 0;
+        const bool frame_end = frame_end_[n];
+        dsp_.synthesize(jobs_[n]);
+        if (verbosity_ >= 1) worker_ns_.fetch_add(thread_cpu_ns() - cpu, std::memory_order_relaxed);
+        return frame_end;
     }
     static std::uint64_t steady_ns() {
         return std::uint64_t(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
                 .count());
-    }
-    static std::uint64_t thread_cpu_ns() {
-        timespec t{};
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-        return std::uint64_t(t.tv_sec) * 1000000000ull + std::uint64_t(t.tv_nsec);
     }
     void report_cost(std::uint64_t ns) {
         cost_ns_ += ns;
@@ -283,15 +225,8 @@ private:
     const bool split_;
     JaudioDsp dsp_;
     JaudioDsp::Synthesis jobs_[kJobs];
-    bool frame_end_[kJobs] = {};   // the job ends its frame; published by submit
-    // Sequentially consistent: a thread sets its blocked flag, then checks the other's counter under the
-    // mutex, so no wake is lost between a spin and a block.
-    std::atomic<std::uint32_t> submitted_{0}, completed_{0};
-    std::atomic<bool> worker_blocked_{false}, guest_blocked_{false};
-    std::mutex mutex_;
-    std::condition_variable wake_, idle_;
-    bool stop_ = false;
-    std::thread worker_;
+    bool frame_end_[kJobs] = {};   // the job ends its frame
+    std::uint32_t next_job_ = 0;   // render thread
     std::atomic<std::uint64_t> worker_ns_{0};
     std::uint64_t cost_ns_ = 0, cost_since_ = 0, wait_ns_ = 0;
     std::uint32_t frames_ = 0, blocks_ = 0, split_blocks_ = 0;
@@ -303,6 +238,7 @@ private:
     bool mask_ = false;
     std::uint32_t blocks_left_ = 0, block_index_ = 0;
     int reported_ = 0;
+    RenderThread thread_{[this] { return synthesize(); }};
 };
 
 } // namespace

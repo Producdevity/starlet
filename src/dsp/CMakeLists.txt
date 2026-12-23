@@ -13,6 +13,7 @@ add_library(starlet_dsp STATIC
     jaudio_dsp.cpp
     jaudio_early.cpp
     microcode.cpp
+    render_thread.cpp
 )
 add_library(starlet::dsp ALIAS starlet_dsp)
 target_include_directories(starlet_dsp PUBLIC "${PROJECT_SOURCE_DIR}/include")

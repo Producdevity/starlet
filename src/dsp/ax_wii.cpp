@@ -8,21 +8,12 @@
 // the voices' Wii Remote mix, so the Wii Remote buses go out with their setup values.
 #include "accelerator.hpp"
 #include "jaudio.hpp"
-#include "render_wait.hpp"
+#include "render_thread.hpp"
 #include "starlet/dsp/coef_rom.hpp"
-#include "starlet/os/thread_name.hpp"
 
 #include <algorithm>
-#include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
-#include <mutex>
-#if defined(__linux__)
-#include <pthread.h>
-#include <sched.h>
-#endif
-#include <thread>
 
 namespace starlet::dsp {
 namespace {
@@ -102,19 +93,10 @@ public:
     AxWii(Host& host, const Options& options)
         : host_(host), verbosity_(options.verbosity), skip_voices_(options.skip_voices),
           inline_(options.render_inline), coef_(coef_rom()) {}
-    ~AxWii() override {
-        if (!worker_.joinable()) return;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        wake_.notify_one();
-        worker_.join();
-    }
     const char* name() const override { return "AX (Wii)"; }
 
     void start() override {
-        finish();
+        thread_.drain();
         wait_ = Wait::list_length;
         accel_.memory.mem1 = host_.main_memory(0, WiiMemory::kMem1Bytes);
         accel_.memory.mem2 = host_.main_memory(0x10000000u, WiiMemory::kMem2Bytes);
@@ -122,7 +104,8 @@ public:
     }
 
     void mail(u32 value) override {
-        finish();
+        // The SDK sends nothing before DCD10002, so only a reset waits here.
+        thread_.drain();
         switch (wait_) {
         case Wait::list_length:
             if ((value >> 16) != 0xBABE) {
@@ -141,7 +124,8 @@ public:
                 host_.send_mail(0xDCD10002u, true);
                 return;
             }
-            render(value & 0x7FFFFFFFu);
+            list_ = value & 0x7FFFFFFFu;
+            thread_.submit();
             return;
         case Wait::resume:
             switch (value & 0xFFFF) {
@@ -161,49 +145,6 @@ public:
 
 private:
     enum class Wait { list_length, list_address, resume, stalled };
-
-    void render(u32 address) {
-        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            job_ = address;
-            busy_.store(true);
-        }
-        wake_.notify_one();
-    }
-
-    // The SDK sends nothing before DCD10002, so only a reset waits here.
-    void finish() {
-        const auto done = [this] { return !busy_.load(); };
-        if (done() || spin(done)) return;
-        std::unique_lock<std::mutex> lock(mutex_);
-        idle_.wait(lock, done);
-    }
-
-    void work() {
-        os::name_thread("dsp-render");
-#if defined(__linux__)
-        // A batch thread woken on the guest CPU's core does not preempt the guest.
-        sched_param param{};
-        pthread_setschedparam(pthread_self(), SCHED_BATCH, &param);
-#endif
-        for (;;) {
-            u32 address;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                wake_.wait(lock, [this] { return busy_.load() || stop_; });
-                if (!busy_.load()) return;
-                address = job_;
-            }
-            run_list(address);
-            host_.send_mail(0xDCD10002u, true);
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                busy_.store(false);
-            }
-            idle_.notify_all();
-        }
-    }
 
     u8* ram(u32 address, u32 bytes) {
         u8* p = host_.main_memory(address & 0x1FFFFFFFu, bytes);
@@ -544,13 +485,12 @@ private:
     u16 last_main_volume_ = 0x8000;
     u16 last_aux_volume_[3] = {0x8000, 0x8000, 0x8000};
     u32 compressor_frames_ = 0;
-    // The list for the render thread; busy_ holds until it has run.
-    u32 job_ = 0;
-    std::atomic<bool> busy_{false};
-    bool stop_ = false;
-    std::mutex mutex_;
-    std::condition_variable wake_, idle_;
-    std::thread worker_;
+    u32 list_ = 0;   // the render thread's while it has a job
+    RenderThread thread_{[this] {
+        run_list(list_);
+        host_.send_mail(0xDCD10002u, true);
+        return true;
+    }, true};
 };
 
 } // namespace
