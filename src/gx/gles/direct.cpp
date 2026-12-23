@@ -5,6 +5,7 @@
 #include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/line_point.hpp"
 #include "starlet/gx/vertex.hpp"
+#include "vertex_material_mask.hpp"
 
 #include <tuple>
 #include <GLES3/gl32.h>
@@ -3043,6 +3044,10 @@ struct GlesDirect::Impl {
             material[c] = {{std::uint8_t(word >> 24), std::uint8_t(word >> 16), std::uint8_t(word >> 8), std::uint8_t(word)}};
             color_source[c] = transform_vertex_color_source(transform, c);
         }
+        std::array<detail::VertexMaterialMask, 2> material_masks;
+        if (materials)
+            for (unsigned c = 0; c < 2; ++c)
+                material_masks[c] = {material[c], (materials & (1u << c)) != 0, (materials & (4u << c)) != 0};
         const std::size_t color_bytes = format.texcoord_offset(0) - format.color_offset(0);
         const std::size_t texcoord_bytes = format.texcoord_offset(8) - format.texcoord_offset(0);
         if (runs.empty() || runs.back().format != batched) {
@@ -3097,11 +3102,8 @@ struct GlesDirect::Impl {
             }
             if (!materials) std::memcpy(out + batched.color_offset(0), in + format.color_offset(0), color_bytes);
             else for (unsigned c = 0; c < 2; ++c) {
-                auto* color = out + batched.color_offset(c);
-                if (color_source[c] < 2) std::memcpy(color, in + format.color_offset(color_source[c]), 4);
-                else std::memset(color, 255, 4);
-                if (materials & (1u << c)) std::memcpy(color, material[c].data(), 3);
-                if (materials & (4u << c)) color[3] = material[c][3];
+                const auto* source = color_source[c] < 2 ? in + format.color_offset(color_source[c]) : nullptr;
+                material_masks[c].store(out + batched.color_offset(c), source);
             }
             std::memcpy(out + batched.texcoord_offset(0), in + format.texcoord_offset(0), texcoord_bytes);
             std::memcpy(out + batched.register_offset(), registers.data(), sizeof registers);

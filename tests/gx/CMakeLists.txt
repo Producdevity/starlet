@@ -29,6 +29,10 @@ endif()
 
 # Renderer tests run against a recording GL fake instead of a driver.
 if(TARGET starlet_gx_gles_objects)
+    add_executable(starlet_gx_gles_vertex_material_tests gles/vertex_material_tests.cpp)
+    target_compile_features(starlet_gx_gles_vertex_material_tests PRIVATE cxx_std_17)
+    add_test(NAME starlet_gx_gles_vertex_material COMMAND starlet_gx_gles_vertex_material_tests)
+
     add_executable(starlet_gx_gles_renderer_tests gles/renderer_tests.cpp gles/fake_gles.cpp)
     target_include_directories(starlet_gx_gles_renderer_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${STARLET_GLES_INCLUDE_DIR}")
     target_link_libraries(starlet_gx_gles_renderer_tests PRIVATE starlet_gx_gles_objects)
