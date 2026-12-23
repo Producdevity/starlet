@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 using namespace starlet::gx;
 using namespace starlet::gx::trace;
@@ -87,9 +89,41 @@ struct Failure {
     std::uint32_t address, size;
 };
 
+// Write generations of one address space, by page.
+class Generations {
+public:
+    void write(std::uint64_t address, std::uint64_t size, std::uint64_t generation) {
+        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page) pages_[page] = generation;
+    }
+    std::uint64_t latest(std::uint64_t address, std::uint64_t size) const {
+        std::uint64_t result = 1;
+        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page) result = std::max(result, pages_[page]);
+        return result;
+    }
+
+private:
+    static constexpr unsigned bits = 12;
+    // Zero pages until written, unlike a vector's.
+    std::unique_ptr<std::uint64_t, decltype(&std::free)> storage_{static_cast<std::uint64_t*>(std::calloc(std::size_t{1} << (33 - bits), 8)), std::free};
+    std::uint64_t* pages_ = storage_.get();
+};
+
 class Memory final : public MemoryReader {
 public:
     Shadow spaces[3];
+    // Reports write generations as the ports do. Off, everything is unknown and the renderer checks all contents.
+    bool generations = false;
+
+    void store(unsigned space, std::uint32_t address, const std::uint8_t* bytes, std::size_t size) {
+        auto* to = spaces[space].at(address, size);
+        if (generations && !std::memcmp(to, bytes, size)) return;
+        std::memcpy(to, bytes, size);
+        note_write(space, address, size);
+    }
+    void note_write(unsigned space, std::uint32_t address, std::size_t size) {
+        if (generations) written_[space].write(address, size, ++clock_);
+    }
+    void note_array() { ++clock_; }
     std::vector<Failure> failures;
     std::unordered_map<std::uint32_t, MemoryArrayView> arrays;
 
@@ -118,10 +152,21 @@ public:
         const auto found = arrays.find(address);
         return found == arrays.end() ? MemoryArrayView{} : found->second;
     }
-    std::uint64_t range_generation(const MemoryArrayView&, std::uint32_t, std::size_t) override { return 0; }
+    std::uint64_t range_generation(const MemoryArrayView&, std::uint32_t address, std::size_t size) override {
+        return generations ? written_[1].latest(address, size) : 0;
+    }
+    std::uint64_t write_epoch() override { return generations ? clock_ : 0; }
     std::uint64_t source_generation(const void*) override { return 0; }
-    SourceIdentity source_identity(const void* bytes, std::size_t) override { return {bytes, 0}; }
+    SourceIdentity source_identity(const void* bytes, std::size_t size) override {
+        const auto offset = reinterpret_cast<std::uintptr_t>(bytes) - reinterpret_cast<std::uintptr_t>(spaces[0].at(0, 0));
+        if (!generations || offset >> 32) return {bytes, 0};
+        return {bytes, written_[0].latest(offset, size)};
+    }
     ByteView begin_borrow(std::uint32_t address, std::size_t size) override { return view(address, size); }
+
+private:
+    Generations written_[3];
+    std::uint64_t clock_ = 1;
 };
 
 // The host GL thread: runs posted tasks in order with the context current.
@@ -174,14 +219,38 @@ struct Options {
     double limit = 30;
     // Milliseconds per frame in the cold mode, as a game's: programs wait their requests out across frames.
     unsigned pace = 33;
+    // Bench mode: replays the trace this many times and reports the time spent in Starlet's calls.
+    unsigned bench = 0;
     // Milliseconds added to every program link in the cold mode, so builds take as long as the requests queue.
     unsigned link_delay = 80;
+};
+
+// Wall time inside the decoder and in the renderer's draws on the replaying thread, without the replayer's own work.
+class Stopwatch {
+public:
+    enum Phase { harness, decode, draw, other, phases };
+    // Returns the phase that was running.
+    Phase enter(Phase next) {
+        const auto now = std::chrono::steady_clock::now();
+        spent_[phase_] += now - since_;
+        since_ = now;
+        return std::exchange(phase_, next);
+    }
+    double take_ms(Phase phase) {
+        return std::chrono::duration<double, std::milli>(std::exchange(spent_[phase], {})).count();
+    }
+
+private:
+    std::chrono::steady_clock::duration spent_[phases]{};
+    std::chrono::steady_clock::time_point since_ = std::chrono::steady_clock::now();
+    Phase phase_ = harness;
 };
 
 class Replay {
 public:
     // cache: the program cache directory of an earlier replay, or empty for a new one.
     Replay(const Header& header, const Options& options, std::string cache = {}) : header_(header), options_(options), sink_(*this) {
+        memory_.generations = options_.bench != 0;
         auto limits = header_.renderer;
         limits.direct.background_programs = false;
         limits.direct.program_lists.clear();
@@ -246,6 +315,8 @@ public:
                          (unsigned long long)stats.direct.resident_fallbacks, (unsigned long long)stats.direct.materialized);
     }
     std::uint64_t rejected_programs() const { return rejected_programs_; }
+    Stopwatch& stopwatch() { return stopwatch_; }
+    std::size_t frames() const { return frames_; }
     const std::string& cache() const { return cache_; }
     std::vector<std::uint64_t> hashes() {
         std::lock_guard<std::mutex> lock(hash_mutex_);
@@ -387,6 +458,7 @@ private:
     public:
         explicit Sink(Replay& r) : r_(r) {}
         bool draw(const State& state, const Draw& command, MemoryReader&) override {
+            Timed timed(r_, Stopwatch::harness);
             r_.expect(Op::sink_draw);
             const auto primitive = r_.in_->u8();
             const auto count = r_.in_->u16();
@@ -395,6 +467,7 @@ private:
             return r_.nested({&state, &command});
         }
         bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
+            Timed timed(r_, Stopwatch::harness);
             r_.expect(Op::sink_bp);
             const auto a = r_.in_->u8();
             const auto v = r_.in_->u32();
@@ -403,15 +476,18 @@ private:
         }
         bool observes_bp(std::uint8_t address) const override { return r_.header_.observed_bp[address]; }
         bool invalidate_vertices() override {
+            Timed timed(r_, Stopwatch::harness);
             r_.expect(Op::sink_invalidate);
             return r_.nested({nullptr, nullptr});
         }
         bool host_command(const State& state, ByteView input, std::size_t& consumed) override {
+            Timed timed(r_, Stopwatch::harness);
             r_.expect(Op::sink_host);
             if (r_.in_->u64() != input.size) r_.diverge("host command input differs");
             return r_.nested({&state, nullptr}, &consumed);
         }
         bool filter_bp(const State& state, std::uint8_t address, std::uint32_t& value) override {
+            Timed timed(r_, Stopwatch::harness);
             r_.expect(Op::sink_filter);
             const auto a = r_.in_->u8();
             const auto v = r_.in_->u32();
@@ -435,6 +511,20 @@ private:
         if (got != op)
             diverge("expected recorded op " + std::to_string(int(op)) + ", trace has " + std::to_string(int(got)));
     }
+    // Marks the time until the end of the scope; the bench mode reads it.
+    class Timed {
+    public:
+        Timed(Replay& r, Stopwatch::Phase phase) : r_(r), timed_(r.options_.bench) { if (timed_) before_ = r_.stopwatch_.enter(phase); }
+        ~Timed() { if (timed_) r_.stopwatch_.enter(before_); }
+        Timed(const Timed&) = delete;
+        Timed& operator=(const Timed&) = delete;
+
+    private:
+        Replay& r_;
+        bool timed_;
+        Stopwatch::Phase before_ = Stopwatch::harness;
+    };
+
     template <class Out> bool nested(Callback callback, Out* out) {
         callbacks_.push_back(callback);
         for (;;) {
@@ -455,10 +545,14 @@ private:
     void decoder_call(Op op) {
         Status status;
         switch (op) {
-        case Op::feed: { const auto b = in_->bytes(); status = decoder_->feed({b.data(), b.size()}); break; }
+        case Op::feed: { const auto b = in_->bytes(); Timed timed(*this, Stopwatch::decode); status = decoder_->feed({b.data(), b.size()}); break; }
         case Op::extend: {
             const auto b = in_->bytes();
-            const bool extended = decoder_->extend_pending({b.data(), b.size()});
+            bool extended;
+            {
+                Timed timed(*this, Stopwatch::decode);
+                extended = decoder_->extend_pending({b.data(), b.size()});
+            }
             expect(Op::call_end);
             in_->u8();
             if (bool(in_->u8()) != extended) diverge("extend_pending differs");
@@ -469,10 +563,11 @@ private:
         case Op::call_list: {
             const bool owned = in_->u8();
             const auto b = in_->bytes();
+            Timed timed(*this, Stopwatch::decode);
             status = decoder_->call_display_list({b.data(), b.size()}, owned);
             break;
         }
-        case Op::inject: { const auto b = in_->bytes(); status = decoder_->inject({b.data(), b.size()}); break; }
+        case Op::inject: { const auto b = in_->bytes(); Timed timed(*this, Stopwatch::decode); status = decoder_->inject({b.data(), b.size()}); break; }
         case Op::texture_extent: {
             const auto a = in_->u32();
             decoder_->set_texture_extent(std::uint8_t(a & 15), {std::uint16_t(a >> 4 & 0x3fff), std::uint16_t(a >> 18 & 0x3fff)});
@@ -497,12 +592,20 @@ private:
         if (!in_->u8()) return nullptr;
         return memory_.canonical(in_->u32(), 0);
     }
+    // A copy writes its destination now or when its write-back lands.
+    void copied(const std::uint8_t* destination, std::uint64_t capacity) {
+        if (!options_.bench || !destination) return;
+        const auto address = std::uint32_t(destination - memory_.canonical(0, 0));
+        memory_.note_write(0, address, capacity);
+        copies_[address] = capacity;
+    }
     int handle(std::map<int, int>& map, int recorded) {
         const auto found = map.find(recorded);
         return found == map.end() ? -1 : found->second;
     }
 
-    template <class F> void renderer_call(F&& f) {
+    template <class F> void renderer_call(F&& f, Stopwatch::Phase phase = Stopwatch::other) {
+        Timed timed(*this, phase);
         try {
             f();
         } catch (const std::exception& e) {
@@ -522,7 +625,13 @@ private:
             const auto address = in_->u32();
             const auto size = in_->u32();
             if (space > 2) throw std::runtime_error("trace: bad memory space");
-            in_->raw(memory_.spaces[space].at(address, size), size);
+            if (memory_.generations) {
+                contents_.resize(size);
+                in_->raw(contents_.data(), size);
+                memory_.store(space, address, contents_.data(), size);
+            } else {
+                in_->raw(memory_.spaces[space].at(address, size), size);
+            }
             break;
         }
         case Op::fail: {
@@ -539,6 +648,7 @@ private:
             v.native_unit = in_->u8();
             v.host_order = in_->u8();
             memory_.arrays[address] = v;
+            memory_.note_array();
             break;
         }
         case Op::state: TraceAccess::load(*decoder_, *in_); break;
@@ -553,7 +663,7 @@ private:
             renderer_call([&] {
                 if (op == Op::draw_direct) r.draw_direct(*c.state, *c.draw, memory_, cmpr);
                 else r.draw(*c.state, *c.draw, memory_, cmpr);
-            });
+            }, Stopwatch::draw);
             break;
         }
         case Op::clear: { std::array<std::uint8_t, 3> color; in_->raw(color.data(), 3); renderer_call([&] { r.clear(color); }); break; }
@@ -568,6 +678,7 @@ private:
             auto* destination = pointer();
             const auto capacity = in_->u64();
             renderer_call([&] { r.copy_display(c, destination, capacity); });
+            copied(destination, capacity);
             break;
         }
         case Op::copy_texture: {
@@ -575,6 +686,7 @@ private:
             auto* destination = pointer();
             const auto capacity = in_->u64();
             renderer_call([&] { r.copy_texture(c, destination, capacity); });
+            copied(destination, capacity);
             break;
         }
         case Op::copy_known: {
@@ -586,6 +698,7 @@ private:
             const bool known = in_->u8();
             if (known) contents = in_->bytes();
             renderer_call([&] { r.copy_texture_known(c, destination, capacity, token, known ? contents.data() : nullptr); });
+            copied(destination, capacity);
             break;
         }
         case Op::write_back: {
@@ -600,6 +713,8 @@ private:
             in_->u8();
             // Landing what happens to be read back depends on GPU timing; waiting does not.
             renderer_call([&] { r.land_write_backs(through, true); });
+            for (const auto& [address, size] : copies_) memory_.note_write(0, address, size);
+            copies_.clear();
             break;
         }
         case Op::release_resident: {
@@ -683,6 +798,8 @@ private:
         }
         case Op::end_frame:
             renderer_call([&] { r.end_frame(); });
+            // The GL thread catches up between frames, so draws never wait for it.
+            if (options_.bench) gl_.call([] { return 0; });
             capture_efb();
             if (options_.cold && options_.pace) {
                 const auto now = std::chrono::steady_clock::now();
@@ -789,6 +906,7 @@ private:
     Reader* in_ = nullptr;
     const Header& header_;
     const Options& options_;
+    Stopwatch stopwatch_;
     Memory memory_;
     Sink sink_;
     GlThread gl_;
@@ -798,6 +916,8 @@ private:
     std::unique_ptr<GlesRenderer> renderer_;
     std::unique_ptr<Decoder> decoder_;
     std::vector<Callback> callbacks_;
+    std::vector<std::uint8_t> contents_;
+    std::map<std::uint32_t, std::uint64_t> copies_;
     std::map<int, int> snapshots_, depths_;
     std::mutex hash_mutex_;
     std::vector<std::uint64_t> hashes_;
@@ -1001,6 +1121,48 @@ int run_cold(const Options& options) {
     return 0;
 }
 
+// Replays the trace options.bench times on one renderer and prints the median milliseconds per frame.
+int run_bench(const Options& options) {
+    const auto bytes = read_all(options.trace);
+    constexpr unsigned warmup = 3;
+    std::unique_ptr<Replay> replay;
+    Header header;
+    std::vector<double> decode, draw;
+    for (unsigned pass = 0; pass < warmup + options.bench; ++pass) {
+        const std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(fmemopen(const_cast<std::uint8_t*>(bytes.data()), bytes.size(), "rb"), std::fclose);
+        if (!file) throw std::runtime_error("cannot read the trace");
+        Reader in(file.get());
+        char m[sizeof magic];
+        in.raw(m, sizeof m);
+        if (std::memcmp(m, magic, sizeof m)) throw std::runtime_error("not a Starlet GX trace");
+        if (const auto v = in.u32(); v != version) throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " + std::to_string(version));
+        Header read;
+        get(in, read);
+        if (!replay) {
+            header = read;
+            replay = std::make_unique<Replay>(header, options);
+        }
+        replay->run(in);
+        auto& watch = replay->stopwatch();
+        const double frames = double(std::max<std::size_t>(replay->frames(), 1));
+        const double pass_decode = watch.take_ms(Stopwatch::decode) / frames, pass_draw = watch.take_ms(Stopwatch::draw) / frames;
+        if (pass < warmup) continue;
+        decode.push_back(pass_decode);
+        draw.push_back(pass_draw);
+    }
+    const auto cache = replay->cache();
+    replay.reset();
+    std::error_code ignored;
+    if (cache.rfind("/tmp/starlet-replay-", 0) == 0) std::filesystem::remove_all(cache, ignored);
+    const auto median = [](std::vector<double> v) {
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+    };
+    std::printf("bench %s: decode %.3f ms, draw %.3f ms, total %.3f ms per frame (%u passes)\n", header.source.c_str(), median(decode), median(draw),
+                median(decode) + median(draw), options.bench);
+    return 0;
+}
+
 } // namespace
 
 // The renderer's links, on the GL thread and on the builder's workers, come through here.
@@ -1029,6 +1191,7 @@ int main(int argc, char** argv) {
         else if (a == "--list" && i + 1 < argc) options.list = argv[++i];
         else if (a == "--limit" && i + 1 < argc) options.limit = std::atof(argv[++i]);
         else if (a == "--pace" && i + 1 < argc) options.pace = unsigned(std::atoi(argv[++i]));
+        else if (a == "--bench" && i + 1 < argc) options.bench = unsigned(std::max(1, std::atoi(argv[++i])));
         else if (a == "--link-delay" && i + 1 < argc) options.link_delay = unsigned(std::atoi(argv[++i]));
         else if (options.trace.empty()) options.trace = a;
         else { std::fprintf(stderr, "replay: unexpected argument %s\n", a.c_str()); return 2; }
@@ -1036,13 +1199,14 @@ int main(int argc, char** argv) {
     if (options.trace.empty()) {
         std::fprintf(stderr, "usage: starlet-replay TRACE|- [--dump DIR] [--quiet] [--half]\n"
                              "       starlet-replay TRACE|- --cold default|waker|eager [--list PROGRAM_LIST] [--limit SECONDS] [--pace MS] [--link-delay MS] [--dump DIR]\n"
+                             "       starlet-replay TRACE|- --bench PASSES\n"
                              "       starlet-replay --shaders [PROGRAM_LIST...]\n"
                              "       starlet-replay --compare REFERENCE.png ACTUAL.png DIFF.png\n");
         return 2;
     }
-    if (options.cold) {
+    if (options.cold || options.bench) {
         try {
-            return run_cold(options);
+            return options.cold ? run_cold(options) : run_bench(options);
         } catch (const std::exception& e) {
             std::fprintf(stderr, "replay: %s\n", e.what());
             return 2;

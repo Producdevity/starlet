@@ -45,6 +45,14 @@ failed, the driver rejected a generated program, or the trace is unreadable.
 `starlet-replay TRACE --half --dump DIR` replays at half resolution (`GlesLimits::render_divisor = 2`) for a
 look at the pictures; the references are full size.
 
+## Time the decoder
+
+`starlet-replay TRACE --bench PASSES` replays the trace PASSES times on one renderer, after three warm-up passes,
+and prints the median milliseconds per frame spent in the decoder's calls and in the renderer's draws, on the
+replaying thread and without the replayer's own work. Memory reports write generations here, as the ports do, so
+the renderer's caches validate as in a game. The replayer also runs on a handheld with a vendor driver, which
+gives the numbers that count: `-mcpu=cortex-a53` in the port's toolchain, one trace at a time, nothing else running.
+
 ## Cold program cache
 
 The normal replay turns the program builder off, so draws never wait for a program. The cold mode
@@ -122,7 +130,7 @@ alters output on purpose updates the references in the same step, after checking
 ## What a replay does not cover
 
 - The port's own code, its sink logic and its threads: the trace replays the calls they made.
-- Write generations and source identities: they replay as unknown, so caches validate by content.
+- Write generations and source identities: they replay as unknown, so caches validate by content (except with `--bench`).
 - Timing: write-backs land waiting, programs build before their draws, and frames run in trace order. The
   cold mode adds delivery of programs, with llvmpipe's compile speed plus a fixed link delay.
 - Work before the recording: a frame that presents an XFB copied earlier shows its stale memory.

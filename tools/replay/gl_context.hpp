@@ -5,13 +5,18 @@
 
 #include <cstdio>
 
-// A GLES 3.1 context on Mesa's surfaceless EGL platform with a pbuffer surface, current on the
-// thread that made it.
+// A GLES 3.1 context with a pbuffer surface, on Mesa's surfaceless EGL platform where there is one, current on
+// the thread that made it.
 class GlContext {
 public:
     bool make(int width, int height) {
-        display_ = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
-        if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) return fail("no EGL display");
+        // Vendor drivers without the platform extension offer pbuffers on their default display.
+        const auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+        if (platform_display) display_ = platform_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+        if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) {
+            display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+            if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) return fail("no EGL display");
+        }
         eglBindAPI(EGL_OPENGL_ES_API);
         const EGLint config_attributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
                                             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
