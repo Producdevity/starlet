@@ -132,6 +132,7 @@ public:
     }
     return true;
   }
+  bool observes_bp(std::uint8_t) const override { return false; }
   bool bp_write(const starlet::gx::State&, std::uint8_t, std::uint32_t) override { return true; }
   bool invalidate_vertices() override { return true; }
   bool host_command(const starlet::gx::State&, starlet::gx::ByteView input, std::size_t& consumed) override {

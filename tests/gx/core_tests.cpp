@@ -715,6 +715,32 @@ void bp_runs_match_general_path() {
             "a run stops at the command limit");
 }
 
+void observed_bp_run_stops_at_rejection() {
+    struct Reject final : Sink {
+        Decoder* decoder = nullptr;
+        unsigned count = 0;
+        bool observes_bp(std::uint8_t address) const override { return address == 0x45; }
+        bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
+            ++count;
+            require(value == 7 && state.bp(address) == value && state.bp(0xc0) == count, "BP callback sees its prefix");
+            require(decoder->counts().fast_bp == count * 2 && state.bp_revision() == count + 1,
+                    "repeated BP operations count without changing the revision");
+            return count != 2;
+        }
+    };
+    const std::uint8_t bytes[] = {0x61,0xc0,0,0,1, 0x61,0x45,0,0,7, 0x61,0xc0,0,0,2, 0x61,0x45,0,0,7, 0x61,0xc0,0,0,3};
+    for (bool list : {false, true}) {
+        Memory memory;
+        Reject sink;
+        Decoder decoder(memory, sink);
+        sink.decoder = &decoder;
+        const ByteView input{bytes, sizeof bytes};
+        const auto status = list ? decoder.call_display_list(input, true) : decoder.feed(input);
+        require(status.error == Error::sink_rejected && decoder.state().bp(0xc0) == 2 && decoder.counts().fast_bp == 4,
+                "a refused BP operation stops a run before its next write");
+    }
+}
+
 void selective_bp_notifications() {
     struct Selected : Sink {
         bool observes_bp(std::uint8_t address) const override { return address == 0x45 || address == 0x52; }
@@ -926,7 +952,8 @@ int main() {
         bp_mask_and_order(); tev_register_banks(); texgen_fields(); layouts_and_streaming(); layout_revision_ignores_arrays(); indexed_xf_and_bounds(); indexed_xf_reader_hook();
         palettes_snapshot_and_reload(); host_palette_loads(); lists_mutation_and_shared_state(); rejected_inputs_and_limits(); failed_memory_is_not_applied(); immutable_list_during_execution();
         callback_reentry_is_rejected(); processing_exceptions_latch(); merged_primitives(); every_split_boundary();
-        host_commands_and_filtered_bp(); tev_banks_in_fed_writes(); list_fast_path_matches_general_path(); bp_runs_match_general_path(); selective_bp_notifications(); sdk_state_write_cache(); indexed_list_state_footprint(); xf_numeric_transfers();
+        host_commands_and_filtered_bp(); tev_banks_in_fed_writes(); list_fast_path_matches_general_path(); bp_runs_match_general_path();
+        observed_bp_run_stops_at_rejection(); selective_bp_notifications(); sdk_state_write_cache(); indexed_list_state_footprint(); xf_numeric_transfers();
         recovery_keeps_state();
         std::cout << "GX core: 21 test groups passed\n";
         return EXIT_SUCCESS;

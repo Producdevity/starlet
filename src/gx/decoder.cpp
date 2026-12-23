@@ -211,38 +211,33 @@ Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining
         std::size_t most = std::min(remaining / 5, limits_.max_commands - budget.commands);
         if (stream) most = std::min(most, (limits_.max_expanded_bytes - budget.bytes) / 5);
         std::size_t run = 0;
-        std::uint64_t changes = 0, state_changes = 0;
-        std::uint8_t address = 0;
-        std::uint32_t value = 0;
-        FastBp kind;
         do {
             const auto word = be32(p + run * 5 + 1);
-            address = static_cast<std::uint8_t>(word >> 24);
-            value = word & 0xffffff;
-            kind = fast_bp_[address];
+            const auto address = static_cast<std::uint8_t>(word >> 24);
+            const auto value = word & 0xffffff;
+            const auto kind = fast_bp_[address];
             ++run;
+            ++counts_.fast_bp;
             if (kind == FastBp::dropped) continue;
-            const bool tev = address >= 0xe0 && address <= 0xe7;
-            if (tev) state_.tev_registers_[value >> 23][address - 0xe0] = value & 0x7fffff;
             if (state_.bp_[address] != value) {
+                const bool tev = address >= 0xe0 && address <= 0xe7;
+                if (tev) state_.tev_registers_[value >> 23][address - 0xe0] = value & 0x7fffff;
                 state_.bp_[address] = value;
                 state_.mark_bp(address);
-                ++changes;
-                if (!tev || (value & 0x800000)) ++state_changes;
+                ++state_.revision_;
+                ++state_.bp_revision_;
+                if (!tev || (value & 0x800000)) ++state_.bp_state_revision_;
             }
-        } while (kind != FastBp::observed && run < most && p[run * 5] == 0x61 && fast_bp_[p[run * 5 + 1]] != FastBp::none);
-        counts_.fast_bp += run;
+            if (kind == FastBp::observed) {
+                if (!sink_.bp_write(state_, address, value)) fail(Error::sink_rejected, "GX sink rejected BP operation");
+                if (!status_) return Fast::failed;
+            }
+        } while (run < most && p[run * 5] == 0x61 && fast_bp_[p[run * 5 + 1]] != FastBp::none);
+        // BP notifications cannot inject commands. A filter can, so it ends the run.
         budget.commands += run;
         if (stream) budget.bytes += run * 5;
-        state_.revision_ += changes;
-        state_.bp_revision_ += changes;
-        state_.bp_state_revision_ += state_changes;
         consumed = run * 5;
-        if (kind == FastBp::observed && !sink_.bp_write(state_, address, value)) {
-            fail(Error::sink_rejected, "GX sink rejected BP operation");
-            return Fast::failed;
-        }
-        return status_ ? Fast::applied : Fast::failed;
+        return Fast::applied;
     }
     if (p[0] == 0 && fast_nop_) {
         std::size_t run = 1;
