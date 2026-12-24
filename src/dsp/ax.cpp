@@ -6,6 +6,7 @@
 // it and waits for a mail whose low half is 0 (answered with DCD10001, then the next list), 3 (the
 // next list), 1 (task switch) or 2 (boot ROM).
 #include "accelerator.hpp"
+#include "ax_mix_arm.hpp"
 #include "jaudio.hpp"
 #include "starlet/dsp/coef_rom.hpp"
 
@@ -712,6 +713,13 @@ private:
     void volume() {
         const u16 vol = dram_[kPbVolume], delta = dram_[kPbVolume + 1];
         const u16 at = dram_[kInMono];
+#if defined(__aarch64__)
+        if (at <= kDramWords - 32 && (at + 32 <= kScratch || kScratch + 32 <= at)) {
+            ax_detail::volume_arm(dram_ + at, dram_ + kScratch, vol, delta);
+            dram_[kPbVolume] = static_cast<u16>(vol + 32 * delta);
+            return;
+        }
+#endif
         for (int i = 0; i < 32; ++i) {
             const u16 ramp = static_cast<u16>(vol + i * delta);
             dram_[kScratch + i] = ramp;
@@ -746,6 +754,16 @@ private:
             dram_[volume_field] = static_cast<u16>(vol + 32 * delta);
         }
         const u16 in = dram_[input_field], bus = dram_[bus_field];
+#if defined(__aarch64__)
+        // Keep the scalar order for unusual DSP addresses, especially overlapping buses,
+        // sample reads and ramp scratch, where subsequent reads see intervening writes.
+        if (bus <= kDramWords - 64 && in <= kDramWords - 32 &&
+            (bus + 64 <= in || in + 32 <= bus) &&
+            (!ramp || bus + 64 <= kScratch || kScratch + 32 <= bus)) {
+            return ramp ? ax_detail::mix_arm<true>(dram_ + bus, dram_ + in, dram_ + kScratch, vol)
+                        : ax_detail::mix_arm<false>(dram_ + bus, dram_ + in, nullptr, vol);
+        }
+#endif
         s64 prod = 0;
         for (int i = 0; i < 32; ++i) {
             const s64 v = ramp ? dram_[kScratch + i] : vol;
