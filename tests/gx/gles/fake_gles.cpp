@@ -45,6 +45,7 @@ int read_pattern_row = 0;
 unsigned blits = 0;
 GLint draw_buffer_limit = 8;
 std::vector<std::array<GLint, 2>> last_ivec2s;
+unsigned selections[16]{};
 GLuint next = 0, active = 0, bound[16]{}, samplers[16]{}, pack_buffer = 0, unpack_buffer = 0;
 std::map<GLuint, unsigned char> first;
 std::map<GLenum, GLint> pixel;
@@ -158,7 +159,7 @@ void uniform(GLint location,std::array<double,4> values) {
 }
 } // namespace
 extern "C" {
-void glActiveTexture(GLenum texture) { fake::active = texture - GL_TEXTURE0; }
+void glActiveTexture(GLenum texture) { fake::active = texture - GL_TEXTURE0; ++fake::selections[fake::active]; }
 void glAttachShader(GLuint program, GLuint shader) {}
 void glBindBuffer(GLenum target, GLuint buffer) {
     if (target == GL_ARRAY_BUFFER) fake::array_buffer = buffer;
