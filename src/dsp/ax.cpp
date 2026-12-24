@@ -755,8 +755,7 @@ private:
         }
         const u16 in = dram_[input_field], bus = dram_[bus_field];
 #if defined(__aarch64__)
-        // Keep the scalar order for unusual DSP addresses, especially overlapping buses,
-        // sample reads and ramp scratch, where subsequent reads see intervening writes.
+        // Where the areas overlap, each sample reads what the one before it wrote.
         if (bus <= kDramWords - 64 && in <= kDramWords - 32 &&
             (bus + 64 <= in || in + 32 <= bus) &&
             (!ramp || bus + 64 <= kScratch || kScratch + 32 <= bus)) {

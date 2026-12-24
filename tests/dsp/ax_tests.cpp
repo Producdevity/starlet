@@ -176,6 +176,57 @@ void workload() {
     check(acks && got == expected && host.lines.empty(), "ax: the workload renders as before");
 }
 
+// Random volumes, ramps and mixers. The delays between the ears also place a voice's input inside the
+// buses it mixes into, where each sample reads what the one before it wrote.
+void mixing() {
+    FakeHost host;
+    std::uint32_t state = 0x7531;
+    const auto random = [&] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<std::uint16_t>(state >> 12);
+    };
+    for (auto& byte : host.aram_bytes) byte = static_cast<std::uint8_t>(random());
+    constexpr std::uint32_t list = 0x1000, studio = 0x1800, pbs = 0x20000, delays = 0x60000, voices = 256;
+    constexpr std::uint32_t buses = 0x10000, aux_a = 0x11000, aux_b = 0x12000, receive = 0x13000;
+    for (std::uint32_t v = 0; v < voices; ++v) {
+        const std::uint32_t pb = pbs + v * 0x200;
+        const auto field = [&](std::uint32_t word, std::uint32_t value) { host.put16(pb + word * 2, static_cast<std::uint16_t>(value)); };
+        const auto field32 = [&](std::uint32_t word, std::uint32_t value) { host.put32(pb + word * 2, value); };
+        field32(0x00, v + 1 < voices ? pb + 0x200 : 0);
+        field32(0x02, pb);
+        field(0x04, 2);                   // no resampling
+        field(0x06, random() & 0x7FFF);   // mixers
+        field(0x07, 1);
+        for (std::uint32_t w = 0x09; w < 0x1B; w += 2) {
+            field(w, random());
+            field(w + 1, random() % 4 ? random() % 64 : random());
+        }
+        field(0x1B, 1);
+        field32(0x1C, delays + v * 0x40);
+        for (std::uint32_t w = 0x1E; w < 0x22; ++w) field(w, random() % 0xFC0 - 0xCC0);
+        field(0x32, random());
+        field(0x33, random() % 64);
+        field(0x37, 1);
+        field(0x38, 0x000A);
+        field32(0x3B, 0x3000);
+        field32(0x3D, random() % 0x2000);
+        field(0x4F, 0x0800);
+    }
+    const std::uint16_t words[] = {0x0, 0, studio, 0x2, pbs >> 16, pbs & 0xFFFF, 0x3, 0x6, buses >> 16, buses & 0xFFFF,
+                                   0x4, aux_a >> 16, aux_a & 0xFFFF, receive >> 16, receive & 0xFFFF,
+                                   0x5, aux_b >> 16, aux_b & 0xFFFF, receive >> 16, receive & 0xFFFF, 0xF};
+    for (std::uint32_t i = 0; i < sizeof words / sizeof words[0]; ++i) host.put16(list + i * 2, words[i]);
+
+    auto m = create_microcode(kAxHash, host);
+    m->start();
+    m->mail(0xBABE0000u | static_cast<std::uint32_t>(sizeof words));
+    m->mail(list);
+    const std::uint32_t got = microcode_hash(host.main.data(), static_cast<std::uint32_t>(host.main.size()));
+    const std::uint32_t expected = 0xC5F83B2Bu;  // recorded from the scalar mixer
+    if (got != expected) std::fprintf(stderr, "ax mixing hash %08x, expected %08x\n", got, expected);
+    check(got == expected && host.lines.empty(), "ax: every mixer renders as before");
+}
+
 // A loop short enough to cross frame headers and reload the loop context several times in eight
 // frames.
 void adpcm_loop() {
@@ -448,6 +499,7 @@ int main() {
     coefficients();
     protocol();
     workload();
+    mixing();
     adpcm_loop();
     wii_protocol();
     wii_voices();

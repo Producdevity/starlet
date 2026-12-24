@@ -6,8 +6,7 @@
 
 namespace starlet::dsp::ax_detail {
 
-// AX holds its signed 24-bit bus samples as interleaved upper/lower words.
-// Process the same 32 samples as the DSP ROM, with no changes to the mixer state.
+// A bus sample is signed 24-bit, its upper word first.
 template <bool Ramp>
 inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input,
                              const std::uint16_t* volumes, std::uint16_t scalar_volume) {
@@ -35,8 +34,7 @@ inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input,
     return static_cast<std::uint16_t>(std::clamp(vgetq_lane_s32(last, 3), -32768, 32767));
 }
 
-// Saturating doubling high signed multiply matches AX's 40-bit middle-word read,
-// including the single saturated corner case -32768 * -32768.
+// vqdmulh saturates -32768 * -32768 like the accumulator's middle word read in 40-bit mode.
 inline void volume_arm(std::uint16_t* samples, std::uint16_t* scratch,
                        std::uint16_t start, std::uint16_t step) {
     constexpr std::uint16_t indices[] = {0, 1, 2, 3, 4, 5, 6, 7};
