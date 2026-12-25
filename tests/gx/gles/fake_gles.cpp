@@ -39,6 +39,9 @@ std::atomic<GLenum> wait_result{GL_ALREADY_SIGNALED};
 std::atomic<int> timeouts_before_signal{0};
 // Mapped pack buffers hold byte i % 251 instead of zeros.
 bool map_pattern = false;
+// GL refuses a read into a buffer that is still mapped.
+bool read_into_mapped = false;
+std::set<unsigned> mapped_packs;
 // With map_pattern, a read into client memory gets a mapped pack buffer's pattern at this many
 // texels a row.
 int read_pattern_row = 0;
@@ -169,14 +172,18 @@ void glBindBuffer(GLenum target, GLuint buffer) {
         fake::unpack_buffer = buffer;
 }
 void glBindBufferBase(GLenum target, GLuint index, GLuint buffer) {}
-void* glMapBufferRange(GLenum, GLintptr offset, GLsizeiptr length, GLbitfield) {
+void* glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield) {
+    if (target == GL_PIXEL_PACK_BUFFER) fake::mapped_packs.insert(fake::pack_buffer);
     // Each mapping keeps its own bytes: renderers hold several snapshot buffers mapped at once.
     static std::deque<std::vector<unsigned char>> mappings;
     auto& mapped = mappings.emplace_back(std::size_t(length), 0);
     if (fake::map_pattern) for (GLsizeiptr i = 0; i < length; ++i) mapped[i] = static_cast<unsigned char>((offset + i) % 251);
     return mapped.data();
 }
-GLboolean glUnmapBuffer(GLenum) { return GL_TRUE; }
+GLboolean glUnmapBuffer(GLenum target) {
+    if (target == GL_PIXEL_PACK_BUFFER) fake::mapped_packs.erase(fake::pack_buffer);
+    return GL_TRUE;
+}
 void glFlush() {}
 void glWaitSync(GLsync sync, GLbitfield, GLuint64) { fake::server_waited_fences.push_back(sync); }
 void glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
@@ -276,7 +283,9 @@ void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha
 void glCompileShader(GLuint shader) {}
 GLuint glCreateProgram(void) { return ++fake::next; }
 GLuint glCreateShader(GLenum type) { return ++fake::next; }
-void glDeleteBuffers(GLsizei n, const GLuint *buffers) { for (GLsizei i = 0; i < n; ++i) fake::buffers.erase(buffers[i]); }
+void glDeleteBuffers(GLsizei n, const GLuint *buffers) {
+    for (GLsizei i = 0; i < n; ++i) { fake::buffers.erase(buffers[i]); fake::mapped_packs.erase(buffers[i]); }
+}
 void glDeleteFramebuffers(GLsizei n, const GLuint *framebuffers) {}
 void glDeleteProgram(GLuint program) { fake::deleted_programs.insert(program); }
 void glDeleteRenderbuffers(GLsizei n, const GLuint *renderbuffers) {}
@@ -481,6 +490,7 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
     fake::read_thread = std::this_thread::get_id(); fake::draws_at_read = fake::draws;
     fake::pack_seen = fake::pixel[GL_PACK_SKIP_ROWS];
     fake::pack_pbo_seen = fake::pack_buffer;
+    if (fake::pack_buffer && fake::mapped_packs.count(fake::pack_buffer)) fake::read_into_mapped = true;
     fake::pack_required = transfer_bytes(width, height, true);
     if (fake::map_pattern && fake::read_pattern_row && !fake::pack_buffer && pixels)
         for (GLsizei row = 0; row < height; ++row)

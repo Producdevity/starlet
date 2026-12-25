@@ -81,6 +81,7 @@ int request_depth_readback();
 std::uint32_t readback_depth(int handle, int x, int y);
 // Does not wait: false while the readback has not arrived, or for a point outside the EFB.
 bool try_readback_depth(int handle, int x, int y, std::uint32_t& value);
+// Read nothing through the handle afterwards: the values are the GPU's own buffer, which the next request unmaps.
 void release_depth_readback(int handle);
 
 // The first GX command stream failure, or an empty string. Valid until the next call.

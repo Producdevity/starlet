@@ -43,6 +43,7 @@ extern std::atomic<GLenum> wait_result;
 extern std::atomic<int> timeouts_before_signal;
 extern GLboolean links;
 extern bool map_pattern;
+extern bool read_into_mapped;
 extern int read_pattern_row;
 extern unsigned blits;
 extern GLuint blit_source, blit_destination;
@@ -562,7 +563,8 @@ void asynchronous_depth_readback() {
     check(!renderer.depth_readback_value(c,10,10,value),"a readback not waited for answers nothing yet");
     renderer.release_depth_readback(a); renderer.release_depth_readback(b); renderer.release_depth_readback(c);
     renderer.draw_direct(f.decoder.state(),command,f.memory);
-    check(renderer.request_depth_readback()==a,"a released readback's slot is reused");
+    fake::read_into_mapped=false;
+    check(renderer.request_depth_readback()==a && !fake::read_into_mapped,"a released readback's slot is reused, unmapped");
 }
 void validation_precedes_mutation() {
     GlesRenderer renderer;

@@ -482,7 +482,8 @@ struct GlesRenderer::Impl {
     struct DepthReadback {
         GLuint pack = 0;
         GLsync fence = nullptr;
-        std::vector<std::uint8_t> pixels;
+        // Stays mapped until the slot's next request: callers read a few pixels of it.
+        const std::uint8_t* pixels = nullptr;
         // requested is bumped on the decode thread; published on the GL thread once that request's pixels are mapped.
         std::atomic<std::uint64_t> requested{0}, published{0};
         std::uint64_t fenced = 0;  // GL thread: the request the current fence belongs to
@@ -831,14 +832,11 @@ void main(){
         }
     }
     void map_depth_readback(DepthReadback& d) {
-        const auto bytes = std::size_t(render_width) * render_height * 4;
-        d.pixels.resize(bytes);
+        const auto bytes = GLsizeiptr(render_width) * render_height * 4;
         glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
-        const void* mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(bytes), GL_MAP_READ_BIT);
-        if (!mapped) throw std::runtime_error("EFB depth readback could not be mapped");
-        std::memcpy(d.pixels.data(), mapped, bytes);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        d.pixels = static_cast<const std::uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        if (!d.pixels) throw std::runtime_error("EFB depth readback could not be mapped");
         glDeleteSync(d.fence); d.fence = nullptr;
         gl_check("EFB depth readback map");
         d.published.store(d.fenced, std::memory_order_release);
@@ -3577,6 +3575,11 @@ int GlesRenderer::request_depth_readback() {
                 glGenBuffers(1, &d.pack); glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
                 glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
             }
+            if (d.pixels) {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack); glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                d.pixels = nullptr;
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             g.copy_surface();
             g.pack_efb(g.copy_framebuffer, 0, 0, g.render_width, g.render_height);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack); glPixelStorei(GL_PACK_ALIGNMENT, 1);
