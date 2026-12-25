@@ -1,5 +1,5 @@
 #include "fiber.hpp"
-#include "tsan.hpp"
+#include "sanitizers.hpp"
 
 #include "starlet/os/host_allocation.hpp"
 
@@ -10,6 +10,9 @@
 
 #if STARLET_TSAN
 #include <sanitizer/tsan_interface.h>
+#endif
+#if STARLET_ASAN
+#include <sanitizer/asan_interface.h>
 #endif
 
 // starlet_fiber_switch(void** save, void* load) keeps the callee-saved registers on each stack.
@@ -184,6 +187,10 @@ void adopt_current(Context& context) {
 }
 
 void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void*), void* argument, const char* name) {
+#if STARLET_ASAN
+    // A reused stack keeps the poison of the ended thread's frames, which never returned.
+    __asan_unpoison_memory_region(stack, size);
+#endif
     auto top = (reinterpret_cast<std::uintptr_t>(stack) + size) & ~std::uintptr_t{15};
     auto entry_word = reinterpret_cast<std::uintptr_t>(entry);
     auto argument_word = reinterpret_cast<std::uintptr_t>(argument);

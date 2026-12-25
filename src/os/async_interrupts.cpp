@@ -1,7 +1,7 @@
 #include "async_interrupts.hpp"
 
 #include "fiber.hpp"
-#include "tsan.hpp"
+#include "sanitizers.hpp"
 #include "starlet/os/crash_report.hpp"
 #include "starlet/os/guest_cpu.hpp"
 #include "starlet/os/host_allocation.hpp"
