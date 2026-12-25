@@ -2835,6 +2835,7 @@ void queued_task_limit() {
         const std::size_t held = posted;
         gate.set_value();
         recording.get();
+        host.run([] {}); // The last task still uses the renderer after stop_submission returns.
         renderer->adopt_thread(); // Only the owner may destroy the renderer.
         renderer.reset();
         check(waited && held == limit && posted == 12, "recording waits at the queue limit");
