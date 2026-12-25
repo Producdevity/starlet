@@ -64,6 +64,13 @@ std::atomic<std::uint64_t> pending_since_ns{0};  // CLOCK_MONOTONIC; 0 while non
 std::unordered_map<OSThread*, Guest*> guests;
 int scheduler_disabled = 0;
 Guest interrupt_guest;
+struct WaitingSend {
+    OSMessageQueue* queue;
+    OSMessage message;
+};
+// Blocking sends of interrupt handlers to full queues, in order. A handler cannot sleep until there is room.
+std::deque<WaitingSend> waiting_sends;
+constexpr std::size_t maximum_waiting_sends = 1024;
 OSThread* last_guest = nullptr;
 OSSwitchThreadCallback switch_callback = nullptr;
 std::atomic<SwitchTrace> switch_trace{nullptr};
@@ -401,6 +408,20 @@ void wake_all(OSThreadQueue* queue) {
         thread->queue = nullptr;
         if (Guest* g = guest_of(thread)) make_ready(g);
     }
+}
+
+void put_message(OSMessageQueue* queue, OSMessage message) {
+    queue->msgArray[(queue->firstIndex + queue->usedCount) % queue->msgCount] = message;
+    ++queue->usedCount;
+}
+
+// Called when the queue has room for one message.
+void take_waiting_send(OSMessageQueue* queue) {
+    const auto found = std::find_if(waiting_sends.begin(), waiting_sends.end(),
+                                    [queue](const WaitingSend& send) { return send.queue == queue; });
+    if (found == waiting_sends.end()) return;
+    put_message(queue, found->message);
+    waiting_sends.erase(found);
 }
 
 void terminate(Guest* g, void* value) {
@@ -874,6 +895,11 @@ void OSWaitCond(OSCond* cond, OSMutex* mutex) {
 void OSSignalCond(OSCond* cond) { OSWakeupThread(&cond->queue); }
 
 void OSInitMessageQueue(OSMessageQueue* queue, OSMessage* msgArray, s32 msgCount) {
+    host_allocation_scope host_;
+    std::lock_guard<std::mutex> lock(scheduler);
+    waiting_sends.erase(std::remove_if(waiting_sends.begin(), waiting_sends.end(),
+                                       [queue](const WaitingSend& send) { return send.queue == queue; }),
+                        waiting_sends.end());
     init_queue(&queue->queueSend);
     init_queue(&queue->queueReceive);
     queue->msgArray = msgArray;
@@ -888,10 +914,13 @@ BOOL OSSendMessage(OSMessageQueue* queue, OSMessage msg, s32 flags) {
     while (queue->msgCount <= queue->usedCount) {
         if (!(flags & OS_MESSAGE_BLOCK)) return FALSE;
         require_guest("OSSendMessage");
+        if (in_interrupt() && waiting_sends.size() < maximum_waiting_sends) {
+            waiting_sends.push_back({queue, msg});
+            return TRUE;
+        }
         sleep_on(&queue->queueSend, lock);
     }
-    queue->msgArray[(queue->firstIndex + queue->usedCount) % queue->msgCount] = msg;
-    ++queue->usedCount;
+    put_message(queue, msg);
     wake_all(&queue->queueReceive);
     reschedule(lock, false);
     return TRUE;
@@ -924,6 +953,7 @@ BOOL OSReceiveMessage(OSMessageQueue* queue, OSMessage* msgPtr, s32 flags) {
     if (msgPtr) *msgPtr = queue->msgArray[queue->firstIndex];
     queue->firstIndex = (queue->firstIndex + 1) % queue->msgCount;
     --queue->usedCount;
+    if (!waiting_sends.empty()) take_waiting_send(queue);
     wake_all(&queue->queueSend);
     reschedule(lock, false);
     return TRUE;

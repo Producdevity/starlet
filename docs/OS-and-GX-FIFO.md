@@ -55,6 +55,8 @@ the CPU held and interrupts disabled.
 - The running thread takes them at its next checkpoint or OS call while it has interrupts enabled, as the
   console's CPU does. A thread they wake with a better priority runs before the interrupted one goes on.
 - While no thread runs, an interrupt thread (a fiber too) runs them.
+- A handler's blocking `OSSendMessage` to a full queue returns at once; the message enters the queue, in order, when a
+  receive makes room. The GPU's draw-sync tokens can arrive faster than on the console, before the reader has run.
 - `wait_for_interrupt` is for game loops that spin on a variable a handler sets (a retrace count): the console's
   CPU took the interrupt in the middle of the loop.
 - A guest thread waiting for the GPU thread (host transfers, `GXDrawDone`, peeks) takes pending interrupts during

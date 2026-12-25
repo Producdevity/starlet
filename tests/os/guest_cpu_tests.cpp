@@ -236,6 +236,63 @@ void preempting_messages() {
     expect(!overlap, "guest code never ran on two threads at once");
 }
 
+// Sunshine's draw-sync callback sends with OS_MESSAGE_BLOCK from the interrupt.
+int next_message = 0;
+bool in_order = true;
+
+void* read_in_order(void*) {
+    for (;;) {
+        OSMessage message;
+        OSReceiveMessage(&queue, &message, OS_MESSAGE_BLOCK);
+        if (!message) return nullptr;
+        in_order = in_order && message == reinterpret_cast<OSMessage>(std::uintptr_t(++shared));
+    }
+}
+
+void raise_message() {
+    std::thread([] {
+        starlet::os::raise_interrupt([] {
+            const OSMessage message = reinterpret_cast<OSMessage>(std::uintptr_t(++next_message));
+            expect(OSSendMessage(&queue, message, OS_MESSAGE_BLOCK), "a blocking send from a handler succeeds");
+        });
+    }).join();
+}
+
+// priority: the reader's. The interrupted thread has 16.
+void blocking_sends_from_handlers(OSPriority priority, bool one_at_a_time) {
+    OSInitMessageQueue(&queue, messages, 4);
+    shared = next_message = 0;
+    in_order = true;
+    OSCreateThread(&thread_a, read_in_order, nullptr, stack_a + sizeof stack_a, sizeof stack_a, priority, 0);
+    OSResumeThread(&thread_a);
+    if (one_at_a_time) {
+        for (int i = 0; i < 20; ++i) raise_message(), starlet::os::checkpoint();
+    } else {
+        const BOOL enabled = OSDisableInterrupts();
+        for (int i = 0; i < 20; ++i) raise_message();
+        OSRestoreInterrupts(enabled);
+    }
+    if (priority > 16) {
+        expect(shared == 0 && queue.usedCount == 4, "the reader has not run");
+        expect(!OSSendMessage(&queue, nullptr, OS_MESSAGE_NOBLOCK), "a full queue refuses a send that may not block");
+    }
+    OSSendMessage(&queue, nullptr, OS_MESSAGE_BLOCK);
+    OSJoinThread(&thread_a, nullptr);
+    expect(shared == 20 && in_order, "every message arrived once, in order");
+}
+
+void initialized_queue_is_empty() {
+    OSInitMessageQueue(&queue, messages, 4);
+    next_message = 0;
+    for (int i = 0; i < 6; ++i) raise_message(), starlet::os::checkpoint();
+    OSInitMessageQueue(&queue, messages, 4);
+    expect(!OSReceiveMessage(&queue, nullptr, OS_MESSAGE_NOBLOCK), "no message from before");
+    OSSendMessage(&queue, reinterpret_cast<OSMessage>(std::uintptr_t{9}), OS_MESSAGE_BLOCK);
+    OSMessage message = nullptr;
+    OSReceiveMessage(&queue, &message, OS_MESSAGE_BLOCK);
+    expect(message == reinterpret_cast<OSMessage>(std::uintptr_t{9}) && queue.usedCount == 0, "only the new message");
+}
+
 void* note_woken(void*) {
     trace += 'w';
     return nullptr;
@@ -426,6 +483,9 @@ int run_tests() {
     wait_for_interrupt();
     stacks_return();
     preempting_messages();
+    for (const OSPriority priority : {15, 20})
+        for (const bool one_at_a_time : {false, true}) blocking_sends_from_handlers(priority, one_at_a_time);
+    initialized_queue_is_empty();
     interrupts_in_place();
     switching();
     interrupts_wake_the_cpu();
