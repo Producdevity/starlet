@@ -4,6 +4,12 @@
 
 #include "starlet/sdk/os.h"
 
+#include "../../src/os/sanitizers.hpp"
+
+#if STARLET_ASAN
+#include <sanitizer/common_interface_defs.h>
+#endif
+
 #include <unistd.h>
 
 #include <cerrno>
@@ -139,11 +145,16 @@ bool within(int milliseconds) { return std::chrono::steady_clock::now() - armed 
 int saved_stderr = -1;
 std::FILE* captured = nullptr;
 
+std::string captured_stderr();
+
 void capture_stderr() {
     std::fflush(stderr);
     captured = std::tmpfile();
     saved_stderr = dup(STDERR_FILENO);
     if (captured && saved_stderr >= 0) dup2(fileno(captured), STDERR_FILENO);
+#if STARLET_ASAN
+    __sanitizer_set_death_callback([] { captured_stderr(); });
+#endif
 }
 
 std::string captured_stderr() {
@@ -156,6 +167,7 @@ std::string captured_stderr() {
     char buffer[4096];
     for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, captured)) > 0;) text.append(buffer, n);
     std::fclose(captured);
+    captured = nullptr;
     std::fputs(text.c_str(), stderr);
     return text;
 }
