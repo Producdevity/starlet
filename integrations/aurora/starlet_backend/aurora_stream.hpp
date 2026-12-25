@@ -65,6 +65,8 @@ private:
   bool vertex_size(std::uint8_t vat, std::size_t& size);
   bool aurora_command(std::size_t& pos);
   void set_array(unsigned slot_index, const void* pointer, std::uint32_t size, bool host_order);
+  // Frees the addresses of memory the stream no longer names.
+  void recycle_addresses();
   void load_texture(const std::uint8_t* payload);
   void load_tlut(const std::uint8_t* payload);
   void set_texture_image_pointer(const std::uint8_t* payload);
@@ -94,6 +96,9 @@ private:
   struct TextureSlot {
     std::array<std::uint8_t, 34> payload{};
     std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
+    // What the image address names.
+    const void* image = nullptr;
+    std::size_t image_size = 0;
     starlet::gx::TextureExtent extent{};
     std::uint64_t epoch = 0;
     std::uint8_t tlut_format = 0;

@@ -67,12 +67,18 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
     return static_cast<std::uint32_t>(p - arena_) + arena_bias_;
   }
   const auto found = named_.find(pointer);
-  if (found != named_.end()) {
+  // Memory that held a vertex array may hold a texture now.
+  if (found != named_.end() && !(aligned && (found->second & 31))) {
     auto& range = window_.at(found->second);
-    if (range.size < size) {
-      range.size = size;
+    if (range.size >= size) {
+      return found->second;
     }
-    return found->second;
+    // The next range starts behind it, unless it is the last.
+    if (found->second + range.size == next_ && size <= copies_start_ - found->second) {
+      range.size = size;
+      next_ = found->second + static_cast<std::uint32_t>(size);
+      return found->second;
+    }
   }
   static const bool trace = [] {
     const char* value = std::getenv("AURORA_STARLET_TRACE");
@@ -85,8 +91,11 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
   const std::uint32_t alignment = misaligned ? 0 : reinterpret_cast<std::uintptr_t>(pointer) & 31;
   std::uint32_t start = (next_ + 31) & ~31u;
   start += alignment;
-  if (size > window_end - start) {
+  if (start > copies_start_ || size > copies_start_ - start) {
     return 0;
+  }
+  if (found != named_.end()) {
+    ++epoch_; // The memory gets another address.
   }
   window_[start] = {p, size};
   named_[pointer] = start;
@@ -113,12 +122,14 @@ std::uint8_t* HostMemory::CopyStorage::data() const {
 }
 
 std::uint32_t HostMemory::reserve(std::size_t size) {
-  const std::uint32_t start = (next_ + 31) & ~31u;
-  if (size > window_end - start) {
+  if (size > copies_start_ - next_) {
     return 0;
   }
-  next_ = start + static_cast<std::uint32_t>(size);
-  return start;
+  const auto start = static_cast<std::uint32_t>(copies_start_ - size) & ~31u;
+  if (start < next_) {
+    return 0;
+  }
+  return copies_start_ = start;
 }
 
 HostMemory::CopyTarget HostMemory::copy_target(const void* pointer, std::size_t size) {
@@ -284,13 +295,20 @@ void HostMemory::reset_window() {
   ++epoch_;
   window_.clear();
   named_.clear();
-  next_ = window_base;
   if (region_) {
     window_[region_address_] = {region_, region_size_};
-    next_ = region_address_ + static_cast<std::uint32_t>(region_size_);
   }
+  next_ = window_start();
+  std::lock_guard<std::mutex> lock(mutex_);
   for (auto it = arrays_.begin(); it != arrays_.end();) {
-    it = it->first >= window_base ? arrays_.erase(it) : std::next(it);
+    it = it->first >= next_ ? arrays_.erase(it) : std::next(it);
+  }
+  for (auto it = arrays_by_pointer_.begin(); it != arrays_by_pointer_.end();) {
+    it = it->second >= next_ ? arrays_by_pointer_.erase(it) : std::next(it);
+  }
+  // The renderer takes an address and a generation it knows for the bytes it knows.
+  for (auto& [pointer, texture] : textures_) {
+    texture.generation = ++writes_;
   }
 }
 

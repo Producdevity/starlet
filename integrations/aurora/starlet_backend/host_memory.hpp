@@ -63,7 +63,10 @@ public:
   void set_snapshot_pool(const std::uint8_t* pool, std::size_t size) { pool_ = pool; pool_size_ = size; }
   // Null when the address is unmapped.
   std::uint8_t* pointer(std::uint32_t address, std::size_t size) const;
-  // Forgets addresses outside the arena; their pointers may be reused by new allocations.
+  // Whether a feed might run out of addresses for memory it names first.
+  bool window_nearly_full() const { return next_ - window_start() > (copies_start_ - window_start()) / 4 * 3; }
+  // Between feeds. Frees every address outside the arena but the copies' and the region's; registers
+  // that hold one must be written again.
   void reset_window();
   // Gives the range linear addresses, so pointers inside it need no registering. Once, before any
   // address() call names it.
@@ -103,7 +106,8 @@ private:
   const std::uint8_t* arena_;
   std::size_t arena_size_;
   std::uint32_t arena_bias_;
-  std::uint32_t next_ = window_base;
+  // Named memory takes addresses upwards, copies downwards from the end.
+  std::uint32_t next_ = window_base, copies_start_ = window_end;
   const std::uint8_t* region_ = nullptr;
   std::size_t region_size_ = 0;
   std::uint32_t region_address_ = 0;
@@ -145,6 +149,7 @@ private:
     std::uint8_t* data() const;
   };
   std::uint32_t reserve(std::size_t size);
+  std::uint32_t window_start() const { return region_ ? region_address_ + static_cast<std::uint32_t>(region_size_) : window_base; }
   std::unordered_map<const void*, CopyStorage> copy_targets_; // By destination pointer.
   std::map<std::uint32_t, const CopyStorage*> copy_addresses_;
 };

@@ -222,11 +222,35 @@ void AuroraStream::feed(const std::uint8_t* data, std::size_t size) {
     // what GXSetScissor and GXSetViewport add.
     write_bp(0x59000000u | 171u << 10 | 171u);
   }
+  if (memory_.window_nearly_full()) {
+    recycle_addresses();
+  }
   ++stats_.drains;
   ++stats_.decoder_feeds;
   const auto status = decoder_.feed({data, size});
   if (!status) {
     fail("decoder: " + status.message);
+  }
+}
+
+void AuroraStream::recycle_addresses() {
+  memory_.reset_window();
+  // Draws may still read what an earlier feed bound.
+  for (unsigned i = 0; i < array_slots_.size(); ++i) {
+    if (const auto slot = array_slots_[i]; slot.address) {
+      set_array(i, slot.pointer, slot.size, slot.host_order);
+    }
+  }
+  for (unsigned map = 0; map < texture_slots_.size(); ++map) {
+    auto& slot = texture_slots_[map];
+    const auto word = slot.writes[0];
+    if (!slot.image || decoder_.state().bp(static_cast<std::uint8_t>(word >> 24)) != (word & 0xffffff)) {
+      continue;
+    }
+    if (const auto address = memory_.address(slot.image, slot.image_size, true)) {
+      slot.writes[0] = (word & 0xff000000) | address >> 5;
+      write_bp(slot.writes[0]);
+    }
   }
 }
 
@@ -509,6 +533,8 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   }
   auto& slot = texture_slots_[map];
   slot.writes = {std::uint32_t{texture_register(0x94, 0xb4, map)} << 24 | address >> 5, 0};
+  slot.image = pointer;
+  slot.image_size = size;
   write_bp(slot.writes[0]);
   memory_.note_texture(pointer, size, be32(payload + 30));
   // Aurora's textures may pass GX's 1024 texels (a font's pages joined into one, for example), and
@@ -671,7 +697,8 @@ void AuroraStream::set_texture_image_pointer(const std::uint8_t* payload) {
   const auto width = (image & 1023) + 1, height = ((image >> 10) & 1023) + 1, format = (image >> 20) & 15;
   const bool mips = ((mode >> 5) & 3) != 0;
   const auto size = GXGetTexBufferSize(static_cast<u16>(width), static_cast<u16>(height), format, mips, 11);
-  texture_slots_[map].valid = false;
+  auto& slot = texture_slots_[map];
+  slot.valid = false;
   const auto address = memory_.address(pointer, size, true);
   if (!address || (address & 31)) {
     issues::report("texture image pointer not mapped: draws on this map sample the previous texture", &decoder_.state(),
@@ -679,7 +706,10 @@ void AuroraStream::set_texture_image_pointer(const std::uint8_t* payload) {
     ++stats_.unmapped;
     return;
   }
-  write_bp(std::uint32_t{texture_register(0x94, 0xb4, map)} << 24 | address >> 5);
+  slot.writes[0] = std::uint32_t{texture_register(0x94, 0xb4, map)} << 24 | address >> 5;
+  slot.image = pointer;
+  slot.image_size = size;
+  write_bp(slot.writes[0]);
   memory_.note_texture(pointer, size, 0);
 }
 
