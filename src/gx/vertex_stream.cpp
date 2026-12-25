@@ -200,6 +200,9 @@ struct Column {
     bool bounded = false;
     std::array<float, 6>* bounds = nullptr;
 };
+#if defined(__aarch64__)
+using UnalignedFloat [[gnu::aligned(1), gnu::may_alias]] = float;
+#endif
 // Components is 0 when only known at run time.
 template <unsigned IndexBytes, unsigned Format, unsigned Components>
 bool numbers_column(const Column& c) {
@@ -239,8 +242,8 @@ bool numbers_column(const Column& c) {
                 const auto values = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(halves))), scale);
                 first = std::min(first, relative); end = std::max(end, relative + in.element_bytes);
                 low = vminq_f32(low, values); high = vmaxq_f32(high, values);
-                vst1_f32(reinterpret_cast<float*>(target), vget_low_f32(values));
-                vst1q_lane_f32(reinterpret_cast<float*>(target) + 2, values, 2);
+                vst1_u8(target, vreinterpret_u8_f32(vget_low_f32(values)));
+                *reinterpret_cast<UnalignedFloat*>(target + 8) = vgetq_lane_f32(values, 2);
             }
             if (!c.bounded) { array.first = first; array.end = end; }
             if (c.bounds && start) {
