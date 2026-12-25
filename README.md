@@ -11,11 +11,11 @@ handhelds. It draws the console's graphics with OpenGL ES 3.1 and covers discs, 
 audio, controllers and the operating system calls. Decompilation ports link it directly;
 [gekko-recomp](https://github.com/Producdevity/gekko-recomp) uses it for recompiled games.
 
-It targets Mali-class GPUs, the SDL2 that ships with the firmware and devices with 1 GB of RAM.
+It is made for devices with a Mali GPU and 1 GB of RAM, and uses the firmware's SDL2.
 
 ## Modules
 
-Link only the ones a port needs. All are C++17.
+Link the ones a port needs. All are C++17.
 
 | Target | What it does | Docs |
 |--|--|--|
@@ -57,10 +57,10 @@ ctest --test-dir build
 | Option | Effect |
 |--|--|
 | `STARLET_GLES=ON` | Links the target's `libGLESv2`, for device builds |
-| `STARLET_GLES_INCLUDE_DIR` | Where the OpenGL ES 3.1 headers are; the renderer is only built when they are found |
+| `STARLET_GLES_INCLUDE_DIR` | Path of the OpenGL ES 3.1 headers. Without them the renderer is not built |
 | `STARLET_HOST=OFF` | Leaves out `starlet::host` |
-| `STARLET_SDL2_INCLUDE_DIR`, `STARLET_SDL2_LIBRARY` | Where SDL2 is; `starlet::host` is only built when it is found |
-| `STARLET_GX_TRACE=ON` | Adds the GX trace recorder to a port. `tools/replay-all.sh` replays the traces, see [Replay traces](docs/Replay-traces.md) |
+| `STARLET_SDL2_INCLUDE_DIR`, `STARLET_SDL2_LIBRARY` | Path of SDL2. Without it `starlet::host` is not built |
+| `STARLET_GX_TRACE=ON` | Adds the [GX trace recorder](docs/Replay-traces.md) to a port |
 
 ## Using Starlet in a port
 
@@ -71,14 +71,14 @@ target_link_libraries(port PRIVATE starlet::gx_gles starlet::card starlet::host)
 target_link_libraries(port-setup PRIVATE starlet::disc)
 ```
 
-- Graphics: feed the game's GX commands to a `Decoder` and give it a `MemoryReader` for the memory
-  they point to. See [GX model](docs/GX-model.md).
+- Graphics: pass the game's GX commands to a `Decoder`, with a `MemoryReader` for the memory they
+  point to. See [GX model](docs/GX-model.md).
 - First launch: describe the supported discs in a `starlet::disc::Game` and call `install()`. See
   [Discs and memory cards](docs/Discs-and-memory-cards.md).
 - Audio, controllers and exit: see [Host services](docs/Host-services.md).
 - Aurora projects: see [Aurora integration](docs/Aurora-integration.md).
 
-Starlet's tests are only built inside another project when `STARLET_TESTS` is set.
+Inside another project, Starlet's tests are built only with `STARLET_TESTS=ON`.
 
 ## Contributing
 
