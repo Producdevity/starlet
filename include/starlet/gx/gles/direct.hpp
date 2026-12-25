@@ -264,6 +264,8 @@ public:
     // already holds the copy's bytes (GlesRenderer::copy_texture_known); it is not stamped either.
     ResidentTarget resident_copy(const TextureCopy&, std::uint32_t token, std::uint8_t* destination, std::size_t capacity,
                                  std::uint64_t write_back = 0, bool landed = false);
+    // Whether token's resident copy and its memory both hold contents, the encoded bytes of a copy like this one.
+    bool holds_copy(const TextureCopy&, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const;
     // The written-back copy write_back at token, read back as RGBA8 texels (encoded: as its own
     // bytes): its bytes are stored outside its covered ranges as materializing would. False when
     // it is gone (replaced, released, materialized) or the game changed its memory first; nothing

@@ -1331,6 +1331,23 @@ void known_copies() {
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
     s=renderer.stats().direct;
     check(s.resident_hits==1 && s.materialized==0 && fake::read_pixels==reads+1,"the resident copy it replaced is dropped; lookups read memory");
+    EfbClear clear; clear.efb=p.efb; clear.rectangle={0,p.efb.height-4,16,4}; clear.color_write=clear.alpha_write=true; p.clear=clear;
+    const auto known=[&] { renderer.copy_texture_known(p,bytes.data(),bytes.size(),0x8000,contents.data()); renderer.wait_until_idle(); };
+    const auto draw=[&] { renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle(); };
+    known(); draw();
+    const auto rendered=renderer.stats().texture_copies;
+    check(renderer.stats().unchanged_copies==0 && renderer.stats().known_copies==3,"the first clearing copy of known bytes renders");
+    const auto clears=fake::clears;
+    known(); draw();
+    s=renderer.stats().direct;
+    check(renderer.stats().unchanged_copies==1 && renderer.stats().known_copies==4 && renderer.stats().texture_copies==rendered &&
+          fake::clears==clears+1 && s.resident_hits==3,"a copy that changes nothing only clears, and its texture is still sampled");
+    bytes[5]^=1; known();
+    check(renderer.stats().unchanged_copies==1 && renderer.stats().texture_copies==rendered+1 && bytes==contents,"it renders again over memory the game wrote");
+    contents[7]^=1; known();
+    check(renderer.stats().unchanged_copies==1 && renderer.stats().texture_copies==rendered+2 && bytes==contents,"it renders again with other contents");
+    p.format=9; known();
+    check(renderer.stats().unchanged_copies==1 && renderer.stats().texture_copies==rendered+3,"it renders again in another copy format");
     fake::map_pattern=false;
 }
 void z_texture_clear() {

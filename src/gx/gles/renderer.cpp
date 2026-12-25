@@ -2959,6 +2959,13 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
         return;
     }
     if (p.clear && !g.clear_matches(p)) throw std::invalid_argument("invalid texture-copy clear operation");
+    // Mali-G31 r20p0 lets about 20 passes be in flight, so a copy that changes nothing is not worth its own.
+    if (contents && g.direct->holds_copy(p, token, destination, contents)) {
+        clear_efb(*p.clear);
+        ++g.stats.known_copies;
+        ++g.stats.unchanged_copies;
+        return;
+    }
     try {
         if (!g.merges(p, token, required)) g.flush_copies();
         g.flush_direct();

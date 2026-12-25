@@ -2018,6 +2018,16 @@ struct GlesDirect::Impl {
         ++stats.resident_copies;
         return t;
     }
+    bool holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const {
+        const auto it = copies.find(token);
+        if (it == copies.end()) return false;
+        const auto& c = it->second;
+        const auto& q = c.plan;
+        return c.landed && c.expected && c.covered.empty() && c.destination == destination && p.width == q.width && p.height == q.height &&
+               p.format == q.format && p.stride == q.stride && p.rgba6 == q.rgba6 && p.half_scale == q.half_scale && p.depth == q.depth &&
+               p.luminance == q.luminance && std::memcmp(contents, c.expected->data(), c.bytes) == 0 &&
+               std::memcmp(contents, destination, c.bytes) == 0;
+    }
     GlesDirect::ResidentTarget target_of(int width, int height) {
         GLuint texture = 0, framebuffer = 0;
         for (auto it = spare_targets.begin(); it != spare_targets.end(); ++it)
@@ -3628,6 +3638,9 @@ void GlesDirect::invalidate(const void* data, std::size_t size) {
 GlesDirect::ResidentTarget GlesDirect::resident_copy(const TextureCopy& p, std::uint32_t token, std::uint8_t* destination, std::size_t capacity,
                                                      std::uint64_t write_back, bool landed) {
     return impl_->resident_copy(p, token, destination, capacity, write_back, landed);
+}
+bool GlesDirect::holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const {
+    return impl_->holds_copy(p, token, destination, contents);
 }
 bool GlesDirect::land_write_back(std::uint32_t token, std::uint64_t write_back, std::vector<std::uint8_t> texels, bool encoded) {
     return impl_->land_write_back(token, write_back, std::move(texels), encoded);

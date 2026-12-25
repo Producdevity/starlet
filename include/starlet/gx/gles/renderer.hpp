@@ -48,7 +48,8 @@ struct GlesStats {
     // Time for them: issuing the packing pass and readback on the GL thread, and copying the
     // mapped readback out on the owner thread (microseconds).
     std::uint64_t write_back_issue_us = 0, write_back_copy_us = 0;
-    std::uint64_t known_copies = 0;
+    // copy_texture_known calls, and those of them whose copy already held the bytes.
+    std::uint64_t known_copies = 0, unchanged_copies = 0;
     // Frames ended after skip_frame(), and those of them that rendered anyway.
     std::uint64_t skipped_frames = 0, skipped_frames_rendered = 0;
     TextureCacheStats capture_cache;

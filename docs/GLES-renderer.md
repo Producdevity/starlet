@@ -142,7 +142,8 @@ the default.
 - `copy_texture_known` takes a copy whose encoded bytes the caller computed: earlier write-backs into its memory
   land first, memory takes the contents at once, nothing is read back. A copy that leaves the EFB as it is renders
   nothing: resident copies of the range are dropped as by a host write. One that clears the EFB is kept resident
-  as well.
+  as well. When the resident copy at that address already holds the contents, only the clear runs
+  (`GlesStats::unchanged_copies`). Super Mario Sunshine copies up to five goop maps a frame that mostly stay the same.
 
 ### GPU residency
 
