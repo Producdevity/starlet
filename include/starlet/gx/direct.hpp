@@ -42,6 +42,7 @@ inline constexpr std::uint32_t batched_zero_alpha = 1, batched_vertex_fog = 2, b
 bool direct_program_state(const std::vector<std::uint32_t>& words, State&, VertexLayout&,
                           std::uint8_t* latched_normal = nullptr);
 
+// same_direct_program compares every field: add new ones there.
 struct DirectProgram {
     TransformPipeline transform;
     TevPipeline tev;
@@ -64,6 +65,8 @@ struct DirectProgramResult {
     std::shared_ptr<const DirectProgram> program;
     explicit operator bool() const { return static_cast<bool>(status); }
 };
+// Whether one program can stand for the other in every draw.
+bool same_direct_program(const DirectProgram&, const DirectProgram&);
 DirectProgramResult plan_direct_program(const State&, const VertexLayout&, FramebufferFetch, DirectShading = DirectShading::exact,
                                         bool batched = false, std::uint8_t latched_normal = 0, bool instanced = false,
                                         std::uint32_t batched_options = 0);

@@ -1,6 +1,8 @@
 #include "starlet/gx/direct.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <tuple>
 
 namespace starlet::gx {
 namespace {
@@ -212,6 +214,53 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
     if (rebuilt != words) return false;
     if (latched_normal) *latched_normal = static_cast<std::uint8_t>(latched);
     return true;
+}
+
+namespace {
+auto fields(const TransformChannel& c) {
+    return std::tie(c.enabled, c.material_vertex, c.ambient_vertex, c.light_mask, c.diffuse, c.attenuation);
+}
+auto fields(const TransformTexGen& t) {
+    return std::tie(t.type, t.source_row, t.input_abc1, t.projected, t.normalize, t.post_row, t.emboss_source, t.emboss_light);
+}
+auto fields(const TevKonstSelection& k) { return std::tie(k.kind, k.index, k.component); }
+template<class Input> auto fields(const TevEquation<Input>& e) {
+    return std::tie(e.inputs, e.operation, e.bias, e.scale, e.clamp, e.destination);
+}
+auto fields(const TevStage& s) {
+    return std::tuple_cat(fields(s.color), fields(s.alpha), fields(s.color_konst), fields(s.alpha_konst),
+                          std::tie(s.texture_swap, s.raster_swap, s.raster, s.texture_map, s.texture_coord, s.texture_enabled));
+}
+auto fields(const IndirectLookup& l) { return std::tie(l.map, l.coordinate, l.shift_s, l.shift_t); }
+auto fields(const IndirectStage& s) {
+    return std::tie(s.lookup, s.matrix, s.bias, s.wrap_s, s.wrap_t, s.format, s.lod_unmodified);
+}
+template<class T, std::size_t N> bool same(const std::array<T, N>& a, const std::array<T, N>& b, std::size_t count = N) {
+    return std::equal(a.begin(), a.begin() + count, b.begin(), [](const T& x, const T& y) { return fields(x) == fields(y); });
+}
+auto fields(const TransformPipeline& t) {
+    return std::tie(t.color_count, t.texgen_count, t.computed_colors, t.raster_colors, t.normal_components, t.vertex_colors,
+                    t.vertex_texcoords, t.orthographic, t.dual_texture, t.clipping_disabled, t.latched_normal);
+}
+auto fields(const TevPipeline& t) {
+    return std::tie(t.stage_count, t.alpha_compare, t.alpha_logic, t.z_texture_op, t.z_texture_type, t.disabled_texture);
+}
+auto fields(const PixelPlan& p) {
+    return std::tie(p.format, p.operation, p.source_factor, p.destination_factor, p.logic_operation, p.forced_alpha, p.color_write,
+                    p.alpha_write, p.dither, p.force_alpha);
+}
+auto fields(const DirectProgram& p) {
+    return std::tie(p.maps, p.mip_maps, p.rgba6, p.needs_fetch, p.early_depth, p.fast, p.constant_alpha, p.batched, p.batched_options,
+                    p.vertex_materials, p.instanced, p.affine, p.biased_maps, p.fog, p.z_texture.op, p.z_texture.type,
+                    p.z_texture.depth, p.indirect.lookup_mask, p.vertex, p.fragment);
+}
+} // namespace
+
+bool same_direct_program(const DirectProgram& a, const DirectProgram& b) {
+    return fields(a) == fields(b) && fields(a.transform) == fields(b.transform) && same(a.transform.channels, b.transform.channels) &&
+           same(a.transform.texgens, b.transform.texgens) && fields(a.tev) == fields(b.tev) &&
+           same(a.tev.stages, b.tev.stages, a.tev.stage_count) && same(a.indirect.lookups, b.indirect.lookups) &&
+           same(a.indirect.stages, b.indirect.stages, a.tev.stage_count) && fields(a.pixel) == fields(b.pixel);
 }
 
 DirectProgramResult plan_direct_program(const State& state, const VertexLayout& layout, FramebufferFetch fetch, DirectShading shading,

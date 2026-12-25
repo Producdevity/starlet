@@ -203,8 +203,8 @@ std::size_t palette_bytes(TextureFormat format) {
 
 struct GlesDirect::Impl {
     struct Program {
-        std::vector<std::uint32_t> words;
-        std::uint64_t hash = 0;
+        std::vector<std::uint32_t> words; // The first that asked for it.
+        std::uint64_t source_hash = 0;
         std::shared_ptr<const DirectProgram> plan;
         GLuint name = 0;
         std::array<Cached<TevSignedColor>, 4> registers{};
@@ -544,7 +544,8 @@ struct GlesDirect::Impl {
     std::chrono::steady_clock::time_point last_fallback{}; // GL thread: when its last link of an unready program ended.
     std::uint64_t gl_segments = 0; // GL thread.
     std::atomic<std::uint64_t> rejected_programs{0};
-    std::unordered_multimap<std::uint64_t, Program*> program_index;
+    struct ProgramWords { std::vector<std::uint32_t> words; Program* program; };
+    std::unordered_multimap<std::uint64_t, ProgramWords> program_index;
     std::vector<std::unique_ptr<Texture>> textures;
     std::unordered_multimap<std::uint64_t, Texture*> texture_index;
     std::vector<std::pair<std::uint32_t, GLuint>> samplers;
@@ -1045,7 +1046,7 @@ struct GlesDirect::Impl {
     }
     template<class Match> Program* find_program(std::uint64_t hash, Match matches) const {
         const auto range = program_index.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it) if (matches(it->second->words)) return it->second;
+        for (auto it = range.first; it != range.second; ++it) if (matches(it->second.words)) return it->second.program;
         return nullptr;
     }
     void use(Program& p) { p.used = ++sequence; p.segment = segment; }
@@ -1156,13 +1157,24 @@ struct GlesDirect::Impl {
         return true;
     }
     // The words come from the member words. Linked on the GL thread before its first draw.
+    // Words that differ only in registers the program ignores share one program.
     Program& create_program(std::uint64_t hash, std::shared_ptr<const DirectProgram> plan) {
-        auto entry = std::make_unique<Program>();
-        entry->words = words; entry->hash = hash; entry->plan = std::move(plan);
-        Program* found = entry.get();
-        programs.push_back(std::move(entry));
-        program_index.emplace(hash, found);
         ++stats.program_misses;
+        const auto source_hash = hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->vertex.data()), plan->vertex.size()) ^
+                                 hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->fragment.data()), plan->fragment.size());
+        const auto same = std::find_if(programs.begin(), programs.end(), [&](const auto& p) {
+            return p->source_hash == source_hash && same_direct_program(*p->plan, *plan); });
+        Program* found = same == programs.end() ? nullptr : same->get();
+        if (!found) {
+            auto entry = std::make_unique<Program>();
+            entry->words = words; entry->source_hash = source_hash; entry->plan = std::move(plan);
+            found = entry.get();
+            programs.push_back(std::move(entry));
+        }
+        if (program_index.size() >= limits.programs * 16)
+            for (auto it = program_index.begin(); it != program_index.end();)
+                it = it->second.words == it->second.program->words ? std::next(it) : program_index.erase(it);
+        program_index.emplace(hash, ProgramWords{words, found});
         use(*found);
         evict_programs(found);
         return *found;
@@ -1272,8 +1284,8 @@ struct GlesDirect::Impl {
             for (auto it = programs.begin(); it != programs.end(); ++it)
                 if (it->get() != keep && (*it)->segment != segment && (oldest == programs.end() || (*it)->used < (*oldest)->used)) oldest = it;
             if (oldest == programs.end()) return;
-            const auto range = program_index.equal_range((*oldest)->hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second == oldest->get()) { program_index.erase(it); break; }
+            for (auto it = program_index.begin(); it != program_index.end();)
+                it = it->second.program == oldest->get() ? program_index.erase(it) : std::next(it);
             for (auto& other : programs) {
                 if (other->batched == oldest->get()) other->batched = nullptr;
                 for (auto& variant : other->variants) if (variant == oldest->get()) variant = nullptr;

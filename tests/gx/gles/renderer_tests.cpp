@@ -614,6 +614,65 @@ void program_reuse_across_tev_colours() {
     f.bp(0xe2,0x010020);
     check(misses()==wide,"back in range reuses the first program");
 }
+void programs_shared_across_unused_registers() {
+    GlesLimits limits; limits.direct.shading=DirectShading::fast; limits.direct.programs=4;
+    GlesRenderer renderer(limits); Fixture f; const auto command=f.command();
+    const auto draw=[&]{renderer.draw_direct(f.decoder.state(),command,f.memory);renderer.wait_until_idle();return renderer.stats().direct;};
+    const auto first=draw();
+    for (unsigned value=1; value<100; ++value) { f.bp(0xd0,value); draw(); } // Stage 8's colour.
+    const auto shared=renderer.stats().direct;
+    check(shared.program_misses==first.program_misses+99 && shared.programs==first.programs,
+          "a TEV stage that is off does not make another program");
+    check(shared.program_link_us==first.program_link_us,"a shared program is linked once");
+    f.bp(0xc0,f.decoder.state().bp(0xc0)^1); check(draw().programs>first.programs,"a stage in use does");
+}
+GlesLimits batching_limits();
+void shared_program_eviction() {
+    auto limits=batching_limits(); limits.direct.programs=2;
+    GlesRenderer renderer(limits); Fixture f;
+    const auto quad=f.vertices;
+    for (unsigned n=1; n<17; ++n) f.vertices.insert(f.vertices.end(),quad.begin(),quad.end());
+    auto command=f.command();
+    const auto operations=f.decoder.state().bp(0xc0);
+    const auto draw=[&](unsigned operation,unsigned unused,bool batched=true) {
+        command.vertex_count=batched ? 4 : 68; // Draws over 64 vertices are not batched.
+        command.vertices={f.vertices.data(),command.vertex_count*32u};
+        f.bp(0xc0,operations^operation); f.bp(0xd0,unused); // Stage 8 is off.
+        for (float x : {0.0f,10.0f}) { f.f(3,x); renderer.draw_direct(f.decoder.state(),command,f.memory); }
+        renderer.wait_until_idle();
+        check(!fake::deleted_programs.count(fake::current_program),"a draw does not use a deleted program");
+        return renderer.stats().direct;
+    };
+    for (unsigned round=0; round<3; ++round) {
+        for (unsigned unused=1; unused<=4; ++unused) draw(0,unused);
+        const auto shared=renderer.stats().direct;
+        const auto deleted=fake::deleted_programs.size();
+        for (unsigned operation : {1u,2u,4u}) draw(operation,0);
+        check(fake::deleted_programs.size()>=deleted+2,"the shared program and its batched variant are evicted");
+        check(draw(0,2).program_misses>shared.program_misses,"words of an evicted program ask for it again");
+        for (unsigned unused : {4u,1u,3u}) draw(0,unused);
+        draw(0,1,false); draw(1,0,false); // Evicts only the batched variant.
+        for (unsigned unused : {1u,2u}) draw(0,unused);
+    }
+}
+void equal_glsl_with_other_plans() {
+    const auto plan=[](auto change) {
+        Fixture f; change(f);
+        return plan_direct_program(f.decoder.state(),f.command().layout,FramebufferFetch::none,DirectShading::fast).program;
+    };
+    const auto base=plan([](Fixture&){});
+    const auto separate=[&](const std::shared_ptr<const DirectProgram>& other) {
+        return other->vertex==base->vertex && other->fragment==base->fragment && !same_direct_program(*base,*other);
+    };
+    check(same_direct_program(*base,*plan([](Fixture&){})),"equal state plans the same program");
+    check(separate(plan([](Fixture& f){f.bp(0x83,0x20);})),"a mipmapped map keeps a program of its own");
+    check(separate(plan([](Fixture& f){f.xf(0x1005,1);})),"disabled clipping keeps a program of its own");
+    GlesRenderer renderer(batching_limits()); Fixture f; const auto command=f.command();
+    renderer.draw_direct(f.decoder.state(),command,f.memory);
+    const auto programs=renderer.stats().direct.programs;
+    f.xf(0x1005,1); renderer.draw_direct(f.decoder.state(),command,f.memory); renderer.wait_until_idle();
+    check(renderer.stats().direct.programs>programs,"the renderer does not share across such plans");
+}
 // GX blends colour with the TEV alpha and stores the constant alpha; a destination factor that
 // reads the TEV alpha needs an alpha-only pass for the constant.
 void constant_alpha_with_source_alpha_blend() {
@@ -3482,6 +3541,7 @@ int main() {
         rejected_program_skips_draws();
         unready_program_policy();
         program_reuse_across_tev_colours();
+        programs_shared_across_unused_registers(); shared_program_eviction(); equal_glsl_with_other_plans();
         program_follows_lod_bias();
         constant_alpha_with_source_alpha_blend();
         resident_copies(); resident_ia4_copies(); resident_copy_crops(); resident_copy_palettes(); resident_copy_extension(); strided_resident_copies(); composed_resident_copies(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
