@@ -319,7 +319,9 @@ Other GPUs and other Aurora games are untested.
   same pointer reuse it until a reported write reaches its bytes (compared against the live bytes
   once every 16 frames, against unreported writes), so a texture the game stopped rewriting costs one
   copy, not one per load. A texture rewritten more than four times, or a full pool (12 MiB), falls
-  back to one copy per load in the frame pool.
+  back to one copy per load in the frame pool. When the first EFB copy to a texture's memory comes
+  earlier in the same frame, the load is recorded before that copy has run, so the bridge remembers
+  which memory each texture copy came from and reads the EFB copy once the frame is decoded.
 - Write epoch. `HostMemory::write_epoch` sums the counters every generation derives from (write
   reports, array changes and hashes, window changes, feed starts). While it holds, the renderer keeps
   `array_view` results and does not revalidate resident geometry.
