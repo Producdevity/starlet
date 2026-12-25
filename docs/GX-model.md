@@ -103,7 +103,7 @@ A PC port's FIFO can carry the port's own commands: Aurora's opcode 0x50 names h
 
 ### Lines and points
 
-GX's setup unit draws lines and points as screen-aligned quads. `gx_line_point` expands eye-space stream records into triangle-list records. A point covers `size` pixels around its vertex with offsets S, T and S+T at its right, lower and lower-right corners. A line widens by `size` along the screen axis its slope is further from, and the side on the positive axis gets the S offset. BP 0x22 and the per-coordinate enables in BP 0x30 + 2n select the texture offsets. Primitives with a vertex on or behind the eye plane are dropped.
+GX's setup unit draws lines and points as screen-aligned quads. Each vertex may name its own position matrix; a texture matrix per vertex is refused. `gx_line_point` expands eye-space stream records into triangle-list records. A point covers `size` pixels around its vertex with offsets S, T and S+T at its right, lower and lower-right corners. A line widens by `size` along the screen axis its slope is further from, and the side on the positive axis gets the S offset. BP 0x22 and the per-coordinate enables in BP 0x30 + 2n select the texture offsets. Primitives with a vertex on or behind the eye plane are dropped.
 
 ## TEV
 

@@ -2809,7 +2809,12 @@ struct GlesDirect::Impl {
     bool draw_batched(Program& base, const State& state, const Draw& draw, MemoryReader& memory, TextureCmprModel cmpr) {
         const auto format = stream_format(draw.layout);
         const bool expanded = line_point(draw);
-        if (draw.merged() || (!expanded && draw.vertex_count > 64) || format.matrices) return false;
+        if (draw.merged() || (!expanded && draw.vertex_count > 64)) return false;
+        if (format.matrices) {
+            if (!expanded) return false;
+            const auto& indices = draw.layout.matrix_indices;
+            for (unsigned i = 0; i < base.plan->transform.texgen_count; ++i) if (indices[1 + i]) return false;
+        }
         const unsigned pn = state.matrix_index(0);
         if (pn > 61) return false;
         const auto& transform = base.plan->transform;
@@ -2849,6 +2854,7 @@ struct GlesDirect::Impl {
         const auto materials = p->plan->vertex_materials;
         auto batched = format;
         batched.normal_vectors = 0;
+        batched.matrices = false;
         if (materials) batched.colors = 3;
         batched.registers = true;
         batched.stride = static_cast<std::uint16_t>(batched.texcoord_offset(8) + 32);
@@ -2876,7 +2882,8 @@ struct GlesDirect::Impl {
         static_assert(sizeof registers == 32, "four signed RGBA registers");
         float m[12];
         std::memcpy(m, state.xf_data() + pn * 4, sizeof m);
-        const StreamEyeTransform eye_transform(m);
+        StreamEyeTransform eye_transform(m);
+        unsigned row = pn;
         std::array<float, 6> eye_bounds{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
         static const bool verify_eye = std::getenv("STARLET_VERIFY_STREAM") != nullptr;
         auto& target = expanded ? expansion : vertices;
@@ -2891,6 +2898,11 @@ struct GlesDirect::Impl {
             const auto* in = batch_vertices.data() + std::size_t{v} * format.stride;
             float position[3];
             std::memcpy(position, in, sizeof position);
+            if (const unsigned index = format.matrices ? in[format.matrix_offset()] & 63u : row; index != row) {
+                row = index;
+                std::memcpy(m, state.xf_data() + row * 4, sizeof m);
+                eye_transform = StreamEyeTransform(m);
+            }
             float eye[3];
             eye_transform.apply(position, eye);
             if (verify_eye) {
@@ -2968,7 +2980,7 @@ struct GlesDirect::Impl {
         auto& p = program(state, draw);
         if (line_point(draw)) {
             if (!p.batchable || !draw_batched(p, state, draw, memory, cmpr))
-                throw std::runtime_error("GX lines and points need a fast unlit program without per-vertex matrices");
+                throw std::runtime_error("GX lines and points need a fast unlit program without per-vertex texture matrices");
             return;
         }
         if (p.batchable && draw_batched(p, state, draw, memory, cmpr)) return;

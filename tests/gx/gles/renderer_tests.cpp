@@ -878,8 +878,6 @@ void resident_copies() {
     renderer.draw_direct(f.decoder.state(),flat,f.memory);
     check(renderer.stats().direct.zero_area==zero+1,"byte-identical vertices are zero-area draws");
 }
-<<<<<<< ours
-=======
 // A lookup of the copy's top rows with its stride: texel (x, y) is the copy's texel (x, y).
 // Luigi's Mansion samples the shower curtain's shadow, an IA4 copy, in every frame of the upstairs bathroom.
 void resident_ia4_copies() {
@@ -907,7 +905,6 @@ void resident_ia4_copies() {
         check(s.resident_composed==1 && s.materialized==0 && fake::read_pixels==reads,"IA4 copies side by side are composed on the GPU");
     }
 }
->>>>>>> theirs
 void resident_copy_crops() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -2204,6 +2201,38 @@ void direct_full_matrix_block() {
     }
     check(format.matrices && words, "each vertex names its normal matrix by its full-form row");
 }
+void direct_lines_with_vertex_matrices() {
+    GlesRenderer renderer(batching_limits()); Fixture f;
+    f.cp(0x50, 1u | (1u << 9) | (1u << 13));
+    f.f(3 * 4 + 3, 10.0f); // Row 3's matrix moves x by 10.
+    for (unsigned k = 0; k < 3; ++k) f.f((3 + k) * 4 + k, 1.0f);
+    f.bp(0x22, 12); // Two pixels wide.
+    std::vector<std::uint8_t> with;
+    for (unsigned v = 0; v < 3; ++v) {
+        with.push_back(v == 1 ? 3 : 0);
+        with.insert(with.end(), f.vertices.begin() + v * 32, f.vertices.begin() + v * 32 + 32);
+    }
+    f.vertices = std::move(with);
+    auto strip = f.command(); strip.primitive = 0xb0; strip.vertex_count = 3;
+    renderer.draw_direct(f.decoder.state(), strip, f.memory); renderer.wait_until_idle();
+    const std::size_t stride = 64;
+    check(renderer.stats().direct.batched_draws == 1 && fake::submitted_vertices.size() >= 8 * stride && fake::element_bytes == 12 * 4,
+          "a line strip of three vertices draws two quads");
+    const float expected[8][2] = {{100, 99}, {100, 101}, {310, 101}, {310, 99}, {309, 100}, {311, 100}, {301, 200}, {299, 200}};
+    for (unsigned v = 0; v < 8; ++v) {
+        float at[2]; std::memcpy(at, fake::submitted_vertices.data() + v * stride, sizeof at);
+        check(std::fabs(at[0] - expected[v][0]) < 1e-3f && std::fabs(at[1] - expected[v][1]) < 1e-3f, "each line vertex uses its own matrix");
+    }
+    f.cp(0x50, 1u | (1u << 1) | (1u << 9) | (1u << 13));
+    with.clear();
+    for (unsigned v = 0; v < 3; ++v) {
+        with.push_back(0); with.push_back(60);
+        with.insert(with.end(), f.vertices.begin() + v * 33 + 1, f.vertices.begin() + v * 33 + 33);
+    }
+    f.vertices = std::move(with);
+    strip = f.command(); strip.primitive = 0xb0; strip.vertex_count = 3;
+    rejects([&] { renderer.draw_direct(f.decoder.state(), strip, f.memory); }, "lines with a texture matrix per vertex are refused");
+}
 // Of the programs compiled since sources; vertex picks the vertex source.
 std::string last_batched_fragment(std::size_t sources, bool vertex = false) {
     std::string found;
@@ -3463,6 +3492,7 @@ int main() {
         unchanged_registers_keep_the_state();
         state_equality_ignores_padding();
         direct_full_matrix_block();
+        direct_lines_with_vertex_matrices();
         direct_batched_zero_alpha();
         direct_batched_vertex_fog();
         direct_clip_culling();
