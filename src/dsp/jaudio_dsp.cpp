@@ -80,6 +80,7 @@ constexpr u16 kGalaxyPositionalDestinations[8] = {
 };
 
 // 40-bit accumulators are kept sign-extended.
+inline s64 shl(s64 v, int bits) { return static_cast<s64>(static_cast<u64>(v) << bits); }
 inline s64 wrap40(s64 v) { return static_cast<s64>(static_cast<u64>(v) << 24) >> 24; }
 // Middle word as the register holds it.
 inline s16 mid(s64 acc) { return static_cast<s16>(static_cast<u16>(static_cast<u64>(acc) >> 16)); }
@@ -421,7 +422,7 @@ JaudioDsp::u32 JaudioDsp::capture(u16 src) {
 JaudioDsp::s16 JaudioDsp::record(u32 samples, u16 dst, s16 gain, s32 delta) {
     if (gain == 0 && delta == 0) return gain;
     job_->mixes.push_back({samples, dst, gain, delta});
-    return mid_sat(wrap40((s64(gain) << 16) + 32 * s64(delta)));
+    return mid_sat(wrap40(shl(gain, 16) + 32 * s64(delta)));
 }
 
 // The middle word of (acc << 16) plus the rounded product, which depends only on the product's low 32
@@ -469,7 +470,7 @@ static constexpr u8 kRampSteps[kBlock] = {
 static s64 ramp(s16 gain, s32 delta, s16* k) {
     const u32 g = static_cast<u32>(s32(gain)) << 16, d = static_cast<u32>(delta);
     for (int n = 0; n < kBlock; ++n) k[n] = static_cast<s16>((g + kRampSteps[n] * d) >> 16);
-    return (s64(gain) << 16) + 32 * s64(delta);
+    return shl(gain, 16) + 32 * s64(delta);
 }
 // dst += gain * src / 65536, saturated; delta is 16.16. Returns the last gain.
 JaudioDsp::s16 JaudioDsp::mix_ramp(u16 src, u16 dst, s16 gain, s32 delta) {
@@ -478,7 +479,7 @@ JaudioDsp::s16 JaudioDsp::mix_ramp(u16 src, u16 dst, s16 gain, s32 delta) {
     if (gain == 0 && delta == 0) return gain;
     s16 k[kBlock];
     const s64 g = ramp(gain, delta, k);
-    for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat((s64(rs(dst + n)) << 16) + s64(k[n]) * rs(src + n)));
+    for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat(shl(rs(dst + n), 16) + s64(k[n]) * rs(src + n)));
     return mid_sat(g);
 }
 // `in` may point into data memory, so it is read as the mix proceeds.
@@ -508,7 +509,7 @@ JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delt
 #endif
     s16 k[kBlock];
     const s64 g = ramp(gain, delta, k);
-    for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat((s64(rs(dst + n)) << 16) + s64(k[n]) * in[n]));
+    for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat(shl(rs(dst + n), 16) + s64(k[n]) * in[n]));
     return mid_sat(g);
 }
 // The microcode's mid_sat((x * level) << 4) is (x * level) >> 12 clamped to 16 bits. The product fits
@@ -516,7 +517,7 @@ JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delt
 void JaudioDsp::master_gain(u16 bus) {
     u16* out = words(bus, kBlock);
     if (!out) {
-        for (int n = 0; n < kBlock; ++n) ws(bus + n, mid_sat(wrap40((s64(rs(bus + n)) * master_gain_) << 4)));
+        for (int n = 0; n < kBlock; ++n) ws(bus + n, mid_sat(wrap40(shl(s64(rs(bus + n)) * master_gain_, 4))));
         return;
     }
     const s32 level = master_gain_;
@@ -645,25 +646,25 @@ void JaudioDsp::update_patterns() {
         p = s64(mid(acc1)) * ax0h;
         ax0h = rs(rd++);
         ws(wr++, mid(acc0));
-        acc1 = s64(ax0h) << 16;
+        acc1 = shl(ax0h, 16);
         acc1 = wrap40(acc1 + p);
         p = s64(mid(acc0)) * ax0h;
         ax0h = rs(rd++);
-        acc1 = wrap40(acc1 << 1);
+        acc1 = wrap40(shl(acc1, 1));
         ws(wr++, mid(acc1));
-        acc0 = s64(ax0h) << 16;
+        acc0 = shl(ax0h, 16);
     }
     // A ramp whose slope and direction come from the pattern's last two words.
     s16 h = rs(PATTERN_3 + 62), l = rs(PATTERN_3 + 63);
     acc1 = wrap40(static_cast<s64>((static_cast<u64>(acc1) & ~u64(0xFFFF0000)) | (u64(u16(l)) << 16)));
     p = s64(l) * h;
-    acc0 = wrap40(round_mid(p) + (s64(h) << 16));
+    acc0 = wrap40(round_mid(p) + shl(h, 16));
     s16 step = static_cast<s16>((u16(mid(acc0)) & 0x1FF) | 0x2000);
     if (acc1 > 0) step = static_cast<s16>(-step);
-    acc1 = wrap40(acc1 + (s64(step) << 16));
+    acc1 = wrap40(acc1 + shl(step, 16));
     for (int i = 0; i < 64; ++i) {
         ws(PATTERN_3 + i, mid(acc1));
-        acc1 = wrap40(acc1 + (s64(step) << 16));
+        acc1 = wrap40(acc1 + shl(step, 16));
     }
 }
 
@@ -810,7 +811,7 @@ void JaudioDsp::decode_afc(u32 dst) {
     s64 last_raw = rs(V_AFC_NEWER), last = last_raw, before = rs(V_AFC_OLDER);
     u16 out[16];
     for (int k = 0; k < 16; ++k) {
-        const s64 sum = ((s64(residual[k]) << 16) >> shift) + c1 * last_raw + c2 * before;
+        const s64 sum = (shl(residual[k], 16) >> shift) + c1 * last_raw + c2 * before;
         const s64 v = sum >> 11;
         const s16 sample = static_cast<s16>(std::clamp<s64>(v, -0x8000, 0x7FFF));
         out[k] = static_cast<u16>(sample);
@@ -1034,12 +1035,12 @@ void JaudioDsp::afc_later(u16 n) {
     if (m_[V_DONE]) return silence();
     for (int guard = 0; guard < 4096; ++guard) {
         const s16 buffered = rs(V_AFC_COUNT);
-        if (want <= (s64(buffered) << 16)) {
+        if (want <= shl(buffered, 16)) {
             copy_afc_buffered();
             ws(V_AFC_COUNT, mid((s64(u16(buffered)) << 16) - want));
             return;
         }
-        want = wrap40(want - (s64(buffered) << 16));
+        want = wrap40(want - shl(buffered, 16));
         copy_afc_buffered();
         if (m_[V_REMAINING] == 0 && (s64(m_[V_REMAINING + 1]) << 16) < want) {
             const s64 rest = s64(m_[V_REMAINING + 1]) << 16;
@@ -1407,7 +1408,7 @@ void JaudioDsp::filter_voice() {
         for (int n = 0; n < kBlock; ++n) {
             s16 x = rs(VOICE_OUT + n);
             s16 d = static_cast<s16>(x - x_prev);
-            y = mid_sat(((2 * s64(d) * k) << 8) + (s64(y) << 16));
+            y = mid_sat(shl(2 * s64(d) * k, 8) + shl(y, 16));
             ws(VOICE_OUT + n, y);
             x_prev = x;
         }
@@ -1463,11 +1464,11 @@ void JaudioDsp::mix_sends() {
         u16 send = static_cast<u16>(V_SENDS + k * 4);
         u16 bus = m_[send];
         s16 target = rs(send + 1), current = rs(send + 2);
-        s32 delta = static_cast<s32>((s64(target - current) << 16) >> 5);
+        s32 delta = static_cast<s32>(shl(target - current, 16) >> 5);
         u16 word = m_[send + 3];
         u16 delay = word & 0xFF;
         u16 wanted = (word & 0x8000) ? (0xFF00 | (word >> 8)) : (word >> 8);
-        if (wanted != delay) ws(send + 3, mid_sat((s64(s16(word)) + (wanted > delay ? 1 : -1)) << 16));
+        if (wanted != delay) ws(send + 3, mid_sat(shl(s64(s16(word)) + (wanted > delay ? 1 : -1), 16)));
         if (bus) current = mix(static_cast<u16>(filtered_ - delay), bus, current, delta);
         ws(send + 2, current);
     }
@@ -1497,7 +1498,7 @@ void JaudioDsp::mix_positional() {
     s16 fx_current = mid_sat(2 * s64(fx) * current);
     s16 target = rs(V_AM_TARGET);
     ws(V_AM_CURRENT, target);
-    s16 delta = mid_sat((s64(target) - current) << 16);
+    s16 delta = mid_sat(shl(s64(target) - current, 16));
     s16 gain[8], step[8];
     for (int i = 0; i < 4; ++i) {
         gain[i] = mid_sat(k * g[i] * current);
@@ -1512,7 +1513,7 @@ void JaudioDsp::mix_positional() {
     const u32 samples = job_ ? capture(filtered_) : 0;
     const u16* destinations = galaxy_mix() ? kGalaxyPositionalDestinations : kPositionalDestinations;
     for (int i = 0; i < 8; ++i) {
-        const s32 delta = static_cast<s32>((s64(step[i]) << 16) >> 5);
+        const s32 delta = static_cast<s32>(shl(step[i], 16) >> 5);
         if (job_) record(samples, destinations[i], gain[i], delta);
         else mix_ramp(filtered_, destinations[i], gain[i], delta);
     }

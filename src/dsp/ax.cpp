@@ -101,6 +101,7 @@ u16 mixer_index(const u16 (&table)[n], u16 routine) {
     return n;
 }
 
+s64 shl(s64 v, int bits) { return static_cast<s64>(static_cast<u64>(v) << bits); }
 s64 wrap40(s64 v) { return static_cast<s64>(static_cast<u64>(v) << 24) >> 24; }
 s32 hilo(u16 hi, u16 lo) { return static_cast<s32>((static_cast<u32>(hi) << 16) | lo); }
 
@@ -351,7 +352,7 @@ private:
         u32 offset;
         if (triggered) {
             offset = static_cast<u32>(dram_[kCompressorFrames]) * 0x140;
-            dram_[kCompressorFrames] = mid40(static_cast<s64>(static_cast<s16>(next_word())) << 16);
+            dram_[kCompressorFrames] = mid40(shl(static_cast<s16>(next_word()), 16));
         } else {
             const u16 frames = dram_[kCompressorFrames];
             if (frames == 0) {
@@ -359,7 +360,7 @@ private:
                 dram_[kCompressorList] = ar0_;
                 return;
             }
-            const u16 left = mid40((static_cast<s64>(static_cast<s16>(frames)) << 16) - 1);
+            const u16 left = mid40(shl(static_cast<s16>(frames), 16) - 1);
             dram_[kCompressorFrames] = left;
             offset = static_cast<u32>(left) * 0x140 + kAttackFrames * 0x140;
             next_word();
@@ -390,8 +391,8 @@ private:
                 const int k = ms * 32 + i;
                 const s64 r = hilo(dram_[0x140 + k * 2], dram_[0x140 + k * 2 + 1]);
                 const s64 l = hilo(dram_[k * 2], dram_[k * 2 + 1]);
-                dram_[stage + i * 2] = mid40(r << 16);
-                dram_[stage + i * 2 + 1] = mid40(l << 16);
+                dram_[stage + i * 2] = mid40(shl(r, 16));
+                dram_[stage + i * 2 + 1] = mid40(shl(l, 16));
             }
             dma_out(stage, out, 0x80, DmaData::output);
             out += 0x80;
@@ -496,12 +497,12 @@ private:
     }
 
     u16 itd_step(u16 shift_field, u16 target_field) {
-        s64 shift = static_cast<s64>(static_cast<s16>(dram_[shift_field])) << 16;
-        const s64 target = static_cast<s64>(static_cast<s16>(dram_[target_field])) << 16;
+        s64 shift = shl(static_cast<s16>(dram_[shift_field]), 16);
+        const s64 target = shl(static_cast<s16>(dram_[target_field]), 16);
         if (shift > target) shift -= 0x10000;
         else if (shift < target) shift += 0x10000;
         dram_[shift_field] = mid40(shift);
-        const s64 base = (static_cast<s64>(static_cast<s16>(dram_[kInMono])) << 16) - (s64(32) << 16);
+        const s64 base = shl(static_cast<s16>(dram_[kInMono]), 16) - (s64(32) << 16);
         return mid40(wrap40(shift + base));
     }
 
@@ -557,7 +558,7 @@ private:
         const s64 ratio = hilo(dram_[kPbSrcRatio], dram_[kPbSrcRatio + 1]);
         const u16 frac = dram_[kPbSrcFrac];
         for (int k = 0; k < 4; ++k) dram_[kScratch + k] = dram_[kPbLastSamples + k];
-        const u64 total = static_cast<u64>(wrap40((ratio << 5) + frac)) & 0xFFFFFFFFFFull;
+        const u64 total = static_cast<u64>(wrap40(shl(ratio, 5) + frac)) & 0xFFFFFFFFFFull;
         const s64 t = static_cast<s64>(total >> 2);
         const u16 groups = static_cast<u16>(t >> 16);
         const u16 rest = static_cast<u16>(((t & 0xFFFF) << 2) >> 16);
@@ -598,7 +599,7 @@ private:
         const s64 ratio = hilo(dram_[kPbSrcRatio], dram_[kPbSrcRatio + 1]);
         const u16 frac = dram_[kPbSrcFrac];
         for (int k = 0; k < 4; ++k) dram_[kScratch + k] = dram_[kPbLastSamples + k];
-        s64 acc1 = static_cast<s64>((static_cast<u64>(wrap40((ratio << 5) + frac)) & 0xFFFFFFFFFFull) >> 2);
+        s64 acc1 = static_cast<s64>((static_cast<u64>(wrap40(shl(ratio, 5) + frac)) & 0xFFFFFFFFFFull) >> 2);
         u16 first, loops, tail;
         if (static_cast<u16>(acc1 >> 16) == 0) {
             loops = 0;
@@ -625,8 +626,7 @@ private:
         };
         const auto entry = [&](u16 at) {
             s0 = rd(at);
-            const s64 diff = (static_cast<s64>(static_cast<s16>(rd(at + 1))) << 16) -
-                             (static_cast<s64>(static_cast<s16>(s0)) << 16);
+            const s64 diff = shl(static_cast<s16>(rd(at + 1)), 16) - shl(static_cast<s16>(s0), 16);
             return mid40(diff);
         };
         for (u16 k = 0; k < first; ++k) wr(ar0++, sample());
@@ -653,7 +653,7 @@ private:
         for (int k = 0; k < 32; ++k) {
             const s64 diff = static_cast<s16>(rd(kSrcTable + k * 3));
             const s64 f = rd(kSrcTable + k * 3 + 1);
-            const s64 base = static_cast<s64>(static_cast<s16>(rd(kSrcTable + k * 3 + 2))) << 16;
+            const s64 base = shl(static_cast<s16>(rd(kSrcTable + k * 3 + 2)), 16);
             wr(out++, mid40(rounded_product(f * diff) + base));
         }
         dram_[kSrcOut] = out;
@@ -666,7 +666,7 @@ private:
         const u16 frac = dram_[kPbSrcFrac];
         dram_[kScratch] = dram_[kPbLastSamples + 2];
         dram_[kScratch + 1] = dram_[kPbLastSamples + 3];
-        const s64 t = static_cast<s64>((static_cast<u64>(wrap40((ratio << 5) + frac)) & 0xFFFFFFFFFFull) >> 2);
+        const s64 t = static_cast<s64>((static_cast<u64>(wrap40(shl(ratio, 5) + frac)) & 0xFFFFFFFFFFull) >> 2);
         const u16 groups = static_cast<u16>(t >> 16);
         const u16 rest = static_cast<u16>(((t & 0xFFFF) << 2) >> 16);
         u16 tail = static_cast<u16>(-(wrap40(t - (s64(32) << 16)) >> 16));
@@ -694,8 +694,8 @@ private:
         for (int k = 0; k < 32; ++k) {
             const u16 p = rd(kSrcTable + k * 2);
             const s64 f = rd(kSrcTable + k * 2 + 1);
-            const s64 before = static_cast<s64>(static_cast<s16>(rd(p - 1))) << 16;
-            const s64 diff = static_cast<s16>(mid40((static_cast<s64>(static_cast<s16>(rd(p))) << 16) - before));
+            const s64 before = shl(static_cast<s16>(rd(p - 1)), 16);
+            const s64 diff = static_cast<s16>(mid40(shl(static_cast<s16>(rd(p)), 16) - before));
             wr(out++, mid40(rounded_product(f * diff) + before));
         }
         dram_[kSrcOut] = out;
@@ -768,7 +768,7 @@ private:
             const s64 v = ramp ? dram_[kScratch + i] : vol;
             prod = static_cast<s64>(static_cast<s16>(rd(in + i))) * v * 2;
             const s64 b = hilo(rd(bus + i * 2), rd(bus + i * 2 + 1));
-            const s64 r = wrap40(wrap40(b << 16) + prod) >> 16;
+            const s64 r = wrap40(wrap40(shl(b, 16)) + prod) >> 16;
             wr(bus + i * 2, static_cast<u16>(r >> 16));
             wr(bus + i * 2 + 1, static_cast<u16>(r));
         }
