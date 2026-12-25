@@ -40,6 +40,7 @@ struct GlesStats {
     std::uint64_t peeks = 0, live_peeks = 0, peek_waits = 0, refused_snapshots = 0, region_misses = 0;
     // EFB attachments invalidated before a copy whose clear rewrites them.
     std::uint64_t invalidations = 0;
+    std::uint64_t render_passes = 0, pass_switches_avoided = 0;
     // Resident texture copies rendered in the pass of the copy before them.
     std::uint64_t merged_copies = 0;
     // Resident copies into write_back ranges: written to memory, dropped (released, materialized

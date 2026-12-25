@@ -77,7 +77,7 @@ extern std::vector<GLuint> blit_targets, array_targets;
 extern unsigned draws_at_blit;
 extern unsigned clears_at_blit;
 extern std::map<GLuint, std::array<GLint, 4>> swizzles;
-extern GLuint copy_source, copy_texture, array_framebuffer, draw_texture;
+extern GLuint copy_source, copy_texture, array_framebuffer, element_framebuffer, draw_texture;
 extern std::vector<std::pair<GLuint, std::array<GLint, 4>>> array_draws;
 extern std::array<GLint, 4> copy_rect;
 extern GLint draw_buffer_limit;
@@ -435,6 +435,24 @@ void waiting_clears() {
     const auto draws=fake::draws;
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
     check(fake::clears==before+2 && fake::draws==draws+1,"the EFB's clear runs before the next draw into it");
+}
+void segments_after_a_clear() {
+    GlesRenderer renderer; Fixture f; f.bp(0x43, 1); f.bp(0x41, 0x18);
+    const auto drawn_into = [&](bool depth) {
+        f.bp(0x40, depth ? 0x17 : 0);
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+        renderer.peek_color(0, 0);
+        return fake::element_framebuffer;
+    };
+    const auto full = drawn_into(true), color = drawn_into(false);
+    check(full != color, "a depth-free segment that starts a pass leaves depth alone");
+    EfbClear clear; clear.rectangle = {0, 0, 640, 456}; clear.rgba6 = clear.color_write = clear.alpha_write = clear.depth_write = true;
+    renderer.clear_efb(clear);
+    auto before = renderer.stats();
+    check(drawn_into(false) == full, "a depth-free segment stays in the pass of the clear before it");
+    auto after = renderer.stats();
+    check(after.render_passes == before.render_passes + 1 && after.pass_switches_avoided == before.pass_switches_avoided + 1, "one pass for both, counted as a switch avoided");
+    check(drawn_into(false) == color, "a peek between them ends that pass");
 }
 void efb_layout_boundary() {
     GlesLimits limits; limits.efb = EfbLayout{480};
@@ -3097,6 +3115,15 @@ void region_snapshots() {
     fake::map_pattern = false; fake::read_pattern_row = 0;
     renderer.release_snapshots();
 }
+void unread_snapshot_targets() {
+    GlesRenderer renderer(batching_limits()); Fixture f;
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+    const auto invalidated = fake::invalidated.size();
+    renderer.wait_snapshot(renderer.snapshot_efb());
+    check(fake::invalidated.size() == invalidated + 1 && fake::invalidated_framebuffers.back() == fake::array_framebuffer,
+          "a snapshot does not load what its target held");
+    renderer.release_snapshots();
+}
 void host_bloom() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast;
     GlesRenderer renderer(limits);
@@ -3590,7 +3617,7 @@ int main() {
         partial_depth_reads();
         exact_snapshots();
         frames_in_flight(); skipped_frames();
-        region_snapshots(); panfrost_readback(); idle_snapshot_publication();
+        region_snapshots(); unread_snapshot_targets(); segments_after_a_clear(); panfrost_readback(); idle_snapshot_publication();
         texture_generations();
         present_mapping(); no_blits_on_the_frame_path();
         std::cout << "GLES dispatch boundary tests passed (not GPU rendering proof)\n";

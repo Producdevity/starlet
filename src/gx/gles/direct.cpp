@@ -531,6 +531,8 @@ struct GlesDirect::Impl {
     GlesDirectLimits limits;
     FramebufferFetch fetch;
     Target target;
+    gl::RenderPass own_pass;
+    gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
     std::vector<std::unique_ptr<Program>> programs;
     // GL thread.
@@ -1739,18 +1741,19 @@ struct GlesDirect::Impl {
         for (unsigned i = 0; i < 4; ++i) glTexParameteri(GL_TEXTURE_2D, channels[i], swizzle[i]);
     }
     // GL thread. A blit is queued work; on Mali's vendor driver glCopyTexSubImage2D waits for the source's pass to finish.
-    static void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
+    void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
         GLint read = 0, draw = 0;
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
+        pass.bind(GL_READ_FRAMEBUFFER, source);
+        pass.bind(GL_DRAW_FRAMEBUFFER, destination);
         glBlitFramebuffer(0, GLint(first), GLint(width), GLint(first + count), 0, GLint(first), GLint(width), GLint(first + count),
                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+        pass.drawn();
+        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read));
+        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw));
         if (scissor) glEnable(GL_SCISSOR_TEST);
     }
     GLuint crop(std::uint32_t token, const GlesResidentCopy& c, unsigned width, unsigned height) {
@@ -1815,14 +1818,14 @@ struct GlesDirect::Impl {
         glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
         glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        pass.bind(GL_FRAMEBUFFER, framebuffer);
         glViewport(0, 0, width, height);
         const GLenum output = GL_COLOR_ATTACHMENT0;
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
         glBindVertexArray(0);
         draw();
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read_binding));
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw_binding));
+        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read_binding));
+        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw_binding));
     }
     GLuint palette_lookup(const State& state, std::uint32_t token, const GlesResidentCopy& c, const TextureDescriptor& d,
                           std::uint64_t palette_hash) {
@@ -1875,7 +1878,7 @@ struct GlesDirect::Impl {
                 glUseProgram(palette_program);
                 glUniform1f(palette_scale, scale);
                 glBindTexture(GL_TEXTURE_2D, from);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
+                pass.draw_full_viewport();
             });
             gl_check("resident copy palette lookup");
         });
@@ -1934,7 +1937,7 @@ struct GlesDirect::Impl {
                     glBindTexture(GL_TEXTURE_2D, part.texture);
                     glUniform2i(compose_offset, part.left, part.top);
                     glScissor(part.box[0], part.box[1], part.box[2], part.box[3]);
-                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                    pass.draw_full_viewport();
                 }
                 glDisable(GL_SCISSOR_TEST);
             });
@@ -2049,13 +2052,13 @@ struct GlesDirect::Impl {
             }
         if (!texture) {
             texture = take(Kind::texture); framebuffer = take(Kind::framebuffer);
-            pending.push_back([texture, framebuffer, width, height] {
+            pending.push_back([this, texture, framebuffer, width, height] {
                 sync_stats::Task timed("seg: copy target");
                 glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
                 glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                pass.bind(GL_FRAMEBUFFER, framebuffer);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
                 if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                     throw std::runtime_error("resident texture-copy framebuffer is incomplete");
@@ -3205,8 +3208,11 @@ struct GlesDirect::Impl {
     // tile: the framebuffer of the strip tile being drawn, or 0.
     void fixed_state(bool depth, GLuint tile) {
         gl.valid = false;
-        efb_framebuffer = tile ? tile : depth || !target.color_framebuffer ? target.framebuffer : target.color_framebuffer;
-        glBindFramebuffer(GL_FRAMEBUFFER, efb_framebuffer);
+        // Leaving an open pass makes a tiler store and load the whole EFB.
+        const bool stays_in_pass = !tile && !depth && target.color_framebuffer && pass.open(target.framebuffer);
+        if (stays_in_pass) pass.count(pass.switches_avoided);
+        efb_framebuffer = tile ? tile : depth || stays_in_pass || !target.color_framebuffer ? target.framebuffer : target.color_framebuffer;
+        pass.bind(GL_FRAMEBUFFER, efb_framebuffer);
         gl.strip = tile != 0;
         glBindVertexArray(vao);
         glDisable(GL_DITHER); glDisable(GL_STENCIL_TEST); glDisable(GL_RASTERIZER_DISCARD);
@@ -3240,7 +3246,7 @@ struct GlesDirect::Impl {
         if (gl.strip != strip) {
             if (strip && !target.strip_framebuffer) throw std::runtime_error("direct renderer has no EFB strip target");
             if (strip && target.strip_clears && target.strip_clears()) fresh = true;
-            else glBindFramebuffer(GL_FRAMEBUFFER, strip ? target.strip_framebuffer : efb_framebuffer);
+            else pass.bind(GL_FRAMEBUFFER, strip ? target.strip_framebuffer : efb_framebuffer);
             gl.strip = strip;
         }
         const auto& viewport = lower ? r.strip_viewport : r.viewport;
@@ -3542,7 +3548,7 @@ struct GlesDirect::Impl {
                                   static_cast<GLsizeiptr>(r.instances) * transform_instance_rows * 16);
             const auto& entry = states[r.state];
             const DrawStateView s(seg.raster_states[entry.raster], *entry.textures, entry.tev);
-            if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) apply_raster(s, lower);
+            if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) { apply_raster(s, lower); pass.drawn(); }
             state = r.state; raster_current = true; lower_current = lower;
             apply_uniforms(*r.program, s, r.program->uniform_chain_valid ? r.uniform_changes : 0xffff);
             r.program->uniform_chain_valid = true;
@@ -3609,7 +3615,7 @@ struct GlesDirect::Impl {
         }
         for (unsigned map = 0; map < 8; ++map) glBindSampler(map, 0);
         glBindVertexArray(0);
-        if (gl.strip) { glBindFramebuffer(GL_FRAMEBUFFER, efb_framebuffer); gl.strip = false; }
+        if (gl.strip) { pass.bind(GL_FRAMEBUFFER, efb_framebuffer); gl.strip = false; }
         tile_offset = 0;
         gl_check("direct GX segment");
         ++stats.segments;

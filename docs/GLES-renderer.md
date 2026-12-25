@@ -117,6 +117,9 @@ presentation thread instead:
   an offscreen pass). A clear still waiting when an offscreen pass ends is dropped: nothing reads the pair
   afterwards and the next pass clears it whole. A clear of the whole EFB runs without a scissor test, since Mali's
   r20p0 driver clears under one with a draw that first loads the rest of the pass.
+- Segments that neither test nor write depth draw into a framebuffer without a depth attachment, so their pass does not
+  load or store depth. While a pass with depth is open, such as a clear's, they stay in it: the switch would store and
+  load the whole EFB. `GlesStats::render_passes` and `pass_switches_avoided` count passes and segments that stayed.
 
 ### Half resolution
 
@@ -291,6 +294,7 @@ lookup.
 - A snapshot taken with an `EfbRegion` retains the whole EFB on the GPU but reads back only that rectangle. A peek
   outside it waits for the readback and the queue, then reads the retained snapshot, so it stays exact
   (`GlesStats::region_misses`).
+- A snapshot's target is invalidated before it is packed, so the pass does not load the old one.
 - `wait_snapshot` waits for a snapshot's readback without reading a pixel, for a port that delivers a token once
   its snapshot is ready. It waits for the GPU work up to the snapshot, not for GL work queued after it: the GL
   thread publishes readbacks after each task and, while idle, every millisecond, flushing first (an idle thread's

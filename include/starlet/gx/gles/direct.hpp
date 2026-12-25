@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace starlet::gx {
+namespace gl { class RenderPass; }
 
 struct GlesDirectLimits {
     // Decoded textures kept for later frames. Those drawn in this frame or the previous one stay
@@ -211,6 +212,7 @@ public:
         // The EFB color texture alone: segments that never read or write depth render
         // here, so tilers neither load nor store the depth buffer for them.
         unsigned color_framebuffer = 0;
+        gl::RenderPass* pass = nullptr;
         // Converts the EFB backing to the requested pixel format; true if GL state changed.
         std::function<bool(bool rgba6)> format;
         // Writes a resident copy's exact bytes to its destination memory, outside its

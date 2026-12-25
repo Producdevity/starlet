@@ -307,12 +307,13 @@ public:
         const auto stats = renderer_->stats();
         rejected_programs_ = stats.direct.rejected_programs;
         if (std::getenv("STARLET_REPLAY_STATS"))
-            std::fprintf(stderr, "replay: renderer draws %llu, zero-area %llu, culled %llu, unready %llu, texture uploads %llu, resident copies %llu hits %llu composed %llu fallbacks %llu materialized %llu\n",
+            std::fprintf(stderr, "replay: renderer draws %llu, zero-area %llu, culled %llu, unready %llu, texture uploads %llu, resident copies %llu hits %llu composed %llu fallbacks %llu materialized %llu; passes %llu, switches avoided %llu\n",
                          (unsigned long long)stats.direct.draws, (unsigned long long)stats.direct.zero_area,
                          (unsigned long long)stats.direct.culled_draws, (unsigned long long)stats.direct.unready_draws,
                          (unsigned long long)stats.direct.texture_uploads, (unsigned long long)stats.direct.resident_copies,
                          (unsigned long long)stats.direct.resident_hits, (unsigned long long)stats.direct.resident_composed,
-                         (unsigned long long)stats.direct.resident_fallbacks, (unsigned long long)stats.direct.materialized);
+                         (unsigned long long)stats.direct.resident_fallbacks, (unsigned long long)stats.direct.materialized,
+                         (unsigned long long)stats.render_passes, (unsigned long long)stats.pass_switches_avoided);
     }
     std::uint64_t rejected_programs() const { return rejected_programs_; }
     Stopwatch& stopwatch() { return stopwatch_; }

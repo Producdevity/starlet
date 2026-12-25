@@ -56,7 +56,7 @@ GLuint framebuffer = 0, read_framebuffer = 0;
 // The last glCopyTexSubImage2D's read framebuffer, texture and x, y, width and height, and the
 // framebuffer the last glDrawArrays rendered into.
 unsigned texture_copies = 0;
-GLuint copy_source = 0, copy_texture = 0, array_framebuffer = 0;
+GLuint copy_source = 0, copy_texture = 0, array_framebuffer = 0, element_framebuffer = 0;
 std::array<GLint, 4> copy_rect{};
 // Unit 3 at the last indexed draw.
 GLuint draw_texture = 0;
@@ -337,6 +337,7 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices
         if (location != fake::uniform_locations.end()) fake::alpha_only_constant = fake::uniform_values[location->second];
     }
     ++fake::draws;fake::submitted_index_count=count;
+    fake::element_framebuffer = fake::framebuffer;
     fake::draw_first = fake::first[fake::bound[3]];
     fake::draw_texture = fake::bound[3];
     fake::sampler_seen = fake::samplers[3];
