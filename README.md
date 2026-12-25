@@ -44,6 +44,8 @@ field types and Gekko intrinsics that decompiled code needs to compile.
 | Luigi's Mansion | [lm-linux-arm-port](https://github.com/Producdevity/lm-linux-arm-port), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
 | The Legend of Zelda: The Wind Waker | [tww-linux-arm-port](https://github.com/Producdevity/tww-linux-arm-port), on [SwitchWaker](https://github.com/centollOS/SwitchWaker) |
 | The Legend of Zelda: Twilight Princess | [dusklight-linux-arm-port](https://github.com/Producdevity/dusklight-linux-arm-port), on [Dusklight](https://github.com/bmdhacks/dusklight) |
+| Custom Robo | [custo-robot](https://github.com/localhostidiot/custo-robot), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
+| Tales of Symphonia | [tales-of-symphonia-recomp](https://github.com/localhostidiot/tales-of-symphonia-recomp), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
 
 ## Building
 
