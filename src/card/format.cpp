@@ -198,7 +198,6 @@ std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Ident
     }
     put16(fat.data() + fat_free, std::uint16_t(blocks - system_blocks - needed));
     put16(fat.data() + fat_last, std::uint16_t(block - 1));
-    // Check codes 0 and 1, as CARDFormat leaves them.
     for (int copy = 0; copy < 2; ++copy) {
         std::uint8_t* d = image.data() + std::size_t(1 + copy) * block_size;
         std::memcpy(d, directory.data(), block_size);

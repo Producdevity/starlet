@@ -38,7 +38,6 @@ std::uint8_t expand(unsigned value, unsigned width) {
     return static_cast<std::uint8_t>((value << (8 - width)) | (value >> (2 * width - 8)));
 }
 
-// One attribute's source and its place in the output record.
 struct Input {
     enum Kind : std::uint8_t { numbers, color } kind;
     std::uint8_t format;
@@ -46,7 +45,7 @@ struct Input {
     std::uint8_t vectors;
     std::uint8_t components; // Per vector.
     std::uint8_t width;      // In output floats.
-    std::uint8_t unit;       // Word width of the format.
+    std::uint8_t unit;       // Of the format.
     std::uint8_t native_unit;
     bool host_order;
     std::uint8_t array;
@@ -87,8 +86,6 @@ struct Arrays {
     }
 };
 
-// Reads an array in place when every element is aligned to the native unit, and reports the range it read
-// once at the end.
 struct InPlace {
     const std::uint8_t* data = nullptr; // Null when every element needs Arrays::read.
     std::size_t size = 0, first = std::numeric_limits<std::size_t>::max(), end = 0;
@@ -187,7 +184,6 @@ void extend_bounds(std::array<float, 6>& box, const float* position) {
     }
 }
 
-// One input across a draw's vertices.
 struct Column {
     const Input& in;
     const std::uint8_t* fifo;
@@ -220,8 +216,7 @@ bool numbers_column(const Column& c) {
         }
     }
 #if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    // The usual format of CPU-skinned positions and normals. Elements whose eight-byte load would leave
-    // the array go to the loop below.
+    // The usual format of CPU-skinned positions and normals. Loads that would leave the array go to the loop below.
     if constexpr (IndexBytes == 2 && (Format == 1 || Format == 3) && Components == 3) {
         if (!c.disabled && in.vectors == 1 && array.data && in.width == 3 && array.size >= 8) {
             const std::uint8_t* const data = array.data;
@@ -367,8 +362,7 @@ std::array<std::uint32_t, 3> stream_matrix_latches(const State& state) {
 }
 
 namespace {
-// Fast path for float position, normal and ST with 16-bit indices. False leaves the draw to the column
-// readers.
+// False leaves the draw to the column readers.
 bool gather_float_records(const Input& position, const Input& normal, const Input& texcoord,
                           const Draw& draw, std::uint8_t* out, std::array<float, 6>* bounds) {
     if (position.array != 0 || normal.array != 1 || texcoord.array < 4 ||
@@ -396,7 +390,7 @@ bool gather_float_records(const Input& position, const Input& normal, const Inpu
     return true;
 }
 
-// Appends one record per vertex, zeroed and marked in disabled for disabled ones.
+// Disabled vertices get zeroed records.
 StreamResult convert_records(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
                              std::vector<std::uint8_t>& vertices, StreamArraySpans* spans, std::vector<std::uint8_t>& disabled,
                              std::uint16_t columns = 0xfff, bool overwrite = false,
@@ -697,7 +691,6 @@ bool StreamGeometry::settled() const {
 
 StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format) {
     const bool full = (++updates_ & 63) == 0;
-    // The list has not changed, so only its distinct vertices need converting.
     Draw flat = draw;
     if (valid_) {
         flat.vertex_count = static_cast<std::uint16_t>(result_.vertices);
@@ -728,8 +721,7 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         }
         else { old.base = base; old.generation = generation; }
     }
-    // Another thread may write an array during the conversion. Copying it first means the snapshot is
-    // never newer than the vertices.
+    // Another thread may write the array meanwhile. Copied first, the snapshot is never newer than the vertices.
     struct Before { std::uint64_t generation = 0; bool read = false; };
     std::array<Before, 12> before;
     for (unsigned i = 0; i < arrays_.size(); ++i) {
@@ -797,8 +789,8 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         const auto view = memory.array_view(out.base);
         if (!view.bytes.data || out.span.end > view.bytes.size) { valid_ = false; continue; }
         out.generation = memory.range_generation(view, out.base + out.span.first, out.span.end - out.span.first);
-        // Bytes equal before and after are the bytes the conversion read. Without a copy from before,
-        // a tracked array relies on its generation and an untracked one is converted again next time.
+        // Bytes equal before and after are the ones converted. Without a copy from before, a tracked array relies on
+        // its generation and an untracked one is converted again.
         const bool same_range = before[i].read && previous.first == out.span.first && previous.end == out.span.end;
         if (same_range && !std::memcmp(view.bytes.data + out.span.first, out.bytes.data(), out.bytes.size())) {
             out.generation = before[i].generation;

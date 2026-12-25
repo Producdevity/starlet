@@ -1,8 +1,8 @@
 #ifndef STARLET_COMPAT_PPC_FLOAT_H
 #define STARLET_COMPAT_PPC_FLOAT_H
 
-/* Macros, because glibc's math.h declares __fabs and others as functions. frsqrte and fres return the
- * exact value: games refine them with Newton steps, which leave an exact input unchanged. */
+/* Macros, because glibc's math.h declares __fabs and others as functions. frsqrte and fres return the exact
+ * value, which the Newton steps in games leave unchanged. */
 
 #define __fabs(x)          __builtin_fabs(x)
 #define __fabsf(x)         __builtin_fabsf(x)

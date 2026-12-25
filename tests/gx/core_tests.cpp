@@ -529,7 +529,7 @@ void merged_primitives() {
 }
 
 void host_commands_and_filtered_bp() {
-    // A made-up command: opcode 0x50 carries a length byte and the commands it stands for.
+    // Opcode 0x50 carries a length byte and the commands it stands for.
     struct HostSink final : Sink {
         Decoder* decoder = nullptr;
         unsigned hosts = 0;
@@ -571,7 +571,6 @@ void host_commands_and_filtered_bp() {
         require(d.feed({invalidate, 1}).error == Error::reentrant_call, "draw-side callbacks cannot inject");
     }
     {
-        // The list's own commands pass the filter and reach host_command again.
         Memory lists;
         lists.regions[0x8000] = {0x61,0x13,0,0,2, 0x50,5, 0x61,0x12,0,0,4, 0x61,0x16,0,0,6};
         HostSink sink; Decoder d(lists, sink, limits); sink.decoder = &d;

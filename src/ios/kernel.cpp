@@ -16,7 +16,7 @@ constexpr std::uint64_t kDefaultReplyNs = 20000;
 std::map<std::string, Service*> services;
 Service* files = nullptr;
 std::unique_ptr<Handle> fds[kMaxFds];
-std::map<std::uint32_t, std::int32_t> results;   // replies not yet written, by request address
+std::map<std::uint32_t, std::int32_t> results;   // By request address.
 Host* current = nullptr;
 Config running;
 std::uint64_t generation = 0;
@@ -105,7 +105,6 @@ void log(const char* format, ...) {
     current->log(line);
 }
 
-// A callback scheduled before stop() does nothing.
 void schedule_in(std::uint64_t delay_ns, std::function<void()> run) {
     current->schedule(delay_ns, [run = std::move(run), at = generation] {
         if (current && at == generation) run();

@@ -4,8 +4,7 @@
 
 namespace starlet::pad {
 
-// PAD_BUTTON_* bits, and sticks within a real controller's clamped range: about +-72, +-59 for the C
-// stick.
+// Sticks within a real controller's clamped range: about +-72, +-59 for the C stick.
 struct PadState {
     bool connected = false;
     std::uint16_t buttons = 0;
@@ -16,7 +15,7 @@ struct PadState {
 // Any thread.
 void publish(unsigned channel, const PadState&);
 
-// Called by every PADRead before it reads the published state.
+// Called by every PADRead first.
 void set_read_hook(void (*hook)());
 
 }

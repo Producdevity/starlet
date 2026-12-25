@@ -102,7 +102,7 @@ bool decode_konst(unsigned selector, bool alpha, TevKonstSelection& selection) {
     return true;
 }
 
-// Inferred rounding, unverified on hardware. The CPU and GLSL versions must match.
+// Inferred rounding, hardware unverified. The CPU and GLSL versions must match.
 struct Fixed8Candidate {
     static int floor_div(int numerator, int denominator) {
         return numerator >= 0 ? numerator / denominator : -((-numerator + denominator - 1) / denominator);
@@ -411,7 +411,7 @@ TevEvaluation evaluate_tev(const TevPipeline& pipeline, const TevUniforms& unifo
             value = alpha[3] + (pass ? alpha[2] : 0);
         } else value = Fixed8Candidate::linear(alpha[0], alpha[1], alpha[2], alpha[3],
                                                eq.operation == TevOperation::subtract, eq.bias, eq.scale);
-        // Written only now: both equations read the registers as they were before the stage.
+        // Both equations read the registers as they were before the stage.
         for (unsigned c = 0; c < 3; ++c) registers[code(stage.color.destination)][c] = rgb[c];
         registers[code(stage.alpha.destination)][3] = Fixed8Candidate::clamp(value, eq.clamp);
     }

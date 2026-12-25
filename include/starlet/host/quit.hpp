@@ -7,10 +7,9 @@ union SDL_Event;
 
 namespace starlet::host {
 
-// The frontend sends SIGTERM and gptokeyb sends SIGKILL 3 s later. A port checks quit_requested() in
-// its main loop and calls exit_now() within 1 s of the request.
+// gptokeyb sends SIGKILL 3 s after the frontend's SIGTERM, so a port calls exit_now() within 1 s of the request.
 
-// SIGTERM and SIGINT request the quit. Once per process, before or after SDL_Init.
+// SIGTERM and SIGINT request the quit.
 void install_quit_signals();
 
 // Async-signal-safe.
@@ -18,19 +17,19 @@ void request_quit() noexcept;
 bool quit_requested() noexcept;
 // 0 when code requested the quit.
 int quit_signal() noexcept;
-// False when timeout passes first.
+// False on timeout.
 bool wait_for_quit(std::chrono::milliseconds timeout);
 void wait_for_quit();
 
-// On the thread that owns SDL's events. SDL_QUIT requests the quit; every event goes to handler.
+// On the thread that owns SDL's events. SDL_QUIT also requests the quit.
 void poll_events(const std::function<void(const SDL_Event&)>& handler = nullptr);
 
-// exit_now runs the flushes in registration order, on whichever thread calls it. A flush must lock
-// what it writes and must not wait for a thread that can itself call exit_now.
+// In registration order, on the thread that calls exit_now. A flush must not wait for a thread that can
+// itself call exit_now.
 void on_quit(std::function<void()> flush);
-// Runs the flushes once and ends the process without destructors. A second caller waits.
+// Runs the flushes once and ends the process without destructors.
 [[noreturn]] void exit_now(int status);
-// Calls exit_now(0) from another thread, grace after a quit request, in case the main loop stalls.
+// From another thread, in case the main loop stalls.
 void exit_after_quit(std::chrono::milliseconds grace);
 
 }

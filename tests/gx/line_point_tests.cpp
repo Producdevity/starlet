@@ -30,7 +30,7 @@ Vertex at(const std::vector<std::uint8_t>& bytes, unsigned index) {
     std::memcpy(&v, bytes.data() + index * sizeof(Vertex), sizeof v);
     return v;
 }
-// Orthographic: eye x maps to screen pixels right, eye y to pixels up.
+// Eye x maps to screen pixels right, eye y to pixels up.
 LinePointSetup orthographic(float size) {
     LinePointSetup setup;
     setup.projection = {1.0f / 320, 0, 1.0f / 228, 0, -0.001f, -1};

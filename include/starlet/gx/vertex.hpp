@@ -9,7 +9,7 @@ struct ExpandedVertex {
     std::array<float, 9> normal{};
     std::array<std::array<std::uint8_t, 4>, 2> colors{};
     std::array<std::array<float, 2>, 8> texcoords{};
-    // The rows in use: the vertex's own indices, or the current ones.
+    // The vertex's own indices, or the current ones.
     std::array<std::uint8_t, 9> matrix_indices{};
     bool disabled = false;
 };
@@ -31,8 +31,8 @@ class VertexSnapshot;
 struct VertexResult;
 struct VertexCacheLimits { std::size_t bytes = 64 * 1024 * 1024, entries = 4096; };
 struct VertexCacheStats { std::uint64_t hits = 0, misses = 0, evictions = 0, invalidations = 0; std::size_t bytes = 0, entries = 0; };
-// For one thread. A hit compares the vertex bytes, layout, matrix indices and array bytes read. Draws
-// whose arrays have no array_view are not cached. Snapshots can outlive eviction.
+// For one thread. A hit compares every byte read. Draws whose arrays have no array_view are not cached.
+// Snapshots can outlive eviction.
 class VertexCache {
 public:
     explicit VertexCache(VertexCacheLimits = {});
@@ -81,17 +81,15 @@ private:
     std::size_t array_bytes_read_ = 0;
 };
 
-// Call inside CommandSink::draw; the state and arrays must not change during the call. Absent
-// attributes are zero, which is not the hardware's default.
+// Call inside CommandSink::draw. Absent attributes are zero, which is not the hardware's default.
 VertexResult capture_vertices(const State& state, const Draw& draw, MemoryReader& memory,
                               VertexLimits limits = {});
 VertexResult capture_vertices(const State&, const Draw&, MemoryReader&, VertexLimits, VertexCache*);
-// The XF keeps the last vertex's normal, binormal and tangent for later draws without them. Writes those
-// of the last enabled vertex and returns the float count: 3, 9, or 0 without a normal or readable array.
+// The XF keeps the last vertex's normal, binormal and tangent for later draws without them. Returns the float
+// count: 3, 9, or 0 without a normal or readable array.
 unsigned latest_normal(const State&, const Draw&, MemoryReader&, std::array<float, 9>& normal);
 
-// latest_normal in two steps, so a renderer can defer the conversion. capture_normal copies the raw bytes
-// now; on 0 it leaves latch as it was. decode_normal writes the first count floats.
+// latest_normal in two steps, so a renderer can defer the conversion. On 0, capture_normal leaves latch as it was.
 struct LatchedNormal {
     Attribute attribute;
     bool byte_dequant = false;

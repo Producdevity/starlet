@@ -26,7 +26,7 @@ void require(bool value, const std::string& why) {
 
 using Shape = StickResponse::Shape;
 
-// Each port's mapping as data, with its input code from before Starlet as the reference.
+// The reference is each port's input code from before Starlet.
 
 // Pikmin 2 (Controller in its src/application/host_app.cpp): face buttons by printed label.
 GameCubeMapping pikmin2_mapping() {
@@ -153,8 +153,7 @@ SiPad gc_recomp_reference(const Gamepad& pad) {
     return p;
 }
 
-// Galaxy reads the sticks itself for its Remote and Nunchuk (axis in its
-// src/platform/sdl_input.cpp) and applies its own circle limit later.
+// Galaxy (axis in its src/platform/sdl_input.cpp) applies its own circle limit later.
 const StickResponse galaxy_stick{Shape::axial, 8000, true, 32768.f, false, 71};
 
 float galaxy_axis(int value) {
@@ -206,8 +205,7 @@ void pikmin2_reproduced() {
             }
 }
 
-// gekko-recomp rounds 128 + x * 100, so an exact half below the centre rounds up; Starlet rounds
-// half away from zero. Only raw values whose x * 100 is -n.5 differ, by one.
+// gekko-recomp rounds 128 + x * 100, so an exact half below the center differs by one.
 void gc_recomp_reproduced() {
     const auto mapping = gc_recomp_mapping();
     const auto half_below = [](int up) { return up < 0 && (-up) % 8192 == 4096; };
@@ -259,7 +257,7 @@ void galaxy_reproduced() {
 void dead_zones() {
     const auto pikmin = pikmin2_mapping().main_stick;
     const auto gc = gc_recomp_mapping().main_stick;
-    // Length 8061: past Pikmin 2's radial dead zone, inside Galaxy's per-axis one.
+    // Past Pikmin 2's radial dead zone, inside Galaxy's per-axis one.
     const Stick diagonal = read_stick(5700, -5700, pikmin);
     require(diagonal.x > 0 && diagonal.y > 0 && diagonal.x < .01f, "a radial dead zone measures the length");
     const Stick axial = read_stick(5700, -5700, galaxy_stick);
@@ -369,7 +367,6 @@ int controllers() {
         std::puts("SKIP: this SDL has no virtual joysticks");
         return 77;
     }
-    // Keeps the host's own controllers out.
     for (const char* hint : {"SDL_JOYSTICK_HIDAPI", "SDL_JOYSTICK_IOKIT", "SDL_JOYSTICK_MFI", "SDL_JOYSTICK_GAMEINPUT"})
         setenv(hint, "0", 1);
     std::vector<std::string> lines;
@@ -406,7 +403,7 @@ int controllers() {
         require(!pads.state(0).connected && logged(std::string("none of 1 joysticks has an SDL mapping: ") + guid),
                 "an unmapped joystick is reported with the GUID its mapping needs");
     }
-    // The line PortMaster's SDL_GAMECONTROLLERCONFIG would carry: SDL's buttons and axes in order.
+    // SDL's buttons and axes in order.
     std::string mapping = std::string(guid) + ",Starlet virtual pad,";
     const char* buttons[] = {"a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder",
                              "rightshoulder", "dpup", "dpdown", "dpleft", "dpright"};
@@ -452,8 +449,7 @@ int controllers() {
 
     lines.clear();
     detach(index);
-    // SDL 2.0.14's virtual driver detaches newest first, so this index removes the second joystick
-    // there; SDL 2.26, 2.28 and 2.32 remove the first.
+    // SDL 2.0.14's virtual driver detaches newest first; 2.26, 2.28 and 2.32 remove the first.
     SDL_JoystickUpdate();
     const bool first_left = !SDL_JoystickGetAttached(first), second_left = !SDL_JoystickGetAttached(second);
     require(first_left != second_left, "one virtual joystick leaves");

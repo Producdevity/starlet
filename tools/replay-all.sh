@@ -1,6 +1,5 @@
 #!/bin/bash
-# Replays every GX trace in the trace directory against this checkout and compares each frame
-# with the trace's reference. See docs/Replay-traces.md.
+# Replays every GX trace and compares each frame with the trace's reference. See docs/Replay-traces.md.
 # Usage: tools/replay-all.sh [--update] [--twice] [--shaders] [--cold|--no-cold] [--profile NAME]... [--only NAME]...
 # --shaders only compiles the renderer's programs (seconds). --cold runs only the cold-cache mode, --no-cold
 # skips it; --profile limits it to the named profiles (default, waker, eager, default+half).

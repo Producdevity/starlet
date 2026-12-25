@@ -121,7 +121,7 @@ std::int32_t ioctlv(std::int32_t fd, std::uint32_t number, const Vectors& in, co
     return call(7, fd, {number, static_cast<std::uint32_t>(in.size()), static_cast<std::uint32_t>(io.size()), 0xA000});
 }
 
-// A disc of 1 MiB whose byte at n is n & 0xFF, but for its game ID.
+// The byte at n is n & 0xFF, but for the game ID.
 class FakeDisc final : public disc::DiscImage {
 public:
     std::uint64_t size() const noexcept override { return 0x100000; }
@@ -324,8 +324,7 @@ void power() {
     call(2, immediate, {});
 }
 
-// Bluetooth as the SDK's stack drives it: HCI commands on the control endpoint, events from
-// endpoint 0x81, ACL in from 0x82 and out to 0x02.
+// As the SDK's stack: HCI commands on the control endpoint, events from 0x81, ACL in from 0x82 and out to 0x02.
 class Stack {
 public:
     explicit Stack(std::int32_t fd) : fd_(fd) {}

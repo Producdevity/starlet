@@ -213,7 +213,6 @@ void palettes() {
     sparse.bp(0x98,1023);sparse.memory.image[0]=0x3f;sparse.memory.image[1]=0xff;
     error(sparse.capture(),TextureError::palette_read);
 }
-// BP 0x64 for a palette in MEM2, at 0x10002000.
 void wii_palettes() {
     for (const bool wii : {false,true}) {
         Limits limits; limits.wii=wii;
@@ -304,7 +303,6 @@ void failures_and_ownership() {
     pixel(*r.snapshot,1023,1023,{145,145,145,145});check(r.snapshot->levels()[0].rgba.size()==4*1024*1024,"maximum dimensions");
 }
 }
-// The register holds only the low bits of an extent past 1024 texels.
 void host_extents() {
     Test t;
     t.setup(1,128,128);

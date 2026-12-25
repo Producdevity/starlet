@@ -13,9 +13,8 @@ namespace {
 
 struct Config {
     std::string path, trigger, source;
-    std::vector<unsigned> starts; // Frame numbers, ascending.
+    std::vector<unsigned> starts; // Ascending.
     unsigned frames = 8;
-    // name-1.trace, name-2.trace, ...
     bool numbered() const { return starts.size() > 1 || !trigger.empty(); }
 };
 
@@ -87,20 +86,19 @@ Global& global() {
 }
 bool enabled() { return !global().config.path.empty(); }
 
-// The events of one outermost call on a thread; the memory it read is written first.
+// The memory an outermost call read is written before its events.
 struct Unit {
     int depth = 0;
     bool active = false;
-    bool finishes = false; // The recording's last frame ended inside this unit.
+    bool finishes = false;
     std::vector<std::uint8_t> memory, events;
 };
 thread_local Unit unit;
-thread_local DecoderTap* current_tap = nullptr;   // Inside one of this tap's sink callbacks.
-thread_local bool recorded_callback = false;      // That callback is recorded.
+thread_local DecoderTap* current_tap = nullptr;
+thread_local bool recorded_callback = false;
 thread_local int renderer_depth = 0;
 
-// The array ranges the current draw's indices reach. They are recorded when array_view is called,
-// because some readers have no view of an array outside a draw.
+// Recorded at array_view: some readers have no view of an array outside a draw.
 struct DrawArrays {
     unsigned count = 0;
     std::uint32_t base[12];
@@ -134,7 +132,6 @@ void end_unit() {
     }
 }
 
-// Adds a memory event to the current unit, or to the file outside one.
 template <class F> void memory_event(F&& f) {
     auto& g = global();
     std::lock_guard<std::mutex> lock(g.mutex);
@@ -151,7 +148,7 @@ template <class F> void memory_event(F&& f) {
     write_file(bytes);
 }
 
-// Caller holds the mutex. Writes the 64-byte chunks that changed since they were last recorded.
+// Caller holds the mutex. Writes the 64-byte chunks that changed.
 void changed_memory(Writer& w, Space space, std::uint32_t address, const std::uint8_t* data, std::size_t size) {
     auto& g = global();
     std::size_t run = SIZE_MAX, i = 0;
@@ -196,13 +193,11 @@ void learn(const void* data, std::size_t size, std::uint32_t address) {
     std::lock_guard<std::mutex> lock(g.mutex);
     learn_locked(data, size, address);
 }
-// Caller holds the mutex. The canonical address of native bytes as learned from earlier reads and copies,
-// or else a made-up one above synthetic_base.
+// Caller holds the mutex. The learned address of native bytes, or a made-up one above synthetic_base.
 std::uint32_t map_locked(const void* data, std::size_t size) {
     auto& g = global();
     const auto at = reinterpret_cast<std::uintptr_t>(data);
     auto it = g.pointers.upper_bound(at);
-    // Prefers a range that contains the bytes, then the offset from the nearest known range.
     std::uint64_t linear = ~std::uint64_t{0};
     for (unsigned n = 0; n < 64 && it != g.pointers.begin(); ++n) {
         --it;
@@ -378,7 +373,7 @@ struct DecoderTap {
         }
 
     private:
-        // Needed because consumers read arrays through array_view's pointer, unseen by the reader.
+        // Consumers read arrays through array_view's pointer, unseen by the reader.
         static void index_ranges(const State& state, const Draw& draw, DrawArrays& out) {
             const auto& layout = draw.layout;
             const Attribute* attributes[12] = {&layout.position, &layout.normal, &layout.colors[0], &layout.colors[1]};
@@ -438,7 +433,7 @@ struct DecoderTap {
     Memory memory_;
     Sink sink_;
     int api_depth = 0;
-    bool call_recorded = false; // The current outermost decoder call is recorded.
+    bool call_recorded = false;
 };
 
 DecoderTap* attach(Decoder* decoder, MemoryReader& memory, CommandSink& sink, const Limits& limits, EfbLayout efb) {
@@ -586,7 +581,7 @@ RendererCall::~RendererCall() {
     }
     if (g.done || !g.main.load() || !g.renderer) return;
     if (!g.config.trigger.empty()) {
-        // Removed so that creating it again starts another recording.
+        // Creating it again starts another recording.
         if (access(g.config.trigger.c_str(), F_OK) != 0) return;
         unlink(g.config.trigger.c_str());
     } else if (g.recordings >= g.config.starts.size() || g.boundaries < g.config.starts[g.recordings]) {

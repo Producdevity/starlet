@@ -1,5 +1,4 @@
-// Synthetic GameCube and Wii discs, written as ISO, WIA or RVZ (Dolphin's docs/WiaAndRvz.md)
-// with valid header, disc and partition-table hashes.
+// Synthetic GameCube and Wii discs, written as ISO, WIA or RVZ with valid hashes.
 #pragma once
 
 #include "starlet/disc/image.hpp"
@@ -114,7 +113,6 @@ inline Bytes zstd(const Bytes& data) {
     return out;
 }
 
-// Generated padding inside one 0x8000-byte block.
 struct JunkRun {
     std::uint64_t begin = 0, end = 0;
     std::array<std::uint8_t, 68> seed{};
@@ -301,8 +299,7 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
     return path;
 }
 
-// The files cross 0x8000-byte groups and end at the end of the disc. An empty file and folder,
-// padding and zero areas cover the rest of the layout.
+// The files cross 0x8000-byte groups and end at the end of the disc.
 struct GameCubeDisc {
     static constexpr std::uint32_t size = 0x5c000, dol_at = 0x4000, dol_size = 0x380, fst_at = 0x5000,
                                    apploader_size = 0x1220, junk_at = 0x30100, junk_end = 0x38000;
@@ -310,7 +307,7 @@ struct GameCubeDisc {
     static constexpr File files[] = {{"files/Data/Sub/zero.bin", 0, 0}, {"files/Data/b.arc", 0x10000, 0x9000},
                                      {"files/a.bin", 0x7ff0, 0x1234}, {"files/c.bin", 0x30000, 0x100},
                                      {"files/d.bin", 0x5a000, 0x2000}};
-    // Where the name "c.bin" sits in the FST, for tests that rename it.
+    // Where the name "c.bin" sits in the FST.
     static constexpr std::uint32_t c_name = fst_at + 9 * 12 + 36;
     Bytes bytes = Bytes(size);
     std::uint32_t fst_size = 0;
@@ -329,7 +326,7 @@ struct GameCubeDisc {
         put32(bytes, 0x2454, 0x1000);
         put32(bytes, 0x2458, 0x200);
         fill(bytes, 0x2460, apploader_size - 0x20, 11);
-        // main.dol: one text and one data section after the 0x100-byte header.
+        // One text and one data section after the 0x100-byte header.
         put32(bytes, dol_at, 0x100);
         put32(bytes, dol_at + 0x48, 0x80003100);
         put32(bytes, dol_at + 0x90, 0x200);
@@ -409,7 +406,6 @@ struct WiiDisc {
         put32(disc, 0x18, 0x5d1c9ea3);
         std::memcpy(disc.data() + 0x20, "STARLET WII TEST", 16);
         fill(disc, 0x100, 0x200, 41);
-        // One partition group with one DATA partition entry.
         put32(disc, 0x40000, 1);
         put32(disc, 0x40004, 0x40020 >> 2);
         put32(disc, 0x40020, partition >> 2);

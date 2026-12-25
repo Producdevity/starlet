@@ -76,7 +76,7 @@ public:
             error_ = 0;
             return done(kDiOk);
         case kDiReadDiskBca: {
-            // A retail disc's burst cutting area is zero but for this byte, which games check.
+            // Retail discs have only this byte, which games check.
             std::uint8_t bca[0x40] = {};
             bca[0x33] = 1;
             if (out_size < sizeof bca || !write_guest(out, bca, sizeof bca)) return done(kDiError);

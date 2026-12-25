@@ -54,7 +54,7 @@ void ring_bounds() {
     require(ring.write(nullptr, 0) && ring.level() == 0, "an empty write");
 }
 
-// Odd sizes against a 128-frame store, starting just before the counters wrap.
+// Odd sizes against a 128-frame store, across the counters' wrap.
 void ring_wrap() {
     AudioRing ring;
     ring.reset(100, std::numeric_limits<std::size_t>::max() - 250);
@@ -72,7 +72,6 @@ void ring_wrap() {
     require(read > 8000, "the test crossed the wrap");
 }
 
-// The consumer starts once the producer has found the ring full.
 void ring_threads() {
     AudioRing ring;
     ring.reset(1500);
@@ -225,7 +224,6 @@ void push_level() {
     require(output.write(block.data(), 240) && output.write(block.data(), 240) && output.queued() == 480, "the frames written so far");
 }
 
-// The probe records what the device callback received, silence before the device primes included.
 void probe_dump() {
     const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-test.wav";
     std::remove(path.c_str());
@@ -242,7 +240,6 @@ void probe_dump() {
             if (output.write(block.data(), 160)) written += 160;
             wait_ms(3);
         }
-        // The device drains the ring, then gets silence.
         wait_ms(900);
         output.close();
     }
@@ -314,7 +311,7 @@ int main() {
     pull(true);
     probe_dump();
     probe_limit();
-    // An audio driver SDL lacks stands in for a handheld without a device.
+    // Stands in for a handheld without an audio device.
     setenv("SDL_AUDIODRIVER", "starlet-missing", 1);
     push(false);
     pull(false);

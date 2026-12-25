@@ -74,7 +74,7 @@ u32 PADRead(PADStatus* status) {
     return motor;
 }
 
-// publish() already gets clamped values.
+// publish() gets clamped values.
 void PADClamp(PADStatus*) {}
 void PADClampCircle(PADStatus*) {}
 

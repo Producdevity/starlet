@@ -1,8 +1,7 @@
 #ifndef STARLET_COMPAT_PPC_INTRINSICS_H
 #define STARLET_COMPAT_PPC_INTRINSICS_H
 
-/* The floating-point intrinsics are in ppc_float.h, which the game's math.h includes after the
- * host's. */
+/* ppc_float.h is separate, because the game's math.h includes it after the host's. */
 
 #include <stdint.h>
 

@@ -1,4 +1,4 @@
-// Transfers copy when posted and complete as interrupts, a timing the hardware's queued DMA can produce.
+// Transfers copy when posted, a timing the hardware's queued DMA can produce.
 #include "starlet/ar/ar.hpp"
 
 #include "starlet/os/game_memory.hpp"
@@ -136,7 +136,6 @@ void ARStartDMA(u32 type, u32 mainmem_addr, u32 aram_addr, u32 length) {
 }
 
 void ARQInit() {}
-// Transfers complete when posted, so no request is ever waiting in the queue.
 void ARQFlushQueue() {}
 
 void ARQPostRequest(ARQRequest* task, u32 owner, u32 type, u32 priority, u32 source, u32 dest, u32 length,

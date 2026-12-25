@@ -76,8 +76,7 @@ private:
         renderer_ = std::make_unique<GlesRenderer>(limits);
         renderer_->program_builder(); // Starts the direct path.
     }
-    // A step that fails after GL work began (the renderer then reports failed()) is a shader
-    // failure, and the renderer is rebuilt for the next step.
+    // A step that fails after GL work began is a shader failure. The renderer is rebuilt for the next step.
     bool step(const std::string& name, const std::function<void()>& f) {
         try {
             f();
@@ -87,7 +86,7 @@ private:
         } catch (const std::exception& e) {
             error_ = e.what();
             if (!renderer_->failed()) { ++refused_; return false; }
-            // Combinations the renderer does not support end it too; only GLSL errors count here.
+            // Combinations the renderer does not support end up here too; only GLSL errors count.
             const std::string what = e.what();
             if (what.rfind("GLES shader", 0) == 0 || what.rfind("GLES link", 0) == 0)
                 failures_.push_back(std::string(shading_name()) + " " + name + ": " + what);
@@ -136,8 +135,7 @@ private:
                                     if (ok) defines_.insert(std::make_tuple(format, half, rgba6, luminance, depth, filter, int(p.split)));
                                 }
     }
-    // Copies of same-size strip tiles that share a pass must write the same bytes, and leave the
-    // same strip, as copies made one by one. A renderer call after each one separates them.
+    // Copies of same-size strip tiles that share a pass must give the same bytes and strip as copies made one by one.
     void strip_copies() {
         constexpr int tiles = 20, size = 32;
         constexpr std::size_t slot = 4096, strip_bytes = 18 * 160 * 64;
@@ -200,9 +198,8 @@ private:
         if (merged[1] || (merged[0] != 0) != runs) failures_.push_back(std::string(shading_name()) + " " + name + ": unexpected merging");
         std::printf("shaders: %s strip copies: %llu of %d merged, %zu bytes compared\n", shading_name(), (unsigned long long)merged[0], tiles, results[0].size());
     }
-    // Tiles given places of their own must write the same bytes, and leave the same strip, as tiles
-    // drawn in the strip, where a dot drawn first keeps them. Colours interpolated at another
-    // column may round differently, so formats that drop bits get flat ones.
+    // Tiles given places of their own must give the same bytes and strip as tiles drawn in the strip. Colors
+    // interpolated at another column may round differently, so formats that drop bits get flat ones.
     void strip_tiles() {
         constexpr int tiles = 48, size = 32;
         constexpr std::size_t slot = 4096, strip_bytes = 18 * 160 * 64, bytes = slot * tiles + strip_bytes;
@@ -243,7 +240,7 @@ private:
                     quad(0, 0, 60, 60, -.5f, true);
                     seed = kept;
                 };
-                f.full_opaque_quad(); // Vertex colour alone, without a texture.
+                f.full_opaque_quad(); // Vertex color alone.
                 f.bp(0x43, 1); // RGBA6.
                 const unsigned formats[] = {5, 6, 5, 4, 3, 6, 8, 0};
                 for (int i = 0; i < tiles; ++i) {
@@ -252,7 +249,7 @@ private:
                     const unsigned format = formats[i % 8];
                     flat = format == 0 || format == 4 || format == 5;
                     f.strip_area(x, y, width, size);
-                    f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; colour and alpha, not blended.
+                    f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
                     if (in_strip) dot();
                     if (depth) f.bp(0x40, 0x1f);
                     quad(0, 0, 640, 456, -.25f - .0625f * float(random(8)), true);
@@ -324,8 +321,8 @@ private:
         if (drawn[1] || drawn[0] != (used ? std::uint64_t(tiles + 2) : 0)) failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(drawn[0]) + " and " + std::to_string(drawn[1]) + " tiles");
         std::printf("shaders: %s strip tiles: %llu of %d, %zu bytes compared\n", shading_name(), (unsigned long long)drawn[0], tiles + 2, results[0].size());
     }
-    // The fill in place writes the bytes of the draw it replaces: a full-screen quad that blends
-    // where a copy of the EFB's alpha exceeds the threshold.
+    // The fill in place must write the bytes of the draw it replaces: a full-screen quad that blends where a copy of
+    // the EFB's alpha exceeds the threshold.
     void alpha_fill() {
         if (!renderer_->fills_by_alpha()) return;
         constexpr std::size_t bytes = 640 * 456 * 4;
@@ -342,7 +339,7 @@ private:
                 f.full_opaque_quad();
                 const auto corners = f.vertices;
                 f.bp(0x43, 1); // RGBA6.
-                f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; colour and alpha, not blended.
+                f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
                 for (int i = 0; i < 400; ++i) {
                     const float x = float(random(600)), y = float(random(420)), w = float(1 + random(200)), h = float(1 + random(200));
                     const float at[4][2] = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};

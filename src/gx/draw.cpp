@@ -41,8 +41,7 @@ bool outside_viewport(const DrawPacket& packet) {
     return true;
 }
 
-// Disabling clipping does not disable depth clipping: a draw wholly behind the eye or beyond one depth
-// plane writes nothing.
+// Depth clips even with clipping disabled.
 bool beyond_depth(const DrawPacket& packet, const TransformEvaluator& evaluator) {
     if (!packet.transform->pipeline.clipping_disabled) return false;
     bool any = false, behind = true, near = true, far = true, clipped = false;
@@ -333,7 +332,6 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
         if (!evaluated) return reject(evaluated.status.message);
         const auto clipping = validate_transform_clipping(packet.transform->pipeline, evaluated.output);
         if (!clipping) {
-            // Nothing outside the viewport is visible: the raster plan keeps the scissor inside it.
             if (outside_viewport(packet)) {
                 p.discarded = true;
                 return {{}, std::move(p)};
@@ -374,7 +372,6 @@ GlesDrawResult plan_gles_draw(const DrawPacket& packet, FramebufferFetch fetch, 
                                           rgba6 ? &packet.pixel->plan() : nullptr, needs_fetch, fetch, p.raster.early_depth,
                                           packet.raster->efb.height, z_texture);
     }
-    // A draw that replaces the whole frame needs no conversion from the last EFB format.
     if (!needs_fetch && !p.raster.cull && !p.raster.depth_test && p.raster.color_write && (rgba6 ? p.alpha_write : !p.raster.blend) && !packet.texture_mask &&
         p.raster.viewport.x==0 && p.raster.viewport.y==0 && p.raster.viewport.width==EfbLayout::width &&
         p.raster.viewport.height==packet.raster->efb.height && p.raster.scissor.x==0 && p.raster.scissor.y==0 &&
@@ -433,7 +430,7 @@ std::string gles_fragment_source(const TevPipeline& tev_pipeline, const std::str
         "layout(location=0) inout highp vec4 gxFragmentColor;\n" :
         "layout(location=0) out vec4 gxFragmentColor;\n");
     if (needs_fetch && fetch==FramebufferFetch::arm) fragment << "highp vec4 gl_LastFragColorARM;\n";
-    // The Z texel is the last stage's lookup before its swap.
+    // The lookup before its swap.
     const bool z_code = z_texture.op && z_texture.depth;
     const auto z_glsl = z_code ? z_texture_glsl(z_texture, "samples[" + std::to_string(tev_pipeline.stage_count - 1) + "]")
                                : ZTextureGlsl{};

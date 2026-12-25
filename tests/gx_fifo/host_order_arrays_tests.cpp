@@ -68,7 +68,7 @@ void cp(std::uint8_t address, std::uint32_t value) {
     GX_WRITE_U32(value);
 }
 
-// One triangle of positions 0, 1 and 2 from the position array at base: XYZ s16, 8-bit indices.
+// XYZ s16, 8-bit indices.
 void draw_triangle(const void* base) {
     cp(0x50, 2u << 9);
     cp(0x70, 1u | (3u << 1));

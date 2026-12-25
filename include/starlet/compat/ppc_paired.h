@@ -97,7 +97,7 @@ static inline ps_reg fnmadds(ps_reg a, ps_reg c, ps_reg b) { return ps_fill(-__b
 static inline ps_reg fnmsubs(ps_reg a, ps_reg c, ps_reg b) { return ps_fill(-__builtin_fmaf(a.ps0, c.ps0, -b.ps0)); }
 
 static inline ps_reg fres(ps_reg b) { return ps_fill(__fres(b.ps0)); }
-/* frsqrte is a double-precision instruction, so it writes ps0 only. */
+/* Double precision, so it writes ps0 only. */
 static inline ps_reg frsqrte(ps_reg d, ps_reg b)
 {
 	d.ps0 = (float)__frsqrte(b.ps0);
@@ -112,7 +112,7 @@ static inline ps_reg ps_nabs(ps_reg b) { return ps_pair(-__builtin_fabsf(b.ps0),
 static inline ps_reg ps_res(ps_reg b) { return ps_pair(__fres(b.ps0), __fres(b.ps1)); }
 static inline ps_reg ps_rsqrte(ps_reg b) { return ps_pair((float)__frsqrte(b.ps0), (float)__frsqrte(b.ps1)); }
 
-/* psq_l and psq_st with the GQR value gqr. */
+/* gqr is the register's value. */
 static inline ps_reg psq_lq(const void* base, long offset, uint32_t gqr)
 {
 	const char* p = (const char*)base + offset;

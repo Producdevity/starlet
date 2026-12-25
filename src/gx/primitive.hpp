@@ -7,7 +7,7 @@
 
 namespace starlet::gx {
 
-// The topology and index count n vertices of a GX primitive expand to. False when n does not fit it.
+// False when n does not fit the primitive.
 bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, std::size_t& count);
 
 } // namespace starlet::gx

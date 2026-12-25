@@ -134,7 +134,7 @@ void images() {
     check(be16(fat + 6) == 59 && be16(fat + 8) == 4, "an empty card has 59 free blocks, last allocated 4");
     for (int copy = 0; copy < 2; ++copy) {
         const std::uint8_t* f = img + (3 + copy) * block_size;
-        std::uint32_t s = 0, si = 0;  // __CARDCheckSum over the check code onwards.
+        std::uint32_t s = 0, si = 0;  // __CARDCheckSum
         for (std::size_t i = 4; i < block_size; i += 2) {
             s += be16(f + i);
             si += std::uint16_t(~be16(f + i));

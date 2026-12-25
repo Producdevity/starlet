@@ -105,7 +105,7 @@ void formats() {
         std::vector<std::uint8_t> rgba(std::size_t(p.width) * p.height * 4);
         for (auto& v : rgba) v = static_cast<std::uint8_t>(random());
         if (rgba6) for (auto& v : rgba) v = static_cast<std::uint8_t>((v & 0xfc) | (v >> 6));
-        // Depth reads back as its high, middle and low bytes with an opaque alpha.
+        // High, middle and low byte.
         if (p.depth) for (std::size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
         const auto size = texture_copy_bytes(p);
         const auto capacity = size + 64;
@@ -118,14 +118,14 @@ void formats() {
         const auto name = "format " + std::to_string(format) + " variant " + std::to_string(variant) +
                           " half " + std::to_string(half) + " rgba6 " + std::to_string(rgba6);
         require(std::memcmp(stored, encoded, capacity) == 0, name + ": stored bytes differ from encoder");
-        // Sampling sees the copy as a texture only when its stride is the natural tile-row size.
+        // Only a natural tile-row stride samples as a texture.
         if (variant == 0)
             require(sample(p, {encoded, encoded + capacity}) == decoded, name + ": decoded texels differ from texture sampling");
         ++cases;
     }
     require(cases == 156, "case count");
 }
-// Twilight Princess's half-size depth copy for depth of field and heat haze: GX_TF_Z16 from an RGBA6 EFB.
+// Twilight Princess's depth of field and heat haze: GX_TF_Z16 at half size from an RGBA6 EFB.
 void z16_plan() {
     Memory memory; Sink sink; Decoder decoder(memory, sink);
     require(decoder.write_u8(0x61) && decoder.write_u32(0x43000041u), "pixel format");
@@ -139,7 +139,7 @@ void z16_plan() {
     bool refused = false;
     try { plan_texture_copy(decoder.state(), r, false); } catch (const std::exception&) { refused = true; }
     require(refused, "depth copy to RGB565 is refused");
-    // The SDK switches the PE to Z24 for a depth copy and back afterwards.
+    // The SDK switches the PE to Z24 for a depth copy.
     require(decoder.write_u8(0x61) && decoder.write_u32(0x43000043u), "Z24 pixel format");
     r.command = 0x52010238u;
     const auto z = plan_texture_copy(decoder.state(), r, false);
@@ -168,9 +168,8 @@ void intensity_plans() {
     try { plan_texture_copy(decoder.state(), r, false); } catch (const std::exception&) { refused = true; }
     require(refused, "RGB565 has no intensity copy");
 }
-// Pikmin 2's ShadowCylinder2 passes its bottom-right corner as the size: in the lower
-// split-screen view that is 608x448 from row 224. The rectangle is cut to the EFB's last row
-// and reads the rows below the frame from the strip.
+// Pikmin 2's ShadowCylinder2 passes its bottom-right corner as the size: 608x448 from row 224 in the lower
+// split-screen view.
 void clipped_plan() {
     Memory memory; Sink sink; Decoder decoder(memory, sink);
     TextureCopyRegisters r{};
@@ -179,7 +178,7 @@ void clipped_plan() {
     const auto p = plan_texture_copy(decoder.state(), r, false);
     require(p.y == 224 && p.width == 608 && p.height == EfbLayout::rows - 224 && !p.strip && p.split, "rectangle cut to the EFB's bottom");
     require(p.destination_width() == 304 && p.destination_height() == (EfbLayout::rows - 224) / 2, "destination keeps the covered rows");
-    // A clearing copy across the frame's last row clears both targets' parts.
+    // Across the frame's last row.
     r.source = 0x49000000u; r.size = 0x4a000000u | (511u << 10) | 511u; r.stride = 0x4d000000u | 64u; r.command = 0x52010808u;
     const auto goop = plan_texture_copy(decoder.state(), r, true);
     const int below = 512 - goop.efb.height;
@@ -190,7 +189,7 @@ void clipped_plan() {
     r.size = 0x4a000000u | (99u << 10) | 99u;
     const auto inside = plan_texture_copy(decoder.state(), r, true);
     require(!inside.split && inside.clear && !inside.clear->strip_rectangle.height, "copy inside the frame is not split");
-    // A clearing copy wholly below the frame clears only the strip's rows.
+    // Below the frame.
     r.source = 0x49000000u | (500u << 10); r.size = 0x4a000000u | (15u << 10) | 63u;
     const auto below_frame = plan_texture_copy(decoder.state(), r, true);
     require(below_frame.strip && below_frame.clear && !below_frame.clear->rectangle.height &&
@@ -201,8 +200,7 @@ void clipped_plan() {
     const auto wide = plan_texture_copy(decoder.state(), r, false);
     require(wide.x == 400 && wide.width == EfbLayout::width - 400 && wide.height == 100, "rectangle cut to the frame's right edge");
 }
-// GX_TF_Z16 copies use PE format 11 (RG8): each texel stores Z's middle byte, then its high byte,
-// so sampling the copy as IA8 gives the high byte as intensity.
+// GX_TF_Z16 copies use PE format 11 (RG8): Z's middle byte, then its high byte.
 void z16_layout() {
     TextureCopy p;
     p.format = 11; p.depth = true; p.width = 4; p.height = 4; p.stride = 32;

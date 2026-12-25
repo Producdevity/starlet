@@ -217,7 +217,7 @@ std::string pixel_stage_glsl(const PixelPlan& p) {
     }
     if (p.force_alpha) g += "    c.a = forced_alpha;\n";
     if (p.dither)
-        // Computes the 4x4 bayer table.
+        // The 4x4 Bayer table.
         g += "    uvec2 q = uvec2(efb)&3u; uint x = q.x^q.y;\n"
              "    uint bayer = ((x&1u)<<3u)|((q.y&1u)<<2u)|(x&2u)|((q.y&2u)>>1u);\n"
              "    c.rgb = (((c.rgb-(c.rgb>>6u))<<2u)+uvec3(bayer))>>4u;\n";

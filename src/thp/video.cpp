@@ -12,15 +12,13 @@ inline void require(bool value, const char *message) {
         fail(message);
 }
 
-// Coding order (ITU-T T.81 figure A.6) to column * 8 + row, so that both IDCT passes work across
-// contiguous lanes.
+// ITU-T T.81 figure A.6, transposed so that both IDCT passes work across contiguous lanes.
 constexpr std::array<std::uint8_t, 64> transposed_order{
     0,  8,  1,  2,  9,  16, 24, 17, 10, 3,  4,  11, 18, 25, 32, 40, 33, 26, 19, 12, 5,  6,
     13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7,  15, 22, 29, 36, 43, 50, 57, 58,
     51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63};
 
-// sqrt(2) cos(k pi / 16), and 1 for k = 0. Folded into the quantization tables, they leave the IDCT
-// with five multiplications per pass.
+// sqrt(2) cos(k pi / 16), and 1 for k = 0.
 constexpr std::array<float, 8> aan_scale{1.0f,         1.387039845f, 1.306562965f, 1.175875602f,
                                          1.0f,         0.785694958f, 0.541196100f, 0.275899379f};
 
@@ -47,7 +45,7 @@ inline void idct8(float *v, std::size_t stride) {
     v[4 * stride] = e3 - o4;
 }
 
-// c is transposed (column * 8 + row); the samples are row-major.
+// c is column-major, the samples row-major.
 void inverse_dct(std::array<float, 64> &c, std::array<std::uint8_t, 64> &samples) {
     for (unsigned row = 0; row < 8; ++row)
         idct8(c.data() + row, 8);
@@ -63,8 +61,7 @@ void inverse_dct(std::array<float, 64> &c, std::array<std::uint8_t, 64> &samples
 
 constexpr unsigned lookup_bits = 9;
 
-// A symbol that a lookup_bits prefix resolves. If the coefficient bits after it fit too, value holds the
-// coefficient and skip covers both.
+// value and skip also cover the coefficient bits when they fit the lookup.
 struct FastSymbol {
     std::int16_t value;
     std::uint8_t skip;
@@ -83,13 +80,11 @@ int extend(unsigned bits, unsigned size) {
     return bits < (1u << (size - 1)) ? int(bits) - (1 << size) + 1 : int(bits);
 }
 
-// THP's entropy-coded data has neither 0xFF00 stuffing nor restart markers; a restart interval only
-// realigns to the next byte.
+// No 0xFF00 stuffing or restart markers; a restart interval only aligns to the next byte.
 class BitReader {
   public:
     explicit BitReader(View data) : data_(data.data()), size_(data.size()) { refill(); }
-    // Caches at least 32 bits, enough for one coefficient. Bytes past the end read as zero; check()
-    // rejects a frame that consumed them.
+    // Bytes past the end read as zero; check() rejects a frame that used them.
     [[gnu::always_inline]] void refill() {
         if (available_ < 32)
             load();
@@ -191,8 +186,7 @@ struct VideoDecoder::Impl {
     std::array<std::uint8_t, 3> quantization_selector{};
     std::array<const Huffman *, 3> dc{}, ac{};
     unsigned restart_interval = 0;
-    // GX I8: 8x4 texel tiles in row-major order, so an 8x8 block is two 32-byte runs one tile row apart.
-    // Planes cover whole MCU rows.
+    // 8x4 texel tiles, so an 8x8 block is two 32-byte runs one tile row apart. Planes cover whole MCU rows.
     std::array<std::vector<std::uint8_t>, 3> plane;
     std::array<unsigned, 3> plane_width{};
 
@@ -282,7 +276,7 @@ struct VideoDecoder::Impl {
         const auto difference = next_coefficient(bits, *dc[component]);
         require(difference.symbol < 16, "invalid THP DC difference size");
         prediction += difference.value;
-        // At the IDCT's scale of eight, 1028 is the level shift by 128 plus 0.5 for the truncation below.
+        // 128 level shift plus 0.5, times the IDCT's scale of eight.
         alignas(16) std::array<float, 64> c{};
         c[0] = float(prediction) * q[0] + 1028.0f;
         bool detail = false;
@@ -367,7 +361,7 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
     d.quantization_valid = {};
     d.huffman_valid = {};
     d.restart_interval = 0;
-    // As in the SDK's THPVideoDecode, fill bytes are skipped and the scan runs to the packet's end.
+    // As in THPVideoDecode, fill bytes are skipped and the scan runs to the packet's end.
     bool frame = false;
     for (std::size_t at = 0;;) {
         require(at < source.size() && source.u8(at) == 0xff, "THP video frame lacks a marker");
@@ -398,7 +392,6 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
             throw Error("unsupported THP video marker");
         }
     }
-    // What follows the visible rows is the last MCU row's overhang.
     for (unsigned i = 0; i < 3; ++i)
         std::memcpy(planes[i].data, d.plane[i].data(), std::size_t(width >> (i != 0)) * (height >> (i != 0)));
 }

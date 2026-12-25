@@ -107,14 +107,14 @@ void ops_types_and_bias() {
 
 void depth_and_fog_gates() {
     Fixture f; jfw_clear_efb(f, {{0, 0, 0, 0}});
-    f.bp(0x40, 0); // Depth test off: the Z texture changes nothing.
+    f.bp(0x40, 0);
     auto captured = f.capture(); auto planned = plan_gles_draw(packet(captured));
     const auto off_key = pipeline(planned).key;
     check(!has(planned.pipeline.fragment, "gl_FragDepth") && !has(planned.pipeline.fragment, "uGxZBias"),
           "no Z code without a depth test");
     auto fast = direct(f, DirectShading::fast);
     check(fast && !has(fast.program->fragment, "gxZ") && !fast.program->z_texture.depth, "fast: no Z code without depth or fog");
-    f.bp(0xf1, 2u << 21); // Linear fog reads the Z-texture depth.
+    f.bp(0xf1, 2u << 21);
     fast = direct(f, DirectShading::fast);
     check(fast && has(fast.program->fragment, "highp float gxDepth=float(gxZ)/16777216.0;") &&
           has(fast.program->fragment, "gxDepth*uGxFog.z") && !has(fast.program->fragment, "gl_FragCoord.z*uGxFog.z") &&
@@ -155,7 +155,7 @@ void swaps_and_rejections() {
     }
 }
 
-// Galaxy's frame loop enables constant alpha while the EFB is still RGB8 after the logo scene.
+// As in Galaxy's frame loop after the logo scene.
 void constant_alpha_in_rgb8() {
     for (const std::uint32_t blend : {0u, 1u | (4u << 8) | (5u << 5)}) {
         Fixture off; jfw_clear_efb(off, {{0x20, 0x40, 0x60, 0xff}}); off.bp(0x41, off.decoder.state().bp(0x41) | blend);
@@ -172,7 +172,6 @@ void constant_alpha_in_rgb8() {
         }
     }
 }
-// State earlier draws leave behind that the clear quad ignores on the console.
 void frame_clear_leftovers() {
     const std::array<std::uint8_t, 4> color{{0x20, 0x40, 0x60, 0xff}};
     Fixture base; jfw_clear_efb(base, color, true);
@@ -184,7 +183,7 @@ void frame_clear_leftovers() {
     check(planned.rectangle.width == expected.rectangle.width && planned.rectangle.height == expected.rectangle.height &&
           planned.tile == expected.tile && planned.rgba6 && planned.alpha_write == expected.alpha_write,
           "leftover range adjustment and coplanar mode clear the same");
-    // Freezeflame leaves linear fog on (BP F1 = 43be36). An A of 1 with B at the far plane fogs it fully.
+    // Freezeflame leaves linear fog on. An A of 1 with B at the far plane fogs it fully.
     f.bp(0xee, 127u << 11); f.bp(0xef, 0x800000); f.bp(0xf0, 1); f.bp(0xf1, 0x43be36); f.bp(0xf2, 0x80c0ff);
     const auto tile = [&] { return plan_efb_clear(f.decoder.state(), 0, 0, 640, 456, color).tile; };
     Fixture fogged; jfw_clear_efb(fogged, color, true);

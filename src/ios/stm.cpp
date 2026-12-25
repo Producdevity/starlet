@@ -14,7 +14,7 @@ enum StmIoctl : std::uint32_t {
     kStmLedMode = 0x6002,
 };
 
-// Stays pending until released: there are no console buttons to report.
+// Pending until released: there are no console buttons.
 std::optional<Request> hook;
 
 class EventHook final : public Handle {

@@ -21,7 +21,6 @@ Stick gamecube_stick(int raw_x, int raw_y, const StickResponse& response) {
     const float gate = float(response.gate_radius), dead = float(response.gate_dead_zone);
     x = std::copysign(std::max(std::fabs(x) * gate - dead, 0.f), x);
     y = std::copysign(std::max(std::fabs(y) * gate - dead, 0.f), y);
-    // The octagon's edges run from (range, 0) to (corner, corner).
     const float range = float(response.range), corner = float(response.gate_corner);
     const float high = std::max(std::fabs(x), std::fabs(y)), low = std::min(std::fabs(x), std::fabs(y));
     const float over = std::max((corner * high + (range - corner) * low) / (corner * range), 1.f);
@@ -39,7 +38,7 @@ bool pressed(const Gamepad& pad, Input input, std::int16_t trigger_threshold) {
 }
 
 Stick read_stick(std::int16_t x, std::int16_t y, const StickResponse& response) {
-    // Negated as an int, so SDL's -32768 reads as full up.
+    // An int, since -(-32768) does not fit Sint16.
     const int raw_x = x, raw_y = -int(y);
     if (response.shape == StickResponse::Shape::gamecube) return gamecube_stick(raw_x, raw_y, response);
     Stick stick;

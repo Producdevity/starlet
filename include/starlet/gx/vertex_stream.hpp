@@ -12,10 +12,9 @@
 
 namespace starlet::gx {
 
-// An interleaved record of the attributes a layout has, in this order: float position (Z 0 for XY),
-// float normal or NBT, RGBA8 colours, float ST (T 0 for S only), matrix rows as three words
-// (PN|TEX0|TEX1, TEX2-4, TEX5-7), and the TEV registers as signed 16-bit RGBA. Only batched streams,
-// whose positions are in eye space, have registers; append_stream_vertices does not write them.
+// An interleaved record of the attributes a layout has, in this order: float position, float normal or NBT, RGBA8
+// colors, float ST, matrix rows as three words (PN|TEX0|TEX1, TEX2-4, TEX5-7), and for batched streams the TEV
+// registers as signed 16-bit RGBA, which append_stream_vertices does not write.
 struct StreamFormat {
     std::uint8_t normal_vectors = 0; // 0, 1 (N) or 3 (NBT).
     std::uint8_t colors = 0;         // Bit per color channel.
@@ -64,15 +63,13 @@ private:
     bool nonfinite_ = false;
 #endif
 };
-// 2^-fraction.
 inline float fraction_scale(unsigned fraction) {
     const std::uint32_t bits = (127u - fraction) << 23;
     float scale;
     std::memcpy(&scale, &bits, sizeof scale);
     return scale;
 }
-// The current matrix rows packed like the per-vertex words, for layouts without matrix indices. The
-// top byte of the first word is the normal matrix's (transform_normal_row).
+// The current matrix rows packed like the per-vertex words, for layouts without matrix indices.
 std::array<std::uint32_t, 3> stream_matrix_latches(const State&);
 
 struct StreamResult {
@@ -82,31 +79,30 @@ struct StreamResult {
     std::uint32_t vertices = 0, indices = 0;
     explicit operator bool() const { return error == VertexError::none; }
 };
-// The bytes a load read from each indexed array, relative to its CP base.
+// Relative to each array's CP base.
 struct StreamArraySpans {
     struct Span { std::size_t first = 0, end = 0; std::uint8_t native_unit = 0; bool host_order = false; };
     std::array<Span, 12> arrays{};
-    // False when an element was read through MemoryReader::copy instead of a view.
+    // False when an element was read through MemoryReader::copy.
     bool viewed = true;
 };
-// Call inside CommandSink::draw. Appends one record per vertex, zeroed for disabled ones, and
-// triangle-list indices counted from first_index. Lines, points and partially disabled primitives are
-// errors; a failure leaves both vectors as they were.
+// Call inside CommandSink::draw. One record per vertex, zeroed for disabled ones, and triangle-list indices from
+// first_index. Lines, points and partially disabled primitives are errors. A failure changes neither vector.
 StreamResult append_stream_vertices(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                     std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
                                     std::uint32_t first_index, StreamArraySpans* spans = nullptr, std::array<float, 6>* bounds = nullptr);
-// The same records for a line or point draw, for expand_lines_points. Disabled vertices are errors.
+// For expand_lines_points. Disabled vertices are errors.
 StreamResult append_stream_records(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                    std::vector<std::uint8_t>& vertices);
 
-// Converted geometry of one display list and vertex layout. The array bases may change between
-// updates; discard the object when the list or the layout changes.
+// Converted geometry of one display list and vertex layout. The array bases may change between updates; the list
+// and the layout may not.
 class StreamGeometry {
 public:
     StreamResult update(const State&, const Draw&, MemoryReader&, const StreamFormat&);
-    // Whole records. Copies in the positions and normals of later updates first.
+    // Copies in the positions and normals of later updates first.
     const std::vector<std::uint8_t>& vertices();
-    // The positions and normals alone, StreamFormat::moving_stride() bytes per record.
+    // StreamFormat::moving_stride() bytes per record.
     const std::vector<std::uint8_t>& moving() const { return moving_; }
     const std::vector<std::uint32_t>& indices() const { return indices_; }
     std::uint16_t changed_columns() const { return changed_; }

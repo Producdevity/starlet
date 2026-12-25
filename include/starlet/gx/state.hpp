@@ -43,8 +43,8 @@ struct TexGen {
     std::uint8_t bump_light = 0;
 };
 
-// A host texture's size past the 1024 texels an image register holds; zero when unset. It applies
-// while the map's register holds the low ten bits of each dimension.
+// A host texture's size past the 1024 texels an image register holds. It applies while the map's register holds
+// the low ten bits of each dimension.
 struct TextureExtent {
     std::uint16_t width = 0, height = 0;
     bool operator==(const TextureExtent& o) const { return width == o.width && height == o.height; }
@@ -57,8 +57,8 @@ struct PaletteBlock {
     std::uint16_t valid_chunks = 0;
 };
 
-// The frame fills the EFB's top height rows, which depend on the game's render mode. Renderers keep the
-// rows below, used for scratch work such as blur, in a separate target.
+// The frame fills the EFB's top height rows. Renderers keep the rows below, used for scratch work such as blur,
+// in a separate target.
 struct EfbLayout {
     static constexpr int width = 640, rows = 528;
     int height = 456;
@@ -82,19 +82,19 @@ public:
     std::uint32_t xf(std::uint16_t address) const;
     const std::uint32_t* xf_data() const { return xf_.data(); } // xf_words entries.
     TexGen texgen(std::uint8_t index) const;
-    // The current row. attribute: 0 position and normal, 1..8 texture coordinates.
+    // attribute: 0 position and normal, 1..8 texture coordinates.
     std::uint8_t matrix_index(std::uint8_t attribute) const;
     bool vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& error) const;
     // Offsets are relative to TMEM 0x80000.
     bool read_palette(std::size_t offset, std::uint8_t* destination, std::size_t size) const;
     bool palette_generation(std::size_t offset, std::size_t size, std::uint64_t& generation) const;
     std::uint64_t revision() const { return revision_; }
-    // Change counters; each change also advances revision().
+    // Each change also advances revision().
     std::uint64_t bp_revision() const { return bp_revision_; }
-    // Leaves out the TEV colour registers.
+    // Without the TEV color registers.
     std::uint64_t bp_state_revision() const { return bp_state_revision_; }
     std::uint64_t cp_revision() const { return cp_revision_; }
-    // Leaves out array bases and strides.
+    // Without array bases and strides.
     std::uint64_t cp_layout_revision() const { return cp_layout_revision_; }
     std::uint64_t xf_memory_revision() const { return xf_memory_revision_; } // XF below 0x1000.
     std::uint64_t xf_register_revision() const { return xf_register_revision_; }
@@ -105,14 +105,14 @@ public:
     struct XfWrite { std::uint64_t revision = 0; std::uint16_t first = 0, end = 0; };
     XfWrite last_xf_memory_write() const { return last_xf_memory_write_; }
     const TextureExtent& texture_extent(std::uint8_t map) const { return texture_extents_[map & 7]; }
-    // The register words of direct_program_words, in its order.
+    // In the order of direct_program_words.
     const std::array<std::uint32_t, 96>& program_registers() const { sync_registers(); return program_registers_; }
     std::uint64_t program_register_hash() const { sync_registers(); return fold_lanes(program_lanes_.data()); }
     struct DrawRegisters {
         std::array<std::uint32_t, 278> words{};
-        // Hash sums, four lanes each: words below 270, then the TEV colours.
+        // Four lanes each: words below 270, then the TEV colors.
         std::array<std::uint32_t, 8> lanes{};
-        // batched leaves out the TEV colours, !indirect the indirect matrices.
+        // batched leaves out the TEV colors, !indirect the indirect matrices.
         std::uint64_t hash(bool batched, bool indirect = true) const;
         bool matches(const DrawRegisters&, bool batched, bool indirect = true) const;
     };
@@ -121,8 +121,7 @@ public:
 private:
     friend class Decoder;
     friend struct TraceAccess;
-    // Writes only set a bit; the key words and hashes catch up when a draw reads them, because games
-    // rewrite registers between draws.
+    // Games rewrite registers between draws, so key words and hashes catch up when a draw reads them.
     void mark_bp(std::uint8_t address) { bp_dirty_[address >> 6] |= std::uint64_t{1} << (address & 63); }
     void mark_xf(std::size_t address) {
         const std::size_t i = address - 0x1000;

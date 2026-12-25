@@ -1,8 +1,7 @@
 #ifndef STARLET_COMPAT_BIG_ENDIAN_H
 #define STARLET_COMPAT_BIG_ENDIAN_H
 
-/* Game files stay big-endian in memory, because the GX reads them in place. Structs that overlay
- * file data declare their multi-byte fields with BE<T>. */
+/* Game files stay big-endian in memory, because the GX reads them in place. */
 
 #ifdef __cplusplus
 
@@ -79,7 +78,7 @@ typedef BE<uint32_t> BEu32;
 typedef BE<int32_t> BEs32;
 typedef BE<float> BEf32;
 
-/* A native pointer the game keeps in a 32-bit slot of file data. Game memory lies below 4 GiB. */
+/* A native pointer in a 32-bit slot. Game memory lies below 4 GiB. */
 template <typename T>
 struct Ptr32 {
     uint32_t raw;
@@ -94,8 +93,7 @@ struct Ptr32 {
     }
 };
 
-/* A 32-bit slot that the game relocates in place: a big-endian file offset, then a big-endian
- * pointer. Game memory lies below 4 GiB. */
+/* A 32-bit slot that the game relocates in place: a big-endian file offset, then a big-endian pointer. */
 template <typename T>
 struct BEPtr {
     uint32_t raw;

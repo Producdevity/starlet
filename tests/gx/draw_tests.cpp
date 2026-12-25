@@ -339,7 +339,6 @@ void indirect_lookup_and_offsets() {
     for (const auto extra : {128u,256u,7u<<13,7u<<16,1u<<20}) {
         f.bp(0x10,0x270|extra); check(!f.capture(),"unimplemented indirect effects fail explicitly");
     }
-    // Wrapping keeps the regular coordinate modulo 256..16 texels, or drops it (GX_ITW_0).
     f.bp(0x10,0x270|(6u<<13)|(1u<<16)); const auto wrapped=f.capture();
     check(wrapped && packet(wrapped).indirect->stages[0].wrap_s==6 && packet(wrapped).indirect->stages[0].wrap_t==1 &&
           pipeline(plan_gles_draw(packet(wrapped))).fragment.find("fixed0=(ivec2(0,(base0.y&32767))+offset0)")!=std::string::npos,
@@ -568,7 +567,6 @@ void fast_program_rebuild(Fixture& f, const char* name) {
         check(rebuilt && rebuilt.program->vertex == fast.program->vertex && rebuilt.program->fragment == fast.program->fragment, name);
     }
 }
-// Program lists store the normal latch in the program words.
 void latched_normal_program_rebuild() {
     Fixture f; f.xf(0x1009, 1); f.xf(0x100e, (1u << 1) | (1u << 2) | (2u << 7));
     const auto command = f.command();
@@ -738,8 +736,7 @@ void lazy_register_sync() {
     }
 }
 
-// Random writes can leave a mapping error unvisited, so this visits every BP and XF address and
-// compares the keys with ones rebuilt in one pass.
+// Random writes can miss a register, so this visits every BP and XF address.
 void every_register_updates_its_keys() {
     Fixture stepped, flat;
     const auto layout = stepped.command().layout;

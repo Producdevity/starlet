@@ -1,4 +1,3 @@
-// Big-endian reads from byte buffers.
 #pragma once
 
 #include <cstdint>

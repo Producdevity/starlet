@@ -1,9 +1,7 @@
 #pragma once
 
-// The Dolphin GX types and functions starlet::gx_fifo implements: FIFO objects, synchronization, EFB
-// access and the pixel engine's CPU access modes, with the console SDK's values and layouts. The
-// command emitters (GXAttr, GXTev, ...) stay the game's own SDK code. Functions have C linkage, so the
-// game's calls bind to them by name.
+// The GX types and functions starlet::gx_fifo implements, with the SDK's values and layouts. The command
+// emitters (GXAttr, GXTev, ...) stay the game's own SDK code.
 
 #include "starlet/sdk/os.h"
 #include "starlet/sdk/vi.h"
@@ -20,15 +18,13 @@ constexpr GXBool GX_ENABLE = 1;
 
 constexpr u8 GX_FIFO_CMD_LOAD_BP_REG = 0x61;
 
-// The SDK's opaque FIFO object.
 struct GXFifoObj {
     u8 pad[128];
 };
 static_assert(sizeof(GXFifoObj) == 128, "the SDK's FIFO object");
 
-// Its private layout: the console's field order (__GXFifoObj), with native pointers. A port's
-// decompilation compiled natively lays its private struct out the same way, so its own SDK code
-// (GXBeginDisplayList) and this module agree on the fields.
+// The console's field order (__GXFifoObj), with native pointers. The game's own SDK code (GXBeginDisplayList)
+// reads these fields too.
 struct GXFifoObjPriv {
     u8* base;
     u8* top;  // base + size - 4
@@ -107,7 +103,6 @@ static_assert(offsetof(GXRenderModeObj, fbWidth) == 0x04 && offsetof(GXRenderMod
 
 extern "C" {
 
-// GXFifo.c
 void __GXFifoInit();
 void __GXSaveCPUFifoAux(starlet::sdk::GXFifoObjPriv* fifo);
 void GXInitFifoBase(starlet::sdk::GXFifoObj* fifo, void* base, starlet::sdk::u32 size);
@@ -134,7 +129,6 @@ void GXDisableBreakPt();
 starlet::sdk::OSThread* GXSetCurrentGXThread();
 starlet::sdk::OSThread* GXGetCurrentGXThread();
 
-// GXMisc.c
 void GXFlush();
 void GXResetWriteGatherPipe();
 void GXAbortFrame();

@@ -10,8 +10,8 @@
 
 namespace starlet::gx {
 namespace {
-// GX clamps each pixel's depth, GL the ends of the range. The results match when the range ends just past
-// [0,1] or lies wholly outside it.
+// GX clamps each pixel's depth, GL the ends of the range. They agree when the range ends just past [0,1] or
+// lies wholly outside it.
 bool depth_range_fits(float near_depth, float far_depth) {
     constexpr float slack = 1.0f / 256;
     const auto [low, high] = std::minmax({near_depth, far_depth});
@@ -36,7 +36,7 @@ RasterCapture capture_raster(const State& state) {
     r.scissor_words = {{state.bp(0x20), state.bp(0x21)}};
     const int scissor[4] = {int((r.scissor_words[0] >> 12) & 0x7ff), int(r.scissor_words[0] & 0x7ff),
                             int((r.scissor_words[1] >> 12) & 0x7ff), int(r.scissor_words[1] & 0x7ff)};
-    // EFB pixel e is drawn when (e + offset) mod 2048 is inside the scissor. Only unusual offsets wrap.
+    // Only unusual offsets wrap.
     int shift[2];
     for (unsigned axis = 0; axis < 2; ++axis) {
         const int first = scissor[axis], last = scissor[axis + 2], q = r.quad_offset[axis];
@@ -57,7 +57,7 @@ RasterCapture capture_raster(const State& state) {
     const int x0 = std::clamp(left, 0, EfbLayout::width), x1 = std::clamp(right, 0, EfbLayout::width);
     int y0 = std::clamp(top, 0, EfbLayout::rows), y1 = std::clamp(bottom, 0, EfbLayout::rows);
     r.strip = y0 >= r.efb.height && y1 > y0;
-    // GL clips at the viewport, so the viewport must reach the strip too.
+    // GL clips at the viewport.
     const double viewport_end = r.viewport.top + r.viewport.height;
     r.split = y0 < r.efb.height && y1 > r.efb.height && r.viewport.height > 0 && viewport_end > r.efb.height &&
               r.viewport.top < r.efb.height;
@@ -100,7 +100,6 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
         return GlesRasterResult{{RasterError::unsupported_state, message}, {}};
     };
     if (r.split) {
-        // The two parts differ only in viewport and scissor.
         auto frame = r;
         frame.split = false;
         auto planned = plan_gles_raster(frame, rgba6_copy, guard_band, fractional);
@@ -181,7 +180,7 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
     if (!decode_z_texture(r.z_texture[0], r.z_texture[1], z_texture)) return reject("reserved GX Z-texture state");
     p.depth_test = r.z_mode & 1; p.depth_write = r.z_mode & 16;
     p.depth_compare = (r.z_mode >> 1) & 7;
-    // A Z texture needs the depth test after texturing (GX manual 11.2).
+    // A Z texture needs the late depth test (GX manual 11.2).
     p.early_depth = p.depth_test && (r.pixel_control & 64) && !z_texture.active();
     p.depth_range = {{near_depth,far_depth}};
     p.source_factor = (r.color_mode >> 8) & 7;
@@ -247,7 +246,7 @@ GlesRasterPlan::Fog plan_fog(const RasterSnapshot& r) {
     GlesRasterPlan::Fog fog;
     fog.type = static_cast<std::uint8_t>((r.fog[9] >> 21) & 7);
     if (!fog.type) return fog;
-    // The sign, exponent and top 11 mantissa bits of a binary32.
+    // The top 20 bits of a binary32.
     const auto float20 = [](std::uint32_t v) {
         return as_float(((v >> 19) & 1) << 31 | ((v >> 11) & 0xff) << 23 | (v & 0x7ff) << 12);
     };

@@ -91,7 +91,6 @@ int main() {
             require(NANDOpen("banner.bin",&info,NAND_ACCESS_READ) == 0 && NANDGetLength(&info,&length) == 0 && length == 6 && NANDClose(&info) == 0,"moved banner persisted");
             fd=open(outside.c_str(),O_RDONLY); char guard[4]{}; require(fd>=0 && ::read(fd,guard,4)==4 && close(fd)==0 && !std::memcmp(guard,"keep",4),"outside file unchanged");
         }
-        // Shutdown closes the descriptors without touching the caller's NANDFileInfo.
         require(NANDOpen("GameData.bin",&info,NAND_ACCESS_READ) == 0,"open at shutdown");
         stop();
         require(NANDGetLength(&info,&length) == NAND_RESULT_FATAL_ERROR,"unmounted handles fail");

@@ -22,8 +22,7 @@
 namespace starlet::host {
 namespace {
 
-std::atomic<int> requester{0};  // The requesting signal, -1 for code, 0 while none.
-// The write end of the pipe that wakes waiters.
+std::atomic<int> requester{0};  // A signal, -1 for code, 0 for none.
 std::atomic<int> wake_fd{-1};
 static_assert(std::atomic<int>::is_always_lock_free, "the signal handler needs a lock-free flag");
 
@@ -33,7 +32,7 @@ std::atomic<bool> exiting{false};
 thread_local bool exiting_here = false;
 std::atomic<bool> watching{false};
 
-// The byte is never read, so every poll returns once the quit is requested.
+// The byte is never read, so every later poll returns.
 int wake_read_fd() {
     static const int read_end = [] {
         int ends[2];
@@ -88,7 +87,7 @@ bool quit_requested() noexcept { return requester.load(std::memory_order_acquire
 int quit_signal() noexcept { return std::max(requester.load(std::memory_order_acquire), 0); }
 
 void wait_for_quit() {
-    // Before the check, so a request after it wakes the poll.
+    // Before the check, so that a later request wakes the poll.
     wake_read_fd();
     while (!quit_requested()) wait_on_pipe(-1);
 }
@@ -119,7 +118,6 @@ void on_quit(std::function<void()> flush) {
 
 void exit_now(int status) {
     if (exiting.exchange(true)) {
-        // A flush that exits again ends the process; any other thread waits for the first.
         if (exiting_here) std::_Exit(status);
         for (;;) pause();
     }

@@ -10,7 +10,7 @@ struct Memory:MemoryReader{bool copy(std::uint32_t,std::uint8_t*,std::size_t)ove
 struct Sink:CommandSink{bool draw(const State&,const Draw&,MemoryReader&)override{return true;}bool bp_write(const State&,std::uint8_t,std::uint32_t)override{return true;}bool invalidate_vertices()override{return true;}};
 struct Fixture{Memory memory;Sink sink;Decoder decoder{memory,sink};void bp(unsigned reg,unsigned value){require(bool(decoder.write_u8(0x61)),"opcode");require(bool(decoder.write_u32((reg<<24)|value)),"payload");}};
 void ordering(){
-    // Expected predicates for incoming below/equal/above stored, in GX enum order.
+    // Incoming below/equal/above stored, in GX enum order.
     const unsigned truth[8]={0,1,2,3,4,5,6,7};
     unsigned checks=0;
     for(unsigned format:{0u,1u})for(unsigned early:{0u,1u})for(unsigned enable:{0u,1u})for(unsigned write:{0u,1u})for(unsigned alpha:{0u,1u})for(unsigned fn=0;fn<8;++fn){

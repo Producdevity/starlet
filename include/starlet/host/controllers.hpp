@@ -7,8 +7,7 @@
 
 namespace starlet::host {
 
-// SDL game controllers in SDL's device order. A joystick without a mapping (SDL_GAMECONTROLLERCONFIG)
-// is logged and left closed.
+// In SDL's device order. A joystick without a mapping (SDL_GAMECONTROLLERCONFIG) is logged and left closed.
 class Controllers {
 public:
     using Log = std::function<void(const char* line)>;
@@ -21,7 +20,7 @@ public:
 
     // On the thread that pumps SDL's events.
     void update();
-    // Any thread. The sample from the last update; disconnected for an empty slot.
+    // Any thread.
     Gamepad state(unsigned slot) const;
     unsigned slots() const noexcept;
 

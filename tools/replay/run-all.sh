@@ -13,8 +13,7 @@ cmake -S /starlet -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTARLET_GLES=O
 replay=/build/tools/replay/starlet-replay
 echo "built in $(( $(date +%s) - start )) s"
 
-# Every program the renderer generates outside draws, and the programs listed by the traces'
-# references (fast shading) and by the ports' shipped lists in /traces/programs.
+# Also the programs in the traces' references and in the ports' lists in /traces/programs.
 status=0
 shopt -s nullglob
 COLD=${COLD:-also}

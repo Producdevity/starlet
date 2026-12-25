@@ -169,8 +169,7 @@ void gamecube_extract(const Scratch& dir) {
             "a failing hook removes the output");
 }
 
-// Galaxy's setup: a Wii RVZ, only sys/fst.bin, a manifest for one of two discs, and assets carved
-// from main.dol.
+// Galaxy's setup.
 void wii_install(const Scratch& dir) {
     const WiiDisc usa("RMGE01"), europe("RMGP01");
     const auto manifest = usa.manifest();

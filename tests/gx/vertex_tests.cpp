@@ -558,7 +558,7 @@ void latched_normal_capture() {
     float_vertex(v, {1, 0, 0}); float_vertex(v, {0, 1, 0}); run(v, 2);
     f.configure(1u << 9 | 1u << 11, 0, 1 | (4u << 1) | (1u << 9) | (4u << 10));
     v.clear(); float_vertex(v, {1, 2, 3, 4, 5, 6, 7, 8, 9}); run(v, 1);
-    // Narrower after wider with no consumer between keeps the wider one's remaining components.
+    // Narrower after wider keeps the wider one's remaining components.
     f.configure(2u << 9 | 1u << 11, 0, 1 | (4u << 1) | (4u << 10));
     v = {0}; for (float c : {7.f, 8.f, 9.f}) be_float(v, c);
     v.push_back(255); for (float c : {1.f, 1.f, 1.f}) be_float(v, c);
@@ -585,7 +585,7 @@ void latched_normal_capture() {
         require(latest_normal(f.decoder.state(), d, f.memory, latch) == 3 && latch[2] == 0.f,
                 "disabled final run falls back to the previous run");
     }
-    // Indexed normals read their array when drawn, not when the latch is consumed.
+    // Indexed normals read their array when drawn.
     f.configure(1u << 9 | 2u << 11, 0, 1 | (4u << 1) | (3u << 10));
     f.array(1, 0x3000, 6, {0x20, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0x30, 0});
     v = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}; run(v, 1);

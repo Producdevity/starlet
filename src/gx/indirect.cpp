@@ -22,13 +22,12 @@ IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
     result->state_revision = state.revision();
     for (unsigned i = 0; i < tev.stage_count; ++i) {
         const auto word = state.bp(0x10 + i);
-        // The low seven bits have no effect without an offset, wrapping or bump alpha.
         if (!(word & ~0x7fu)) continue;
         const unsigned lookup = word & 3, wrap_s = (word >> 13) & 7, wrap_t = (word >> 16) & 7;
         unsigned matrix = (word >> 9) & 15;
         if ((word & ~0xffe7fu) || matrix > 3 || wrap_s == 7 || wrap_t == 7)
             return fail("indirect mapping requires static matrices without feedback or bump alpha");
-        // Undefined on the console; here it adds no offset and still wraps.
+        // Undefined on the console.
         if (lookup >= count) matrix = 0;
         if (!tev_stage_samples(tev, i) || (!matrix && !wrap_s && !wrap_t)) continue;
         result->stages[i] = {static_cast<std::uint8_t>(matrix ? lookup : 0), static_cast<std::uint8_t>(matrix),
@@ -40,8 +39,7 @@ IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
     for (unsigned i = 0; i < count; ++i) {
         const auto order = state.bp(0x27) >> (i * 6);
         const auto scale = state.bp(0x25 + i / 2) >> ((i & 1) * 8);
-        // A coordinate no texgen makes reads coordinate 0, following Dolphin; hardware unverified.
-        // Mario's portrait in Luigi's Mansion relies on it.
+        // Follows Dolphin; hardware unverified. Mario's portrait in Luigi's Mansion relies on it.
         const auto coordinate = (order >> 3) & 7;
         result->lookups[i] = {std::uint8_t(order & 7), std::uint8_t(coordinate < state.xf(0x103f) ? coordinate : 0),
                               std::uint8_t(scale & 15), std::uint8_t((scale >> 4) & 15)};
@@ -52,8 +50,7 @@ IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
             const auto word = state.bp(6 + m * 3 + c);
             result->matrices[m].rows[0][c] = signed11(word);
             result->matrices[m].rows[1][c] = signed11(word >> 11);
-            // The exponent has five bits. The SDK also sets bit 23 of the third column, which has no
-            // effect; Twilight Princess's heat haze relies on that.
+            // The SDK also sets bit 23 of the third column, which has no effect.
             exponent |= ((word >> 22) & (c == 2 ? 1u : 3u)) << (c * 2);
         }
         for (auto& row : result->matrices[m].rows) row[3] = static_cast<int>(exponent) - 17;
@@ -65,7 +62,6 @@ std::array<std::int32_t, 2> evaluate_indirect_offset(const IndirectMatrix& matri
                                                    std::uint8_t bias, std::uint8_t format) {
     if (bias > 7) throw std::invalid_argument("invalid indirect bias mask");
     if (format > 3) throw std::invalid_argument("invalid indirect format");
-    // The short formats use the low 5, 4 or 3 bits and a bias of 1; the 8-bit format's bias is -128.
     const int mask = format ? 0xff >> (format + 2) : 0xff, add = format ? 1 : -128;
     const std::array<int, 3> input{{(int(sample[3]) & mask) + ((bias & 1) ? add : 0),
         (int(sample[2]) & mask) + ((bias & 2) ? add : 0), (int(sample[1]) & mask) + ((bias & 4) ? add : 0)}};

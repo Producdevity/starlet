@@ -30,8 +30,7 @@ target_include_directories(starlet_gx PUBLIC "${PROJECT_SOURCE_DIR}/include" PRI
 target_compile_features(starlet_gx PUBLIC cxx_std_17)
 set_target_properties(starlet_gx PROPERTIES CXX_EXTENSIONS OFF)
 
-# Built whenever the headers exist; only STARLET_GLES links the GL library, so host tests can supply their
-# own GL functions.
+# Only STARLET_GLES links the GL library, so host tests can supply their own GL functions.
 find_path(STARLET_GLES_INCLUDE_DIR GLES3/gl31.h)
 if(STARLET_GLES AND NOT STARLET_GLES_INCLUDE_DIR)
     message(FATAL_ERROR "STARLET_GLES requires OpenGL ES 3.1 headers (set STARLET_GLES_INCLUDE_DIR)")

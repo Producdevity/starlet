@@ -29,7 +29,6 @@ struct Request {
     std::vector<Vec> in, io;
 };
 
-// A pending result is finished later with complete().
 struct Result {
     std::int32_t value = 0;
     std::uint64_t delay_ns = 0;
@@ -79,9 +78,9 @@ std::uint32_t load32(std::uint32_t physical);
 void store32(std::uint32_t physical, std::uint32_t value);
 // False if the vector is smaller than 4 bytes.
 bool put32(const Vec&, std::uint32_t value);
-// False when the string is outside RAM or has no NUL in its first max bytes.
+// Also false without a NUL in the first max bytes.
 bool string_at(std::uint32_t physical, std::uint32_t max, std::string& out);
-// Calls Host::before_write first. False when the range is outside RAM.
+// Calls Host::before_write first.
 bool write_guest(std::uint32_t physical, const void* data, std::uint32_t size);
 
 const Title& title();

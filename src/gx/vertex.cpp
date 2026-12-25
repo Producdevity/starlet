@@ -172,7 +172,7 @@ bool numbers(ArrayReader& arrays, const Attribute& a, unsigned array, const std:
 bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, std::size_t& count) {
     topology = Topology::triangles;
     switch (primitive) {
-    // Three vertices left after the last full quad draw one triangle (The Wind Waker's stars).
+    // Three vertices left after the last full quad draw a triangle (The Wind Waker's stars).
     case 0x80: count = (n / 4) * 6 + (n % 4 == 3 ? 3 : 0); return n % 4 == 0 || n % 4 == 3;
     case 0x90: count = n; return n % 3 == 0;
     case 0x98: case 0xa0: count = n >= 3 ? (n - 2) * 3 : 0; return n == 0 || n >= 3;
@@ -287,7 +287,6 @@ VertexCache::~VertexCache() = default;
 VertexCacheStats VertexCache::stats() const { return impl_->stats; }
 
 namespace {
-// The normal of the last vertex with a valid position.
 const std::uint8_t* last_normal(const Draw& draw) {
     const auto& layout = draw.layout;
     if (!layout.stride || !draw.vertices.data) return nullptr;

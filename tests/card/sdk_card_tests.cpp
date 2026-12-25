@@ -1,5 +1,4 @@
-// Slot A is a GCI folder (Dolphin's <saves>/USA/Card A), slot B is empty. Results follow the SDK,
-// file bytes follow Dolphin's GCI folder format.
+// Slot A is a GCI folder, slot B is empty.
 #include "starlet/card/sdk.hpp"
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
@@ -89,7 +88,6 @@ int count_suffix(const std::string& dir, const char* suffix) {
 
 u32 be32(const u8* p) { return u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3]; }
 
-// Seconds since 2000-01-01, local time.
 u32 card_now() {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -155,7 +153,7 @@ void fresh_card() {
     expect(!read_bytes(folder + "/card.txt").empty(), "card identity file");
 }
 
-// The created file's GCI header, as the SDK's CARDCreate fills the entry.
+// As the SDK's CARDCreate fills it.
 const u8 created_header[0x40] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x00,
     'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
@@ -168,7 +166,7 @@ const u8 created_header[0x40] = {
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 };
 
-// After Pikmin 2's MemoryCard::Mgr::doSetCardStat.
+// As Pikmin 2's MemoryCard::Mgr::doSetCardStat leaves it.
 const u8 status_header[0x40] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x05,
     'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
@@ -418,7 +416,6 @@ void gci_round_trip() {
     expect(private_files == 1 && shared_files == 1, "other games' files: private hidden, public readable");
 }
 
-// A directory holds 127 files.
 void full_directory() {
     const std::string full = root + "/full";
     starlet::card::initialize_cards(full);

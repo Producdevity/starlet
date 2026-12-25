@@ -12,7 +12,7 @@
 namespace sg = starlet::gx;
 
 namespace {
-// The sources on devices of every framebuffer fetch: programs equal on one can differ on another.
+// Programs equal with one framebuffer fetch can differ with another.
 std::string sources(const std::vector<std::uint32_t>& words) {
     std::string all;
     for (auto fetch : {sg::FramebufferFetch::none, sg::FramebufferFetch::arm, sg::FramebufferFetch::ext}) {

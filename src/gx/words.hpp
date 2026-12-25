@@ -1,4 +1,3 @@
-// Reads of the words and packed fields GX commands and registers hold.
 #pragma once
 
 #include "../bytes.hpp"

@@ -18,7 +18,7 @@ using namespace starlet::host;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-// Each mode runs in its own process: the quit request happens once per process.
+// The quit request happens once per process, so each mode runs in its own.
 namespace {
 
 void require(bool value, const std::string& why) {
@@ -56,7 +56,6 @@ int signal_mode(int number, bool sdl_first) {
     require(quit_requested() && quit_signal() == number, "the signal requested the quit");
     require(timed_woke >= 0 && timed_woke < 0.5 && untimed_woke >= 0 && untimed_woke < 0.5, "both waiters woke at once");
     require(wait_for_quit(0ms), "a later wait returns at once");
-    // SDL saw no default handler (or lost its own), so it queued no SDL_QUIT of its own.
     bool sdl_quit = false;
     poll_events([&](const SDL_Event& event) { sdl_quit |= event.type == SDL_QUIT; });
     require(!sdl_quit, "Starlet's handler, not SDL's, took the signal");
@@ -84,7 +83,6 @@ int event_mode() {
     return 0;
 }
 
-// Returns the child's exit status and what it wrote to the pipe.
 template <class Body> int child(Body body, std::string& report, double& seconds) {
     int ends[2];
     require(pipe(ends) == 0, "a report pipe");
@@ -145,7 +143,7 @@ int exit_mode() {
     return 0;
 }
 
-// SIGTERM with the main loop stalled: the watcher must exit well inside gptokeyb's 3 s.
+// The main loop stalls. The watcher must exit well inside gptokeyb's 3 s.
 int watchdog_mode() {
     int report[2], ready[2];
     require(pipe(report) == 0 && pipe(ready) == 0, "pipes");

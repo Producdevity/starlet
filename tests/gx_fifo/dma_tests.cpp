@@ -1,5 +1,4 @@
-// ARAM and disc DMA over an EFB copy the GLES renderer still keeps on the GPU must see the memory
-// the console has once the copy has run.
+// ARAM and disc DMA over an EFB copy that the GLES renderer still keeps on the GPU.
 #include "starlet/ar/ar.hpp"
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/dvd/dvd.hpp"
@@ -65,7 +64,6 @@ void bp(std::uint8_t address, std::uint32_t value) {
     GX_WRITE_U32(std::uint32_t{address} << 24 | (value & 0xffffff));
 }
 
-// A 16x8 RGBA8 copy of the EFB's top-left corner to destination, run before returning.
 void copy_to(std::uint8_t* destination) {
     bp(0x49, 0);
     bp(0x4a, (7u << 10) | 15u);
@@ -75,7 +73,7 @@ void copy_to(std::uint8_t* destination) {
     GXDrawDone();
 }
 
-// The fake's readback pattern, stored as the CPU encoder does.
+// The fake's readback pattern.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
     p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
@@ -99,8 +97,7 @@ bool all(const std::uint8_t* bytes, std::size_t size, std::uint8_t value) {
     return std::all_of(bytes, bytes + size, [value](std::uint8_t b) { return b == value; });
 }
 
-// As in Resident Evil 4 between destroying its movie heap and transferring the game heap back from
-// ARAM.
+// As in Resident Evil 4 between destroying its movie heap and transferring the game heap back.
 std::atomic<bool> heap_gone{false};
 std::atomic<unsigned> game_allocations{0};
 os::GameHeap gone_heap() {

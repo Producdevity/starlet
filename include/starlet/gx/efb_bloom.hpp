@@ -5,8 +5,8 @@
 
 namespace starlet::gx {
 
-// Super Mario Galaxy's bloom (BloomEffect::postDraw): a 4x4 downsample masked by luminance, a 12-tap blur
-// at 160x114 and a 36-tap blur of that at 80x57, both scaled by intensity and added to the scene.
+// Super Mario Galaxy's bloom (BloomEffect::postDraw): a 4x4 downsample masked by luminance, a 12-tap blur at
+// 160x114 and a 36-tap blur of that at 80x57, both added to the scene.
 struct EfbBloom {
     std::uint8_t threshold = 128; // Luminance a downsampled texel must exceed.
     std::uint8_t level1_weight = 0, level2_weight = 0; // Per tap, 0..255.
@@ -16,8 +16,8 @@ struct EfbBloom {
     std::array<std::array<float, 2>, 36> level2{};
 };
 
-// begin_bloom sets the EFB colour aside and clears it to opaque black, keeping depth. end_bloom adds the
-// bloom of what was drawn since to that scene and puts it back. Calls come in pairs.
+// begin_bloom sets the EFB color aside and clears it to opaque black, keeping depth. end_bloom puts it back
+// and adds the bloom of what was drawn since.
 class EfbBloomBackend {
 public:
     virtual ~EfbBloomBackend() = default;

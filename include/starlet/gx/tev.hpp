@@ -54,11 +54,9 @@ struct TevStage {
     bool texture_enabled = false;
 };
 
-// constant_texture: the stage reads a texture input with its lookup disabled and gets
-// TevPipeline::disabled_texture.
+// constant_texture: the stage reads TevPipeline::disabled_texture.
 struct TevInputUse { bool texture = false; std::uint8_t raster_mask = 0; bool constant_texture = false; };
-// For a validated stage. An alpha equation that compares colours ignores its A and B inputs, so they
-// do not count.
+// For a validated stage. An alpha equation that compares colors ignores its A and B inputs.
 TevInputUse tev_input_use(const TevStage&);
 
 struct TevPipeline {
@@ -66,14 +64,12 @@ struct TevPipeline {
     std::uint8_t stage_count = 1;
     std::array<TevCompare, 2> alpha_compare{{TevCompare::always, TevCompare::always}};
     TevAlphaLogic alpha_logic = TevAlphaLogic::and_;
-    // ZTexture's op and type. With one active the last stage's lookup is the Z texel, which TEV cannot
-    // read (GX manual 9.12).
+    // With a Z texture active the last stage's lookup is the Z texel, which TEV cannot read (GX manual 9.12).
     std::uint8_t z_texture_op = 0, z_texture_type = 0;
-    // What a texture input reads with its lookup disabled: 255, or 0 when genMode has no texture
-    // coordinates. Taken from Dolphin; the second case is unverified.
+    // What a texture input reads with its lookup disabled: 255, or 0 when genMode has no texture coordinates. Taken
+    // from Dolphin; the second case is unverified.
     std::uint8_t disabled_texture = 255;
 };
-// Whether a TEV input or the Z texture uses the stage's lookup.
 bool tev_stage_samples(const TevPipeline&, unsigned stage);
 
 using TevColor = std::array<std::uint8_t, 4>;
@@ -82,7 +78,7 @@ struct TevUniforms {
     std::array<TevSignedColor, 4> registers{};
     std::array<TevColor, 4> konst{};
     std::array<std::uint8_t, 2> alpha_reference{};
-    std::uint32_t z_texture_bias = 0; // BP 0xF4 while a Z texture is active, else 0.
+    std::uint32_t z_texture_bias = 0;
 };
 inline bool operator==(const TevUniforms& a, const TevUniforms& b) {
     return a.registers == b.registers && a.konst == b.konst && a.alpha_reference == b.alpha_reference &&
@@ -107,7 +103,7 @@ struct TevCapture {
     explicit operator bool() const { return static_cast<bool>(status); }
 };
 
-// Copies the TEV registers out of the state. Bump paths are errors here; capture_indirect has the rest.
+// Bump paths are errors here; see capture_indirect.
 TevCapture capture_tev(const State& state);
 // capture_tev's uniforms, without pipeline validation.
 TevUniforms capture_tev_uniforms(const State& state);
@@ -132,10 +128,9 @@ TevEvaluation evaluate_tev(const TevPipeline&, const TevUniforms&, const TevInpu
 
 struct TevShader {
     TevStatus status;
-    // Versioned; leaves out uniforms and inactive stages.
+    // Leaves out uniforms and inactive stages.
     std::vector<std::uint8_t> key;
-    // GLSL uniforms, ivec4 gxTevEvaluate(ivec4 texture[16], ivec4 raster[2]) and
-    // bool gxTevAlphaPass(int alpha), all in 0..255.
+    // ivec4 gxTevEvaluate(ivec4 texture[16], ivec4 raster[2]) and bool gxTevAlphaPass(int alpha), all in 0..255.
     std::string functions;
     // A complete test shader that takes the texture and raster inputs as uniforms.
     std::string fragment;

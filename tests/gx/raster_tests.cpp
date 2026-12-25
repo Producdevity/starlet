@@ -60,7 +60,7 @@ void baseline() {
     check(bool(plan_gles_raster(*f.capture().snapshot)), "RGB8 has no alpha plane to update");
     f.bp(0x41, 0x00f4bd);
     check(bool(plan_gles_raster(*f.capture().snapshot)), "RGB8 dither enable is ineffective");
-    f.bp(0x59, 0x02b0b0); // Physical offset 352,344 instead of342,342.
+    f.bp(0x59, 0x02b0b0); // Physical offset 352,344 instead of 342,342.
     const auto shifted = f.capture(); check(bool(shifted), "offset capture");
     check(shifted.snapshot->viewport.left == -10 && shifted.snapshot->viewport.top == -2,
           "quad offset translates viewport as well as scissor");
@@ -248,7 +248,7 @@ void fast_fog() {
     check(!plan_gles_raster_fast(*c.snapshot), "unknown fog type rejected");
 }
 void fast_constant_alpha() {
-    // Constant alpha only replaces the stored alpha; colour blends with the TEV alpha.
+    // Constant alpha only replaces the stored alpha; color blends with the TEV alpha.
     Fixture f;
     f.bp(0x43, 1); f.bp(0x42, 0x100);
     const auto plan = [&](std::uint32_t color_mode) {
@@ -277,8 +277,7 @@ void fast_constant_alpha() {
     p = plan(blend | color | alpha | (4u << 8) | (1u << 5));
     check(!p.premultiply && p.source_factor == 4 && !p.alpha_factors && !p.tev_alpha, "constant alpha disabled");
 }
-// GXSetDstAlpha under RGB8_Z24 is legal: the EFB stores no alpha, so the constant replaces nothing
-// and colour still blends with the TEV alpha. SMG's logo scene draws this way.
+// GXSetDstAlpha under RGB8_Z24, as in SMG's logo scene: the EFB stores no alpha, so nothing is replaced.
 void constant_alpha_without_alpha_plane() {
     constexpr std::uint32_t blend = 1, color = 8, alpha = 16, subtract = 1u << 11;
     for (const std::uint32_t color_mode : {blend | color | (4u << 8) | (5u << 5), blend | color | (1u << 8) | (1u << 5),
@@ -311,7 +310,7 @@ void constant_alpha_without_alpha_plane() {
     check(bool(p) && p.plan.alpha_write && p.plan.alpha_factors == 1, "RGBA6 still stores the constant");
 }
 }
-// A 640x480 frame (NTSC GameCube render modes) moves the frame/strip boundary to row 480.
+// 640x480: the NTSC GameCube render modes.
 void frame_layouts() {
     Fixture ntsc(EfbLayout{480});
     auto c = ntsc.capture(); check(bool(c), "480-row capture");
@@ -335,7 +334,7 @@ void frame_layouts() {
     }
 }
 
-// A scissor wider than the viewport, as Twilight Princess sets for its 608x448 frame.
+// Twilight Princess's 608x448 frame.
 void guard_band() {
     Fixture f(EfbLayout{448});
     const float viewport[] = {304, -224, 16777216, 646, 566, 16777216};

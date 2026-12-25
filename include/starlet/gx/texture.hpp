@@ -34,8 +34,8 @@ inline bool operator==(const TextureSampler& a, const TextureSampler& b) {
            a.edge_lod == b.edge_lod && a.bias_clamp == b.bias_clamp && a.anisotropy == b.anisotropy;
 }
 
-// The GX manuals leave CMPR's interpolation open. s3tc: thirds, transparent black. gx: eighths,
-// transparent average colour. Neither is verified on hardware.
+// The GX manuals leave CMPR's interpolation open. s3tc: thirds, transparent black. gx: eighths, transparent
+// average color. Neither is verified on hardware.
 enum class TextureCmprModel : std::uint8_t { reject_unverified, s3tc_candidate_v1, gx_candidate_v1 };
 
 struct TextureDescriptor {
@@ -46,7 +46,7 @@ struct TextureDescriptor {
     std::uint8_t map = 0;
     TextureSampler sampler;
     TexturePaletteFormat palette_format = TexturePaletteFormat::ia8;
-    std::size_t palette_offset = 0; // Relative to TMEM 0x80000; used only for CI.
+    std::size_t palette_offset = 0; // Relative to TMEM 0x80000.
     // MODE0, MODE1, IMAGE0..3, TLUT.
     std::array<std::uint32_t, 7> bp_words{};
 };
@@ -60,7 +60,7 @@ struct TextureLevel {
     std::uint16_t height = 0;
     std::size_t source_offset = 0;
     std::size_t source_size = 0;
-    std::vector<std::uint8_t> rgba; // Top row first, without tile padding.
+    std::vector<std::uint8_t> rgba; // Top row first.
 };
 struct TexturePaletteChunk {
     std::uint16_t first_index = 0;
@@ -68,11 +68,11 @@ struct TexturePaletteChunk {
     std::uint64_t generation = 0; // Of the PaletteBlock that holds it.
 };
 struct TextureLimits {
-    // GX registers hold at most 1024; a host TextureExtent may go further.
+    // GX registers hold at most 1024; a TextureExtent may go further.
     std::size_t max_dimension = 8192;
     std::size_t max_levels = 11;
     std::size_t max_source_bytes = 8 * 1024 * 1024;
-    // Peak during the capture, including temporary source bytes.
+    // Includes temporary source bytes.
     std::size_t max_storage_bytes = 16 * 1024 * 1024;
 };
 enum class TextureError {
@@ -83,8 +83,8 @@ class TextureSnapshot;
 struct TextureResult;
 struct TextureCacheLimits { std::size_t bytes = 32 * 1024 * 1024, entries = 128; };
 struct TextureCacheStats { std::uint64_t hits = 0, misses = 0; std::size_t bytes = 0, entries = 0; };
-// For one thread. The key is the source and TLUT bytes, without address or sampler state. Snapshots
-// keep evicted levels alive.
+// For one thread. The key is the source and TLUT bytes, without address or sampler state. Snapshots keep
+// evicted levels alive.
 class TextureCache {
 public:
     explicit TextureCache(TextureCacheLimits = {});
@@ -125,20 +125,17 @@ private:
     std::size_t storage_bytes_ = 0;
 };
 
-// capture_texture's register decoding and checks, without reading texels.
+// capture_texture without reading texels.
 TextureResult describe_texture(const State&, std::uint8_t map, TextureCmprModel, TextureLimits, TextureDescriptor&);
-// RGBA8 of one big-endian TLUT entry.
 std::array<std::uint8_t, 4> decode_palette_entry(TexturePaletteFormat, const std::uint8_t* entry);
-// Source bytes of the first levels mip levels.
 std::size_t texture_source_bytes(const TextureDescriptor&, unsigned levels);
 // A tile's size in texels and in source bytes; false for reserved formats.
 bool texture_tile(TextureFormat, unsigned& width, unsigned& height, unsigned& bytes);
-// RGBA8 of base-level rows [y, y + height). source is the whole base level and y a multiple of the tile
-// height. False for indexed or reserved formats.
+// RGBA8 of rows [y, y + height). source is the whole base level; y is a multiple of the tile height. False for
+// indexed or reserved formats.
 bool decode_texture_rows(const TextureDescriptor&, TextureCmprModel, const std::uint8_t* source, unsigned y,
                          unsigned height, std::vector<std::uint8_t>& rgba);
-// Decodes levels 0 to ceil(max LOD), or level 0 alone without a mip filter. State and memory must not
-// change during the call.
+// Levels 0 to ceil(max LOD), or level 0 alone without a mip filter.
 TextureResult capture_texture(const State&, std::uint8_t map, MemoryReader&,
                               TextureCmprModel = TextureCmprModel::reject_unverified,
                               TextureLimits = {}, TextureCache* = nullptr);

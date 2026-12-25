@@ -7,13 +7,12 @@
 
 namespace starlet::gx {
 namespace {
-// Copy formats 3, 11 and 12 store two bytes per texel in 4x4 tiles; 1 and 7..10 one byte in 8x4;
-// 0 (I4) four bits in 8x8.
+// Formats 3, 11 and 12: two bytes per texel in 4x4 tiles. 1 and 7..10: one byte in 8x4. 0 (I4): 8x8.
 unsigned copy_tile_width(unsigned format) { return format <= 2 || (format >= 7 && format <= 10) ? 8u : 4u; }
 unsigned copy_tile_rows(unsigned format) { return format == 0 ? 8u : 4u; }
 unsigned intensity(const std::array<unsigned, 4>& c) { return (257 * c[0] + 504 * c[1] + 98 * c[2] + 16000) / 1000; }
 bool two_channel(unsigned format) { return format == 3 || format == 11 || format == 12; }
-// Depth copies encode Z's high, middle and low bytes as R, G and B.
+// Z's high, middle and low bytes are R, G and B.
 bool depth_format(unsigned format) { return format == 1 || format == 3 || format == 6 || (format >= 8 && format <= 12); }
 }
 std::size_t texture_copy_bytes(const TextureCopy& p) {
@@ -71,15 +70,14 @@ TextureCopy plan_texture_copy(const State& state, TextureCopyRegisters r, bool c
     p.clamp_bottom = r.command & 2;
     p.strip = p.y >= p.efb.height;
     p.split = !p.strip && p.y + p.height > p.efb.height && p.efb.height < EfbLayout::rows;
-    // Cuts a rectangle that reaches past the EFB, as Dolphin does. Pikmin 2's ShadowCylinder2 passes its
-    // bottom-right corner as the size.
+    // As Dolphin. Pikmin 2's ShadowCylinder2 passes its bottom-right corner as the size.
     {
         const int end_row = p.strip || p.split ? EfbLayout::rows : p.efb.height;
         if (p.x < EfbLayout::width && p.x + p.width > EfbLayout::width) p.width = EfbLayout::width - p.x;
         if (p.y < end_row && p.y + p.height > end_row) p.height = end_row - p.y;
         if (p.half_scale) { p.width &= ~1; p.height &= ~1; }
     }
-    // Not applied below the frame; the copies seen there do not depend on it.
+    // Copies seen there do not depend on the filter.
     if (p.strip) p.filter = {{0, 64, 0}};
     texture_copy_bytes(p);
     if (clear && p.strip) {
@@ -97,7 +95,7 @@ std::pair<int, int> texture_copy_filter_rows(const TextureCopy& p) {
     return {p.clamp_top ? p.y : std::max(p.y - 1, 0),
             p.clamp_bottom ? p.y + p.height - 1 : std::min(p.y + p.height, (p.split ? EfbLayout::rows : p.efb.height) - 1)};
 }
-// The weighted sum keeps nine bits before it saturates.
+// The sum keeps nine bits before it saturates.
 std::vector<std::uint8_t> filter_texture_copy(const TextureCopy& p, ByteView rows, int first) {
     const auto [top, bottom] = texture_copy_filter_rows(p);
     const auto row_bytes = std::size_t(p.width) * 4;

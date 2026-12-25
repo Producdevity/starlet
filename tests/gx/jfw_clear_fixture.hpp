@@ -3,9 +3,8 @@
 #include "draw_fixture.hpp"
 
 namespace starlet::gx::test {
-// JSystem's JFWDisplay::clearEfb(0, 0, 640, 456, color) as the GX SDK writes it: a quad coloured
-// from C0 whose depth comes from a 4x4 GX_TF_Z24X8 texture of 0xffffff. alpha selects the gameplay
-// display (RGBA6, dither, GXSetDstAlpha(GX_ENABLE, 0)); title and menu screens use RGB8.
+// JSystem's JFWDisplay::clearEfb(0, 0, 640, 456, color) as the GX SDK writes it: a quad colored from C0 whose
+// depth comes from a texture. alpha selects the gameplay display (RGBA6, dither, GXSetDstAlpha).
 inline void jfw_clear_efb(Fixture& f, std::array<std::uint8_t, 4> color, bool alpha = false) {
     // clearEfb_init: RGBA8 tiles, AR pairs (00, ff) then GB pairs (ff, ff).
     f.memory.bytes.assign(64, 0xff);
@@ -32,13 +31,13 @@ inline void jfw_clear_efb(Fixture& f, std::array<std::uint8_t, 4> color, bool al
     f.bp(0x80, 5); f.bp(0x84, 0); f.bp(0x88, 3u | (3u << 10) | (6u << 20)); f.bp(0x94, 0x8000 >> 5);
     // The SDK scales TEXCOORD0 by the map's size.
     f.bp(0x30, 3); f.bp(0x31, 3);
-    // One texgen, no colour channels, GXSetNumTevStages(1), GXSetCullMode(GX_CULL_BACK).
+    // One texgen, no color channels, GXSetNumTevStages(1), GXSetCullMode(GX_CULL_BACK).
     f.bp(0x00, 1u | (1u << 14));
     // GXSetTevColor(GX_TEVREG0, color).
     f.bp(0xe2, color[0] | (unsigned(color[3]) << 12)); f.bp(0xe3, color[2] | (unsigned(color[1]) << 12));
     // GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL).
     f.bp(0x28, (1u << 6) | (7u << 7));
-    // Colour ZERO, ZERO, ZERO, C0 and alpha ZERO, ZERO, ZERO, A0: ADD, clamp, to PREV.
+    // Color ZERO, ZERO, ZERO, C0 and alpha ZERO, ZERO, ZERO, A0: ADD, clamp, to PREV.
     f.bp(0xc0, 0x80000 | (15u << 12) | (15u << 8) | (15u << 4) | 2u);
     f.bp(0xc1, 0x80000 | (7u << 13) | (7u << 10) | (7u << 7) | (1u << 4));
     // GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_OR, GX_ALWAYS, 0).
@@ -46,7 +45,7 @@ inline void jfw_clear_efb(Fixture& f, std::array<std::uint8_t, 4> color, bool al
     // GXSetZTexture(GX_ZT_REPLACE, GX_TF_Z24X8, 0); GXSetZCompLoc(GX_DISABLE).
     f.bp(0xf4, 0); f.bp(0xf5, (2u << 2) | 2u);
     f.bp(0x43, alpha ? 1 : 0);
-    // GXSetBlendMode(GX_BM_NONE, GX_BL_ZERO, GX_BL_ZERO, GX_LO_NOOP), colour and alpha updates on.
+    // GXSetBlendMode(GX_BM_NONE, GX_BL_ZERO, GX_BL_ZERO, GX_LO_NOOP), color and alpha updates on.
     f.bp(0x41, (alpha ? (1u << 2) : 0u) | (1u << 3) | (1u << 4) | (5u << 12));
     f.bp(0x42, alpha ? 0x100 : 0);
     // GXSetZMode(GX_ENABLE, GX_ALWAYS, GX_ENABLE).

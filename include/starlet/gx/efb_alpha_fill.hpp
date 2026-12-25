@@ -10,7 +10,7 @@ struct EfbAlphaFill {
     std::uint8_t threshold = 0;
 };
 
-// Blends the colour by its alpha over EFB pixels whose alpha exceeds the threshold, and clears their alpha.
+// Blends the color over EFB pixels whose alpha exceeds the threshold, and clears their alpha.
 class EfbAlphaFillBackend {
 public:
     virtual ~EfbAlphaFillBackend() = default;

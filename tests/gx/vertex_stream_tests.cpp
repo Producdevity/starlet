@@ -21,7 +21,7 @@ struct Memory final : MemoryReader {
     std::map<std::uint32_t, std::uint64_t> generations;
     bool array_views = true;
     unsigned range_generation_calls_before_hook = 0;
-    std::function<void()> on_range_generation; // A writer running while a snapshot is taken.
+    std::function<void()> on_range_generation;
     std::uint64_t range_generation(const MemoryArrayView& view, std::uint32_t address, std::size_t size) override {
         if (on_range_generation && range_generation_calls_before_hook-- == 0) { auto hook = std::move(on_range_generation); on_range_generation = nullptr; hook(); }
         return MemoryReader::range_generation(view, address, size);
@@ -235,13 +235,12 @@ void randomized() {
     require(compared > 3000, "too few randomized layouts");
 }
 
-// Native code writes numbers in host order at their own width, and bytes as stored.
 void host_order_arrays() {
     const float positions[4][3] = {{1.5f, -2.0f, 3.25f}, {4, 5, 6}, {-7, 8.5f, 9}, {10, 11, -12.75f}};
     const std::uint8_t colors[4][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}, {13, 14, 15, 16}};
     for (const bool host : {false, true}) {
         Fixture f;
-        f.cp(0x50, (2u << 9) | (2u << 13));         // Position and colour 0 by 8-bit index.
+        f.cp(0x50, (2u << 9) | (2u << 13));         // Position and color 0 by 8-bit index.
         f.cp(0x70, 1u | (4u << 1) | (1u << 13) | (5u << 14)); // XYZ f32, RGBA8.
         f.cp(0xa0, 0x1000); f.cp(0xb0, 12); f.cp(0xa2, 0x2000); f.cp(0xb2, 4);
         std::vector<std::uint8_t> position_bytes(sizeof positions), color_bytes(sizeof colors);
@@ -523,7 +522,6 @@ void write_during_conversion() {
     Fixture f; f.cp(0x50, 2u << 9); f.cp(0x70, 1u | (3u << 1));
     f.cp(0xa0, 0x1000); f.cp(0xb0, 6);
     f.memory.regions[0x1000] = std::vector<std::uint8_t>(18);
-    // Untracked writes: the generation stays 0.
     Draw draw; draw.primitive = 0x90; draw.vertex_count = 6;
     const std::uint8_t fifo[] = {0, 1, 2, 0, 1, 2};
     draw.vertices = {fifo, sizeof fifo};
@@ -538,14 +536,13 @@ void write_during_conversion() {
                                  cached.vertices().data() + cached.indices()[i] * format.stride, format.stride),
                     "a write after the conversion read the array is not served as converted data");
     };
-    // The writer runs after the first conversion read the array and before its snapshot.
+    // The writer runs between the first conversion and its snapshot.
     f.memory.on_range_generation = [&] { f.memory.regions[0x1000][1] = 7; };
     require(bool(cached.update(f.decoder.state(), draw, f.memory, format)), "cold update");
     require(!cached.settled(), "a snapshot newer than the conversion is not trusted");
     require(bool(cached.update(f.decoder.state(), draw, f.memory, format)), "refresh");
     fresh_equals_cached();
     require(cached.settled(), "a conversion over unchanged memory is trusted");
-    // The same race on an update that already knows the array's extent.
     f.memory.regions[0x1000][4] = 9;
     f.memory.range_generation_calls_before_hook = 2; // Past the change check and the earlier read.
     f.memory.on_range_generation = [&] { f.memory.regions[0x1000][3] = 5; };

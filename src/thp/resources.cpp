@@ -20,8 +20,7 @@ struct Channel {
     std::int16_t coefficients[8][2];
     std::int16_t yn1, yn2;
 };
-// 8-byte frames: a predictor and scale byte, then 14 four-bit samples. The 64-bit arithmetic, rounding and
-// clamp are those of the SDK's THPAudioDecode.
+// Frames of a predictor and scale byte and 14 four-bit samples, with THPAudioDecode's arithmetic.
 void decode_channel(const std::uint8_t* data, const Channel& channel, unsigned samples, std::int16_t* first,
                     std::int16_t* second, std::size_t step) {
     unsigned predictor = (data[0] & 0x70) >> 4, scale = data[0] & 0xf, nibbles = 2;

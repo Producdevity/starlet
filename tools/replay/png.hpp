@@ -11,5 +11,5 @@ struct Image {
 };
 
 bool write_png(const std::string& path, const Image& image);
-// Reads PNGs written by write_png (8-bit RGBA, no interlace).
+// Only 8-bit RGBA without interlace, as write_png writes them.
 bool read_png(const std::string& path, Image& image);

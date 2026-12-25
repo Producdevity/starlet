@@ -23,7 +23,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
-constexpr unsigned alsa_log_tick = 600;  // 3 s into a pull output
+constexpr unsigned alsa_log_tick = 600;  // 3 s
 
 enum class Mode { closed, pull, push };
 
@@ -40,8 +40,7 @@ std::string read_text(const char* path) {
     return text;
 }
 
-// STARLET_AUDIO_PROBE=<file.wav>: records what the device gets and logs callback timing and ALSA
-// state. STARLET_AUDIO_PROBE_SECONDS limits the recording.
+// STARLET_AUDIO_PROBE=<file.wav> records what the device gets; STARLET_AUDIO_PROBE_SECONDS limits it.
 struct Probe {
     AudioRing ring;
     std::thread writer;
@@ -82,7 +81,6 @@ struct AudioOutput::Impl {
     bool sdl_audio = false;
     std::thread feeder, silent;
     std::atomic<bool> running{false};
-    // The device plays silence, uncounted as underruns, until the ring first holds start_level frames.
     std::size_t start_level = 0;
     std::atomic<bool> primed{false};
     std::atomic<bool> device_open{false};
@@ -287,7 +285,7 @@ struct AudioOutput::Impl {
         desired.samples = requested_device_frames;
         desired.callback = &Impl::callback;
         desired.userdata = this;
-        // No allowed changes, so SDL converts to the device's format. The device opens paused.
+        // No allowed changes, so SDL converts.
         device = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
         if (!device) {
             set_error(std::string("SDL audio device: ") + SDL_GetError());
@@ -306,8 +304,6 @@ struct AudioOutput::Impl {
                      unsigned(obtained.size));
     }
 
-    // Pulls one 5 ms slice per tick. The queued slices absorb drift between the device's clock and
-    // the host's.
     void feed() noexcept {
         os::name_thread("starlet-audio");
         SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);

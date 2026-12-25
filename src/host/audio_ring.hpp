@@ -9,8 +9,8 @@
 
 namespace starlet::host {
 
-// Lock-free stereo s16 frames, one producer thread and one consumer thread. head and tail count
-// frames and wrap (32 bits on armhf); power-of-two storage keeps each frame's slot across the wrap.
+// Lock-free, one producer and one consumer thread. The counters wrap (32 bits on armhf); power-of-two
+// storage keeps each frame's slot.
 class AudioRing {
 public:
     // Tests set first to cross the counters' wrap.
@@ -24,12 +24,11 @@ public:
         tail_.store(first, std::memory_order_relaxed);
     }
     std::size_t capacity() const noexcept { return capacity_; }
-    // Either thread.
     std::size_t level() const noexcept {
         const std::size_t tail = tail_.load(std::memory_order_acquire);
         return head_.load(std::memory_order_acquire) - tail;
     }
-    // Producer thread. Writes every frame, or none when they do not fit.
+    // Producer thread. Writes all frames or none.
     bool write(const std::int16_t* frames, std::size_t count) noexcept {
         const std::size_t head = head_.load(std::memory_order_relaxed);
         if (count > capacity_ - (head - tail_.load(std::memory_order_acquire))) return false;
@@ -40,7 +39,7 @@ public:
         head_.store(head + count, std::memory_order_release);
         return true;
     }
-    // Consumer thread. Returns how many frames it read.
+    // Consumer thread.
     std::size_t read(std::int16_t* frames, std::size_t count) noexcept {
         const std::size_t tail = tail_.load(std::memory_order_relaxed);
         const std::size_t taken = std::min(count, head_.load(std::memory_order_acquire) - tail);

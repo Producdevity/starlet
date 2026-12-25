@@ -20,13 +20,12 @@ public:
 class DiscImage {
 public:
     virtual ~DiscImage() = default;
-    // Of the original disc.
     virtual std::uint64_t size() const noexcept = 0;
     // Fills all of output or throws DiscError.
     virtual void read(std::uint64_t offset, void* output, std::size_t size) = 0;
 };
 
-// A plain disc copy (.iso, .gcm). size() is the file size, which is smaller for a trimmed copy.
+// size() is the file size, which is smaller for a trimmed copy.
 class IsoImage final : public DiscImage {
 public:
     explicit IsoImage(const std::string& path);
@@ -42,8 +41,7 @@ private:
     std::uint64_t size_ = 0;
 };
 
-// The padding generator of GameCube and Wii discs, from a 68-byte seed. Its output restarts at every
-// 0x8000-byte boundary.
+// The padding of GameCube and Wii discs. The output restarts at every 0x8000-byte boundary.
 class JunkGenerator {
 public:
     explicit JunkGenerator(const std::uint8_t* seed);
@@ -64,7 +62,7 @@ struct WiaPartition {
     WiaPartitionData data[2];
 };
 
-// WIA 1.00 and RVZ images (Dolphin's docs/WiaAndRvz.md), uncompressed or with Zstandard.
+// WIA 1.00 and RVZ images, uncompressed or with Zstandard. See Dolphin's docs/WiaAndRvz.md.
 class WiaImage final : public DiscImage {
 public:
     explicit WiaImage(const std::string& path);
@@ -79,10 +77,9 @@ public:
     void read(std::uint64_t offset, void* output, std::size_t size) override;
 
     const std::vector<WiaPartition>& partitions() const noexcept;
-    // Offsets count the decrypted data without its hashes, from the partition's first data sector.
+    // Offsets count the decrypted data without its hashes.
     void read_partition(std::size_t partition, std::uint64_t offset, void* output, std::size_t size);
     std::uint64_t partition_data_size(std::size_t partition) const;
-    // The DATA partition's index in partitions().
     std::size_t data_partition();
 
 private:
@@ -90,11 +87,11 @@ private:
     std::unique_ptr<State> state_;
 };
 
-// By signature or magic word, otherwise by the extension (.wia, .rvz, .iso, .gcm).
+// By magic word, otherwise by extension.
 std::unique_ptr<DiscImage> open_disc_image(const std::string& path);
 
-// The game's own file system: the whole disc on GameCube, the DATA partition on Wii. Offsets count from
-// boot.bin. A Wii volume needs a WIA or RVZ image, since an ISO keeps the partition encrypted.
+// The game's own file system. Offsets count from boot.bin. An ISO of a Wii disc is not supported,
+// because its partition is encrypted.
 class GameVolume {
 public:
     explicit GameVolume(DiscImage& image);

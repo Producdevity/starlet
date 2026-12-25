@@ -33,7 +33,7 @@ bool normalize(V3& v) {
     for (auto& c : v) c /= length;
     return true;
 }
-// Skips x when its terms are zero: games leave the direction of distance-only lights uninitialized.
+// Games leave the direction of distance-only lights uninitialized.
 float polynomial(const TransformVector& c, float x) { return !c[1] && !c[2] ? c[0] : (c[2]*x + c[1])*x + c[0]; }
 // Specular attenuation uses the angle in its distance terms too.
 bool direction_matters(const TransformLight& l, TransformAttenuation attenuation) {
@@ -44,7 +44,6 @@ bool needs_normal(const TransformChannel& c) {
     return c.enabled && c.light_mask &&
         (c.diffuse != TransformDiffuse::none || c.attenuation == TransformAttenuation::specular);
 }
-// i: RGB0, RGB1, A0, A1.
 bool channel_used(const TransformPipeline& p, unsigned i) {
     return (p.computed_colors & (1u << (i % 2))) && (i < 2 || i % 2 < p.color_count);
 }
@@ -87,7 +86,7 @@ TransformStatus validate(const TransformPipeline& p) {
             if ((row == 3 || row == 4) && p.normal_components != 9)
                 return fail(TransformError::missing_input, "binormal/tangent texgen requires NBT");
             if (row >= 5 && row <= 12) {
-                // An absent ST attribute reads (0, 0, 1, 1), as in Dolphin; unverified on hardware.
+                // As in Dolphin; hardware unverified.
                 if (t.input_abc1) return fail(TransformError::unsupported_state, "ST texgen cannot supply ABC input");
             } else if (row != 0 && row != 1 && row != 3 && row != 4) {
                 return fail(TransformError::unsupported_state, "reserved regular texgen source row");
@@ -112,8 +111,7 @@ TransformStatus validate(const TransformPipeline& p) {
     }
     return {};
 }
-// Games leave unused lights enabled with all coefficients zero; 0/0 must add nothing. The finite maximum
-// keeps a black light from turning into NaN.
+// Unused lights with all coefficients zero give 0/0. An infinity would turn a black light into NaN.
 float attenuation_quotient(float numerator, float denominator) {
     if (denominator == 0.0f) return numerator == 0.0f ? 0.0f : std::numeric_limits<float>::max();
     return numerator / denominator;
@@ -150,8 +148,8 @@ TransformStatus lighting_factor(const TransformChannel& c, const TransformLight&
     return {};
 }
 std::string index(unsigned i) { return std::to_string(i); }
-// The XF numbers only the vertex colors present, so color 1 alone goes to channel 0. Returns the CP color
-// index, or 2 for a channel without one, which reads white as in Dolphin.
+// The XF numbers only the vertex colors present, so color 1 alone goes to channel 0. 2 means white, as in
+// Dolphin.
 unsigned vertex_color_source(const TransformPipeline& p, unsigned channel) {
     if (channel == 0) return (p.vertex_colors & 1) ? 0 : (p.vertex_colors & 2) ? 1 : 2;
     return p.vertex_colors == 3 ? 1 : 2;
@@ -240,8 +238,7 @@ TransformEvaluation evaluate_prepared(const TransformPipeline& p, const Transfor
         auto& out = o.texcoords[i];
         if (t.type >= 2) { out = {o.colors[t.type-2][0], o.colors[t.type-2][1], 1}; continue; }
         if (t.type == 1) {
-            // The light direction along the binormal and tangent offsets the source texgen's S and T
-            // (US patent 6,980,218).
+            // Emboss, US patent 6,980,218.
             const unsigned nr = row % 32;
             if (nr > 29) { r.status = fail(TransformError::invalid_matrix, "normal matrix crosses memory end"); return r; }
             V3 ray = xyz(u.lights[t.emboss_light].position);
@@ -330,7 +327,7 @@ TransformStatus capture_transform_pipeline(const State& s, const VertexLayout& l
     for (unsigned i = 0; i < p.texgen_count; ++i) {
         const auto t = s.texgen(static_cast<std::uint8_t>(i));
         const auto post = s.xf(static_cast<std::uint16_t>(0x1050+i));
-        // Ignores the unused bits, which GX_IDENTITY as a post matrix sets.
+        // Drops the unused bits, which GX_IDENTITY as a post matrix sets.
         p.texgens[i] = {t.type, t.source_row, t.input_abc1, t.projected,
                        (post & 256u) != 0, static_cast<std::uint8_t>(post & 63u)};
         if (t.type == 1) { p.texgens[i].emboss_source = t.bump_source; p.texgens[i].emboss_light = t.bump_light; }
@@ -397,7 +394,7 @@ void direct_transform_uniforms(const State& s, TransformUniforms& u) {
         std::fill(v.begin() + width, v.end(), 0.0f);
     };
     static_assert(sizeof(TransformUniforms) == 211 * sizeof(TransformVector), "every uniform field is written");
-    u.latched_normal = {};   // The XF latch is not State; the direct renderer fills it.
+    u.latched_normal = {};   // Not in State; the direct renderer fills it.
     static_assert(sizeof(u.position) == 256 * 4 && sizeof(u.post) == 256 * 4, "XF matrix memory layout");
     std::memcpy(u.position.data(), xf, sizeof u.position);
     std::memcpy(u.post.data(), xf + 0x500, sizeof u.post);
@@ -552,7 +549,7 @@ TransformStatus validate_transform_clipping(const TransformPipeline& pipeline, c
     for (unsigned i = 0; i < 4; ++i)
         if (!std::isfinite(c[i]))
             return fail(TransformError::unsupported_state, "non-finite clip-disabled vertex");
-    // Depth still clips with clipping disabled.
+    // Depth clips even with clipping disabled.
     if (!(c[3] > 0) || std::abs(c[2]) > c[3]) return {};
     for (unsigned i = 0; i < 2; ++i)
         if (!std::isfinite(c[i] / c[3]))
@@ -617,7 +614,7 @@ TransformShader generate_transform_glsl(const TransformPipeline& p, TransformAri
         if (t.type == 1) { r.key.insert(r.key.end(), {t.emboss_source, t.emboss_light}); continue; }
         if (t.type >= 2) continue;
         r.key.insert(r.key.end(), {t.source_row, std::uint8_t(t.projected)});
-        if (t.source_row >= 5 && !(p.vertex_texcoords & (1u << (t.source_row-5)))) r.key.push_back(0xff); // Absent ST.
+        if (t.source_row >= 5 && !(p.vertex_texcoords & (1u << (t.source_row-5)))) r.key.push_back(0xff);
         if (p.dual_texture) r.key.insert(r.key.end(), {std::uint8_t(t.normalize), t.post_row});
     }
     if (fog) r.key.push_back(fog);
@@ -722,10 +719,9 @@ void main() {
     g << ",gx_eye.y*u_projection[0].z+";
     g << (p.orthographic ? "u_projection[0].w" : "gx_eye.z*u_projection[0].w");
     g << ",gx_eye.z*u_projection[1].x+u_projection[1].y," << (p.orthographic ? "1.0" : "-gx_eye.z") << ");\n";
-    // Do not write gl_PointSize: on Mali r20 it makes every triangle draw cost about 3x the CPU time.
+    // gl_PointSize makes every triangle draw cost about 3x the CPU time on Mali r20.
     g << "    gx_gles_clip = vec4(gx_clip.xy,2.0*gx_clip.z+gx_clip.w,gx_clip.w);\n    gl_Position = gx_gles_clip;\n";
     if (fog) {
-        // This vertex's gl_FragCoord.z.
         const auto fog_glsl = fast_fog_glsl(fog, "gxFogZ");
         g << "    {\n    highp float gxFogZ=gx_gles_clip.z/gx_gles_clip.w*(gl_DepthRange.diff*0.5)+(gl_DepthRange.near+gl_DepthRange.far)*0.5;\n"
           << fog_glsl.statements << "    gx_fog=" << fog_glsl.factor << ";\n    }\n";

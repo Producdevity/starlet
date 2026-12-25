@@ -25,8 +25,7 @@ struct RegisterMapping {
     std::uint16_t program = 0xffff, draw = 0xffff;
     std::uint32_t mask = ~0u;
 };
-// GCC 12 to 14 can zero constexpr array elements instead of applying their default member initialisers, so
-// both mappings assign the defaults themselves.
+// GCC 12 to 14 can zero constexpr array elements instead of applying their default member initializers.
 constexpr auto bp_mapping = [] {
     std::array<RegisterMapping, 256> result{};
     for (unsigned a = 0; a < result.size(); ++a) {
@@ -190,7 +189,7 @@ void State::sync_dirty() const {
         bp_dirty_[w] = 0;
         count += __builtin_popcountll(bp[w]);
     }
-    // From here a full rebuild is cheaper than updating each word.
+    // From here a full rebuild is cheaper.
     if (count > 6) {
         xf_dirty_ = {};
         rebuild_registers();

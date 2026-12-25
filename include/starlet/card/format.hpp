@@ -48,7 +48,7 @@ bool valid_size(int size_mbits);
 // A directory entry in the card's big-endian layout.
 class Entry {
 public:
-    Entry() { bytes.fill(0xFF); }  // A free entry on a formatted card.
+    Entry() { bytes.fill(0xFF); }
     std::array<std::uint8_t, entry_size> bytes;
 
     std::string game() const;     // 4 characters.
@@ -99,16 +99,13 @@ struct File {
 };
 
 std::vector<std::uint8_t> write_gci(const File&);
-// Rejects a size that does not match the entry's length.
 std::optional<File> read_gci(const std::uint8_t* bytes, std::size_t size);
-// Dolphin's file name, such as 01-GPVE-Pikmin2_SaveData.gci, with bytes that file systems reject
-// written as __xx__.
+// Dolphin's file name, such as 01-GPVE-Pikmin2_SaveData.gci.
 std::string gci_name(const Entry&);
 
 // __CARDCheckSum
 void checksum(const std::uint8_t* bytes, std::size_t length, std::uint16_t& sum, std::uint16_t& inverse);
 
-// What the SDK puts in a card's ID when it formats it, besides the size.
 struct Identity {
     std::array<std::uint8_t, 12> flash_id{};  // The slot's, from SRAM.
     std::uint64_t format_time = 0;           // OSTime ticks.
@@ -121,12 +118,11 @@ struct Identity {
 std::array<std::uint8_t, 32> serial_bytes(const Identity&);
 // CARDGetSerialNo
 std::uint64_t serial_number(const std::array<std::uint8_t, 32>&);
-// The flash ID a serial was derived from.
 std::array<std::uint8_t, 12> flash_id_of(const std::uint8_t* serial);
 // The SRAM's checksum byte for a slot's flash ID.
 std::uint8_t flash_id_check(const std::array<std::uint8_t, 12>&);
 std::uint64_t os_time(std::int64_t unix_seconds, std::int64_t utc_offset_seconds);
-// Seconds since 2000-01-01 in local time.
+// Seconds since 2000-01-01, local time.
 std::uint32_t card_time_now();
 
 // Empty when the files do not fit.

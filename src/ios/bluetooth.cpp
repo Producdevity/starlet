@@ -1,5 +1,5 @@
-// The Wii's Bluetooth controller at the HCI level, with one paired Wii Remote.
-// After WiiBrew's /dev/usb/oh1 and Wiimote pages and the Bluetooth core specification.
+// Bluetooth controller at the HCI level with one paired Wii Remote, after WiiBrew's /dev/usb/oh1 and Wiimote
+// pages and the Bluetooth core specification.
 #include "kernel.hpp"
 
 #include <algorithm>
@@ -202,7 +202,7 @@ private:
     std::uint8_t next_ident_ = 1;
     bool reporting_ = false;
     std::uint32_t dropped_ = 0;
-    std::uint32_t report_run_ = 0;   // a tick from an earlier run stops
+    std::uint32_t report_run_ = 0;
 
     std::uint8_t mode_ = kInButtons, leds_ = 0;
     bool continuous_ = false, ir_ = false, speaker_ = false;

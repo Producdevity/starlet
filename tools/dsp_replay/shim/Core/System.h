@@ -1,5 +1,4 @@
-// The parts of Dolphin's system the DSP interpreter touches: a time base for the boot
-// sequence's init-code bit. The replayer advances it with DSP cycles (dsp_replay.cpp).
+// The parts of Dolphin's system the DSP interpreter touches. dsp_replay.cpp advances the time base.
 #pragma once
 #include "Common/CommonTypes.h"
 namespace DSPReplay { extern u64 time_base; }

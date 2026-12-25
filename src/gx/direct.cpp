@@ -14,7 +14,6 @@ unsigned texture_filter(const State& state, unsigned map) { return (texture_mode
 }
 
 namespace {
-// See fast_fragment_source.
 std::uint8_t wide_registers(const State& state) {
     auto wide = [](std::uint32_t word, unsigned shift) {
         const auto value = static_cast<std::int32_t>((word >> shift) & 0x7ff) - (((word >> shift) & 0x400) ? 0x800 : 0);
@@ -29,7 +28,7 @@ std::uint8_t wide_registers(const State& state) {
     }
     return bits;
 }
-// Maps whose LOD bias can change a texel: it needs mipmaps, or different min and mag filters.
+// The bias can change a texel only with mipmaps or different min and mag filters.
 std::uint8_t biased_maps(const State& state) {
     std::uint8_t biased = 0;
     for (unsigned map = 0; map < 8; ++map) {
@@ -47,13 +46,12 @@ std::uint8_t biased_maps(const State& state) {
     for (unsigned i = 0; i < lookups && i < 4; ++i) sampled |= 1u << ((state.bp(0x27) >> (i * 6)) & 7);
     return biased & sampled;
 }
-// GX_PTIDENTITY: post-transform rows 61 to 63, which GXInit loads with the identity.
+// GX_PTIDENTITY, rows 61 to 63, which GXInit loads with the identity.
 constexpr std::uint16_t post_identity_xf = 0x5f4;
 constexpr std::uint32_t identity[12] = {0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0};
 bool identity_post(const State& state) {
     return !std::memcmp(state.xf_data() + post_identity_xf, identity, sizeof identity);
 }
-// Texgens whose Q is always 1.
 std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) {
     const bool identity = identity_post(state);
     std::uint8_t mask = 0;
@@ -64,7 +62,6 @@ std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) 
     }
     return mask;
 }
-// fast_fragment_source's fog.
 std::uint8_t fast_fog(const State& state) {
     const unsigned type = (state.bp(0xf1) >> 21) & 7;
     if (!type) return 0;
@@ -127,14 +124,13 @@ void direct_program_words(const State& state, const VertexLayout& layout, Frameb
     const auto pixel = state.bp(0x43);
     words.push_back(pixel);
     if (fast) {
-        // Blending is GL state; only the forced-alpha enable shapes the program.
+        // Blending is GL state.
         words.push_back((state.bp(0x40) & 1u) | ((pixel & 7) == 1 ? (state.bp(0x42) & 0x100u) : 0u));
         words.push_back(identity_post(state));
         words.push_back(fast_fog(state));
         words.push_back(direct_program_register_word(state, shading));
         return;
     }
-    // RGBA6 programs fix blend/subtract, factors, masks, dither and the forced-alpha enable.
     words.push_back((state.bp(0x40) & 1u) | ((pixel & 7) == 1 ? ((state.bp(0x41) & 0xfffu) << 1) | ((state.bp(0x42) & 0x100u) << 5) : 0u));
     std::uint32_t filters = 0;
     for (unsigned map = 0; map < 8; ++map) filters |= texture_filter(state, map) << (map * 3);
@@ -201,7 +197,7 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
         bp(0xe1 + 2 * i, 0);
     }
     for (unsigned map = 0; map < 8; ++map)
-        if (wide & (0x100u << map)) bp((map < 4 ? 0x80 : 0xa0) + map % 4, 0x220); // Any bias, with mipmaps.
+        if (wide & (0x100u << map)) bp((map < 4 ? 0x80 : 0xa0) + map % 4, 0x220);
     if (!ok) return false;
     state = decoder.state();
     layout = {};
@@ -415,8 +411,7 @@ DrawStatus plan_direct_textures(const State& state, const DirectProgram& program
         if (const auto error = check_scale(stage.texture_coord)) return reject(DrawError::unsupported_state, error);
         const auto& d = out.textures[stage.texture_map];
         const auto scale = coordinate_scale(stage.texture_coord);
-        // The register's size even with a TextureExtent: the coordinates stay normalized to the whole
-        // texture.
+        // The register's size even with a TextureExtent: coordinates stay normalized to the whole texture.
         const auto image = d.bp_words[2];
         out.coordinate_scale[i] = {{float(scale.s) / ((image & 1023) + 1), float(scale.t) / (((image >> 10) & 1023) + 1)}};
         out.image_size[i] = {{float(d.width), float(d.height)}};

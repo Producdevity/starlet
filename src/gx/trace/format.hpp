@@ -15,13 +15,13 @@
 #include <string>
 #include <vector>
 
-// The GX trace file format; see docs/Replay-traces.md. Little-endian.
+// See docs/Replay-traces.md. Little-endian.
 namespace starlet::gx::trace {
 
 constexpr char magic[8] = {'S', 'T', 'L', 'T', 'R', 'A', 'C', 'E'};
 constexpr std::uint32_t version = 1;
 
-// canonical: copy, view and borrow results and renderer destinations. raw: array_view bytes as stored.
+// canonical: big-endian bytes and renderer destinations. raw: array_view bytes as stored.
 // xf: copy_indexed_xf results.
 enum class Space : std::uint8_t { canonical, raw, xf };
 
@@ -44,7 +44,7 @@ enum class Op : std::uint8_t {
     release_snapshot = 62, retain_snapshot = 63, release_snapshots = 64, request_depth = 65, wait_depth = 66,
     release_depth = 67, frames_in_flight = 68, present_into = 69,
     present_framebuffer = 70, present = 71, end_frame = 72,
-    packet_draw = 73, // A draw of a DrawPacket; cannot be replayed.
+    packet_draw = 73, // Cannot be replayed.
     fill_by_alpha = 74,
     end = 99,
 };
@@ -69,7 +69,7 @@ private:
     std::vector<std::uint8_t>& out_;
 };
 
-// file may be a pipe, so it only reads forward.
+// Only reads forward: file may be a pipe.
 class Reader {
 public:
     explicit Reader(std::FILE* file) : file_(file) {}
@@ -177,7 +177,7 @@ inline void get(Reader& r, EfbBloom& b) {
 inline void put(Writer& w, const EfbAlphaFill& f) { w.raw(f.color.data(), 4); w.u8(f.threshold); }
 inline void get(Reader& r, EfbAlphaFill& f) { for (auto& c : f.color) c = r.u8(); f.threshold = r.u8(); }
 
-// Leaves out the settings a replay chooses itself, such as program caches.
+// Without the settings a replay chooses itself, such as program caches.
 inline void put(Writer& w, const GlesLimits& l) {
     w.i32(l.efb.height); w.i32(l.aspect_width); w.i32(l.aspect_height);
     w.u64(l.texture_bytes); w.u64(l.programs); w.u64(l.textures);
@@ -226,14 +226,13 @@ inline void get(Reader& r, Limits& l) {
     get_bits(r, l.host_opcodes); get_bits(r, l.filtered_bp); get_bits(r, l.dropped_bp);
 }
 
-// Follows the magic and version.
 struct Header {
     GlesLimits renderer;
     Limits decoder;
     EfbLayout efb;
     std::bitset<256> observed_bp;
     std::uint32_t frames = 0;
-    std::string source; // Free text: the port and scene.
+    std::string source; // The port and scene.
 };
 inline void put(Writer& w, const Header& h) {
     put(w, h.renderer); put(w, h.decoder); w.i32(h.efb.height); put_bits(w, h.observed_bp); w.u32(h.frames);
@@ -248,7 +247,6 @@ inline void get(Reader& r, Header& h) {
 } // namespace starlet::gx::trace
 
 namespace starlet::gx {
-// A decoder's state and its unfinished command.
 struct TraceAccess {
     static void save(const Decoder&, trace::Writer&);
     static void load(Decoder&, trace::Reader&);

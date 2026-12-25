@@ -1,5 +1,4 @@
-// The first draw-sync callback that reads the EFB reads it live; later tokens of that value carry a
-// snapshot, so the callback does not wait for the work queued after the token.
+// The first draw-sync callback that reads the EFB reads it live; later tokens of that value carry a snapshot.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"

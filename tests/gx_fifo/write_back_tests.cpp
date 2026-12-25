@@ -54,7 +54,6 @@ void token(std::uint16_t value) {
     bp(0x47, value);
 }
 
-// A 16x8 RGBA8 copy of the EFB's top-left corner to destination.
 void copy() {
     bp(0x49, 0);
     bp(0x4a, (7u << 10) | 15u);
@@ -63,7 +62,7 @@ void copy() {
     bp(0x52, (2u << 15) | (6u << 4));
 }
 
-// The fake's readback pattern, stored as the CPU encoder does.
+// The fake's readback pattern.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
     p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
@@ -82,8 +81,7 @@ bool held() {
     return fake::readback_held;
 }
 
-// Two draw dones a round: the GPU thread lands what the first one's command read back before it
-// starts the second.
+// Two draw dones a round: the first one's readback lands before the second starts.
 bool lands(std::uint64_t count) {
     const auto start = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {

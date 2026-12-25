@@ -76,8 +76,7 @@ void bounds() {
         for (auto value : p)
             check(value == 0xa9, "failed frame must not publish output");
 }
-// THP's JPEG variant has 4:2:0 baseline frames and no byte stuffing; a restart interval only
-// realigns to a byte.
+// THP's JPEG variant: 4:2:0 baseline frames, no byte stuffing, and a restart interval only realigns to a byte.
 constexpr std::array<std::uint8_t, 64> natural_order{
     0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,  12, 19, 26, 33, 40, 48,
     41, 34, 27, 20, 13, 6,  7,  14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
@@ -96,7 +95,7 @@ struct Table {
 };
 const std::vector<std::uint8_t> dc_symbols{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 const std::vector<std::uint8_t> ac_symbols{0x00, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x31, 0x32};
-// Luma codes fit the decoder's lookup table; chroma codes are too long for it.
+// Chroma codes are too long for the decoder's lookup table.
 const std::array<Table, 2> dc_tables{{{4, dc_symbols}, {10, dc_symbols}}};
 const std::array<Table, 2> ac_tables{{{4, ac_symbols}, {12, ac_symbols}}};
 
@@ -273,8 +272,7 @@ void synthetic() {
     decode_frame(flat, flat_out);
     expect(flat, flat_out, 0);
 
-    // Covers values resolved with their code and read after it, long codes, zero runs of 16 and a
-    // coefficient in the last position.
+    // Long codes, zero runs of 16 and a coefficient in the last position.
     Frame detail{16, 16};
     for (int i = 0; i < 6; ++i)
         detail.blocks.push_back(detailed(i * 11 - 30, i % 2 ? 1 : -1));
@@ -289,7 +287,7 @@ void synthetic() {
     decode_frame(restart, restart_out);
     expect(restart, restart_out, 1);
 
-    // An 8-line frame still codes a whole MCU row; only its visible rows are published.
+    // An 8-line frame still codes a whole MCU row.
     Frame short_frame{16, 8};
     for (int i = 0; i < 6; ++i)
         short_frame.blocks.push_back(detailed(40 - i * 13, 1));
@@ -327,8 +325,7 @@ void synthetic() {
 std::vector<std::pair<const void *, std::size_t>> reported;
 std::size_t game_heap_allocations = 0;
 
-// A game may free the heap guest threads allocate from (a section heap in Pikmin 2) while the
-// decoder is still in use.
+// Pikmin 2 frees the heap that guest threads allocate from while the decoder is in use.
 void sdk_decoder_takes_host_memory() {
     Frame frame{64, 32};
     for (int i = 0; i < 48; ++i)
@@ -353,13 +350,13 @@ void sdk_decoder_takes_host_memory() {
     check(game_heap_allocations == 0, "the THP decoder took memory from the game's heap");
 }
 
-// The SDK's DMA wrote the planes past the data cache, so the port hears of them.
+// The SDK's DMA writes the planes past the data cache.
 void sdk_reports_planes() {
     Frame frame{32, 16};
     for (int i = 0; i < 12; ++i)
         frame.blocks.push_back(detailed(i * 9 - 50, 1));
     auto bytes = encode(frame);
-    bytes.resize(bytes.size() + 65536); // the SDK's call gets no length; keep its reads in bounds
+    bytes.resize(bytes.size() + 65536); // the SDK's call gets no length
     std::vector<std::uint8_t> y(32 * 16), u(16 * 8), v(16 * 8), work(64);
     starlet::os::set_cpu_write_observer(
         [](const void *data, std::size_t size) { reported.emplace_back(data, size); });

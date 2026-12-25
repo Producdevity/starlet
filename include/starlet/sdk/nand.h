@@ -1,8 +1,7 @@
 #pragma once
 
-// The NAND calls starlet::nand implements, with the console SDK's layouts. A port asserts that its
-// decompilation's NANDFileInfo, NANDCommandBlock and NANDBanner match these. Include this header
-// before the decompilation's, which defines the NAND_* constants as macros.
+// The NAND calls starlet::nand implements. A port asserts that its decompilation's types match these layouts.
+// Include this header before the decompilation's, which defines the NAND_* constants as macros.
 
 #include <cstdint>
 

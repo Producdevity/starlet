@@ -22,7 +22,6 @@ private:
     std::uint64_t length_ = 0;
 };
 
-// Lowercase.
 std::string sha1_hex(const void* data, std::size_t size);
 
 } // namespace starlet::disc

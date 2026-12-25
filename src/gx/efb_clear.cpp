@@ -25,7 +25,7 @@ EfbClear plan_efb_clear(const State& state, int x, int y, int width, int height,
         rejected += text;
     };
     reject(format > 1 || (r.pixel_control & 0x38), "pixel", r.pixel_control);
-    // Coplanar mode (bit 19) is fine: it only freezes Z, which the Z texture replaces.
+    // Coplanar mode (bit 19) only freezes Z, which the Z texture replaces.
     reject(r.gen_mode & (1u<<9), "gen", r.gen_mode);
     reject(r.quad_offset != std::array<int,2>{{342,342}}, "offset", (r.quad_offset[0] << 16) | r.quad_offset[1]);
     reject(r.strip, "strip", r.strip);
@@ -43,8 +43,7 @@ EfbClear plan_efb_clear(const State& state, int x, int y, int width, int height,
     reject(r.destination_alpha & ~0x1ffu, "dstalpha", r.destination_alpha);
     if (!rejected.empty())
         throw std::runtime_error("unsupported native MainLoop EFB clear state:" + rejected);
-    // The last material's fog still applies, at the far plane. A clear has one color, so range
-    // adjustment uses the center column's.
+    // A clear has one color, so range adjustment uses the center column's.
     if (fog.type) {
         const float factor = fog_factor(fog, 0xffffff / 16777216.0f);
         for (unsigned c=0;c<3;++c)

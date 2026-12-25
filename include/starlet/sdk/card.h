@@ -1,7 +1,7 @@
 #pragma once
 
-// The CARD calls starlet::card_sdk implements, with the console SDK's layouts. A port asserts that its
-// decompilation's CARDFileInfo and CARDStat match these.
+// The CARD calls starlet::card_sdk implements. A port asserts that its decompilation's CARDFileInfo and
+// CARDStat match these layouts.
 
 #include "starlet/sdk/os.h"
 
@@ -77,7 +77,6 @@ struct CARDStat {
 };
 static_assert(sizeof(CARDStat) == 0x6C, "CARDStat");
 
-// Macros in the SDK.
 inline u8 CARDGetBannerFormat(const CARDStat* s) { return u8(s->bannerFormat & 3); }
 inline void CARDSetBannerFormat(CARDStat* s, u8 f) { s->bannerFormat = u8((s->bannerFormat & ~3) | f); }
 inline u8 CARDGetIconAnim(const CARDStat* s) { return u8(s->bannerFormat & 4); }

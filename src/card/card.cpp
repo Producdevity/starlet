@@ -18,11 +18,11 @@ namespace {
 
 constexpr const char* identity_name = "card.txt";
 constexpr std::size_t segment = 512;  // CARD_SEG_SIZE
-constexpr std::uint32_t read_size = 512;  // CARD_READ_SIZE; the icon data must start below it.
+constexpr std::uint32_t read_size = 512;  // CARD_READ_SIZE
 constexpr std::uint32_t comment_size = 64;
 constexpr std::uint8_t attr_public = 0x04;
-constexpr std::uint8_t attr_mask = 0x1C;  // The bits CARDSetAttributes may change.
-enum ImageFormat : unsigned { format_c8 = 1, format_rgb5a3 = 2 };  // Banner and icon formats.
+constexpr std::uint8_t attr_mask = 0x1C;
+enum ImageFormat : unsigned { format_c8 = 1, format_rgb5a3 = 2 };
 constexpr std::uint16_t icon_speed_fast = 1;
 
 std::string error_text(int error) { return std::strerror(error); }
@@ -77,7 +77,7 @@ std::uint32_t crc32(const std::vector<std::uint8_t>& bytes) {
     return ~crc;
 }
 
-constexpr const char* temporary_mark = ".tmp-";  // Followed by the contents' CRC-32 in 8 hex digits.
+constexpr const char* temporary_mark = ".tmp-";
 
 std::string temporary_suffix(const std::vector<std::uint8_t>& bytes) {
     char text[16];
@@ -85,8 +85,7 @@ std::string temporary_suffix(const std::vector<std::uint8_t>& bytes) {
     return text;
 }
 
-// A power cut leaves the old file or the new one. A process killed during the sync leaves the
-// temporary file to finish_writes().
+// If the process is killed during the sync, finish_writes() completes the file at the next start.
 int replace_file(const std::string& folder, const std::string& name, const std::vector<std::uint8_t>& bytes) {
     const std::string path = folder + "/" + name, temporary = path + temporary_suffix(bytes);
     const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -130,7 +129,6 @@ bool list_gci(const std::string& folder, std::vector<std::string>& names) {
     return true;
 }
 
-// Completes the replacements a killed process left behind.
 void finish_writes(const std::string& folder, const std::function<void(const std::string&)>& report) {
     DIR* dir = opendir(folder.c_str());
     if (!dir) return;
@@ -545,7 +543,7 @@ Result Card::create(const char* name, std::uint32_t size, FileInfo& info) {
     return ready;
 }
 
-// __CARDSeek, and the last sector touched, where the SDK's transfer loop leaves the position.
+// __CARDSeek. The SDK's transfer loop leaves the position on the last sector touched.
 Result Card::seek(FileInfo& info, std::int32_t length, std::int32_t offset) const {
     if (info.file_no < 0 || info.file_no >= max_files || offset < 0 || length < 0) return fatal_error;
     if (const Result r = usable(); r != ready) return r;

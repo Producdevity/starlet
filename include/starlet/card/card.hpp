@@ -21,7 +21,7 @@ std::string folder_for(const std::string& saves_dir, Region, int slot);
 // One line without a newline. Default: stderr.
 using Log = std::function<void(const std::string&)>;
 
-// What the emulated console's SRAM and VI hold; a card's serial is derived from it.
+// A card's serial is derived from these.
 struct Console {
     std::array<std::array<std::uint8_t, 12>, 2> flash_id{};
     std::uint32_t counter_bias = 0;
@@ -36,7 +36,7 @@ public:
         File file;
         std::string host_name;
     };
-    // Creates the folder when missing. ok() is false when it cannot be used.
+    // Creates the folder when missing.
     Folder(std::string path, int slot, Console console, int size_mbits = 16, Log log = {});
     bool ok() const { return ok_; }
     const std::string& path() const { return path_; }
@@ -44,24 +44,21 @@ public:
     int slot() const { return slot_; }
     const Console& console() const { return console_; }
 
-    // Reads card.txt. A missing or damaged one is written anew, as a freshly formatted card.
+    // A missing or damaged card.txt is written anew.
     Result load_identity(Identity&);
-    // In name order. Logs and skips files that are not GCIs, duplicates and those that do not fit.
+    // In name order. Logs and skips files that do not belong or do not fit.
     Result load_files(std::vector<Stored>&);
     // Replaces the file atomically. A new file gets Dolphin's name, numbered when taken.
     Result save(Stored&);
     Result remove(const Stored&);  // Moves the file to removed-<time>/.
-    void discard(const Stored&);   // Deletes the file.
+    void discard(const Stored&);
     // Moves every GCI to formatted-<time>/ and writes a new identity.
     Result format(Identity&);
 
-    // A formatted card image of the folder, for EXI card models.
     std::vector<std::uint8_t> image();
-    // Writes a changed image back; files it no longer has move to removed-<time>/. An image that does
-    // not verify leaves the folder unchanged.
+    // Files the image no longer has move to removed-<time>/. An invalid image changes nothing.
     Result store_image(const std::uint8_t* image, std::size_t size);
-    // Adds the files of a raw card image formatted on any console, replacing same-named ones. The
-    // folder keeps its identity.
+    // Takes an image formatted on any console. Files with the same name are replaced.
     Result import_image(const std::uint8_t* image, std::size_t size);
 
 private:
@@ -75,8 +72,7 @@ private:
     bool ok_ = false;
 };
 
-// One slot, with the SDK's CARD results and argument checks. Calls are synchronous and not
-// thread-safe.
+// One slot, with the SDK's results and argument checks. Not thread-safe.
 class Card {
 public:
     struct FileInfo {
@@ -94,7 +90,7 @@ public:
         std::uint32_t comment_address;
         std::uint32_t offset_banner, offset_banner_tlut, offset_icon[8], offset_icon_tlut, offset_data;
     };
-    // The boot disc's codes: only its files are writable; other games' public files are readable.
+    // Only the files of this game are writable. Other games' public files are readable.
     Card(std::shared_ptr<Folder>, const char game[4], const char company[2]);
 
     bool present() const { return folder_ && folder_->ok(); }

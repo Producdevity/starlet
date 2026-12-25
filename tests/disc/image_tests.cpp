@@ -23,8 +23,7 @@ void sha1_vectors() {
     require(million.hex() == "34aa973cd4c4daa4f61eeb2bdbad27316534016f", "SHA-1 of a million a across splits");
 }
 
-// The spec's other formulation: bits 16-23 of every word replaced by bits 18-25 once after
-// seeding, then plain big-endian words.
+// The spec's other formulation: bits 16-23 of every word replaced by bits 18-25 once after seeding.
 Bytes reference_junk(const std::uint8_t* seed, std::size_t size) {
     std::uint32_t buffer[521];
     for (unsigned i = 0; i < 17; ++i) buffer[i] = be32(seed + i * 4);

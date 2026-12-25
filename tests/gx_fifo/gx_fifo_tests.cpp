@@ -134,7 +134,6 @@ int guest_main() {
     bp(0x47, 0x1234);
     GXDrawDone();
 
-    // Writes to an unlinked CPU FIFO stay in its memory until the GPU is pointed at it.
     interrupts.clear();
     GXSetCPUFifo(&fifo_b);
     token(0x5678);
@@ -187,7 +186,7 @@ int guest_main() {
     require(renderer.saw("present 640x448"), "VI presents the copied XFB");
     require(gx_fifo::gpu_failure()[0] == 0, "no command stream failure");
 
-    // The EFB address the console reads holds ten bits a coordinate.
+    // The console reads ten bits a coordinate.
     GXPeekZ(1024 + 3, 4, &z);
     require(z == 3004, "peek coordinates wrap at ten bits");
 
@@ -251,6 +250,5 @@ int main() {
     const int result = os::run_main_thread(guest_main);
     std::printf("gx_fifo: %s\n", result == 0 ? "passed" : "failed");
     std::fflush(nullptr);
-    // The retrace thread runs until exit.
     std::_Exit(result);
 }

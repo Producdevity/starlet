@@ -38,7 +38,6 @@ struct DrawCapture {
     std::shared_ptr<const DrawPacket> packet;
     explicit operator bool() const { return static_cast<bool>(status); }
 };
-// Copies everything the draw needs; the source bytes must not change during the call.
 // max_retained_bytes bounds the packet alone, without temporary storage.
 DrawCapture capture_draw(const State&, const Draw&, MemoryReader&, DrawLimits = {},
                          TextureCmprModel = TextureCmprModel::reject_unverified, TextureCache* = nullptr);
@@ -55,18 +54,16 @@ struct GlesDrawPipeline {
     std::string vertex, fragment;
     std::array<std::uint32_t,4> pixel_controls{};
     bool rgba6_copy = false, full_replacement = false, alpha_write = false;
-    bool discarded = false; // Wholly outside the scissored viewport: nothing to draw.
+    bool discarded = false; // Wholly outside the scissored viewport.
 };
 struct GlesDrawResult {
     DrawStatus status;
     GlesDrawPipeline pipeline;
     explicit operator bool() const { return static_cast<bool>(status); }
 };
-// Plans the exact model for triangles; docs/GX-model.md lists what it supports, the rest are errors.
-// Without include_source only the shader text is left out.
+// The exact model, for triangles; docs/GX-model.md lists what it supports.
 GlesDrawResult plan_gles_draw(const DrawPacket&, FramebufferFetch = FramebufferFetch::none, bool include_source = true);
-// The fragment shader of plan_gles_draw and of plan_direct_program's exact shading. rgba6: the pixel plan
-// for RGBA6 output, null for RGB8. efb_height: the frame height, for dither rows.
+// rgba6: the pixel plan for RGBA6 output, null for RGB8. efb_height: the frame height, for dither rows.
 std::string gles_fragment_source(const TevPipeline&, const std::string& tev_functions, const IndirectSnapshot&,
                                  std::uint8_t maps, std::uint8_t mip_maps, const PixelPlan* rgba6, bool needs_fetch,
                                  FramebufferFetch, bool early_depth, int efb_height, const ZTextureProgram& = {});

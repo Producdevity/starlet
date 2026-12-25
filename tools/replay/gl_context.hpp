@@ -5,8 +5,8 @@
 
 #include <cstdio>
 
-// A GLES 3.1 context with a pbuffer surface, on Mesa's surfaceless EGL platform where there is one, current on
-// the thread that made it.
+// GLES 3.1 with a pbuffer surface, on Mesa's surfaceless EGL platform where there is one, current on the calling
+// thread.
 class GlContext {
 public:
     bool make(int width, int height) {

@@ -1,6 +1,4 @@
-// Requests that move data run in order on one service thread and complete as interrupts, as the
-// EXI's do. Only guest threads touch guest memory: it is read when a request is made and written when
-// it completes.
+// Only guest threads touch guest memory: when a request is made and when it completes.
 #include "starlet/card/sdk.hpp"
 
 #include "starlet/card/card.hpp"
@@ -41,10 +39,10 @@ struct Slot {
 
 struct Cards {
     bool initialized = false;
-    std::string saves_dir;     // Empty: no card in slot A.
+    std::string saves_dir;
     int size_mbits = 16;
     Slot slots[2];
-    std::mutex engine;  // Guards the Card objects between guest and service threads.
+    std::mutex engine;
 };
 
 // Never destroyed: the service thread may still run at exit.
@@ -145,7 +143,6 @@ s32 wait(s32 chan) {
     return slot.result;
 }
 
-// Runs work on the service thread, then finish and the callback in an interrupt.
 void transfer(s32 chan, std::function<s32()> work, std::function<void(s32)> finish = nullptr) {
     host_allocation_scope host;
     controller().post([chan, work = std::move(work), finish = std::move(finish)] {
@@ -209,8 +206,6 @@ void report(const char* request, s32 result) {
     if (result == CARD_RESULT_FATAL_ERROR) std::fprintf(stderr, "starlet: card: %s: invalid arguments\n", request);
 }
 
-// Card state belongs to guest threads: call this before the game starts or, in tests, between
-// requests.
 void insert_card_a() {
     Cards& state = cards();
     host_allocation_scope host;
@@ -490,7 +485,7 @@ s32 CARDSetStatusAsync(s32 channel, s32 fileNo, CARDStat* state, CARDCallback ca
         [stat, state](s32 set) {
             report("CARDSetStatus", set);
             if (set != CARD_RESULT_READY) return;
-            // As the SDK, fills in the caller's offsets.
+            // The SDK fills in the caller's offsets.
             sc::Entry entry;
             entry.set_banner_format(stat->banner_format);
             entry.set_icon_address(stat->icon_address);

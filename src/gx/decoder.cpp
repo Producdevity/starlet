@@ -24,7 +24,7 @@ namespace starlet::gx {
 namespace {
 constexpr std::uint8_t bp_load_tlut = 0x65, bp_invalidate_textures = 0x66, bp_write_mask = 0xfe;
 
-// 0x00, 0x10 and 0x20 control the performance counters and do not affect drawing.
+// 0x00, 0x10 and 0x20 control performance counters.
 bool supported_cp(std::uint8_t address) {
     return address == 0x00 || address == 0x10 || address == 0x20 || address == 0x30 || address == 0x40 ||
            address == 0x50 || address == 0x60 ||
@@ -123,7 +123,6 @@ bool Decoder::load_palette(std::uint32_t control) {
 bool Decoder::apply_bp(std::uint32_t word) {
     const auto address = static_cast<std::uint8_t>(word >> 24);
     const auto value = word & 0xffffff;
-    // These act even when the value repeats.
     bool changed = address == bp_load_tlut || address == bp_invalidate_textures;
     bool color_register = false;
     if (address == bp_write_mask) {
@@ -181,7 +180,7 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
     // A list's commands are stream commands even when inject called it.
     struct Stream { bool& injecting; bool was = injecting; ~Stream() { injecting = was; } } stream{injecting_};
     injecting_ = false;
-    // Parsed in place, so that draw_source and native_generation recognise the bytes.
+    // Parsed in place, so that draw_source and native_generation recognize the bytes.
     if (size) if (const auto borrowed = memory_.begin_borrow(address, size); borrowed.data) {
         struct End { MemoryReader& memory; ~End() { memory.end_borrow(); } } end{memory_};
         return parse_list(borrowed, depth, budget);
@@ -193,8 +192,7 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
     return parse_list({bytes.data(), bytes.size()}, depth, budget);
 }
 
-// Applies the most common commands with command()'s effects and leaves the rest to it. A list's bytes
-// were charged when it was called, so only stream commands (depth 0) charge theirs.
+// A list's bytes were charged when it was called.
 Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining, unsigned depth, Budget& budget,
                                     std::size_t& consumed) {
     const bool stream = depth == 0;
@@ -226,7 +224,6 @@ Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining
                 if (!status_) return Fast::failed;
             }
         } while (run < most && p[run * 5] == 0x61 && fast_bp_[p[run * 5 + 1]] != FastBp::none);
-        // bp_write cannot inject commands, so the budget can be charged after the run.
         budget.commands += run;
         if (stream) budget.bytes += run * 5;
         consumed = run * 5;
@@ -299,8 +296,7 @@ void Decoder::apply_xf(std::size_t address, const std::uint8_t* words, std::size
     }
     for (std::size_t i = memory_words; i < count; ++i) {
         const auto word = be32(words + i * 4);
-        // Indexed draws change matrix_indices_ but not the register image, so rewriting the same value
-        // still has an effect.
+        // Indexed draws change matrix_indices_ but not the registers, so writing the same value matters.
         if (address + i == 0x1018 || address + i == 0x1019) {
             const unsigned first = address + i == 0x1018 ? 0 : 5;
             const unsigned latch_count = first == 0 ? 5 : 4;
@@ -319,7 +315,7 @@ void Decoder::apply_xf(std::size_t address, const std::uint8_t* words, std::size
         state_.mark_xf(address + i);
         xf[i] = word;
     }
-    // Shader programs depend on the GX_PTIDENTITY rows, so these writes count as register changes.
+    // Programs depend on the GX_PTIDENTITY rows.
     if (memory_changed && address < 0x600 && address + count > 0x5f4) register_changed = true;
     if (memory_changed || register_changed) ++state_.revision_;
     if (memory_changed) {

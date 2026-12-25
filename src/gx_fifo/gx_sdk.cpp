@@ -1,5 +1,3 @@
-// The command emitters (GXAttr, GXTev, ...) are the game's own SDK code; their writes land here through
-// starlet/compat/gx_fifo.h.
 #include "gpu_internal.hpp"
 
 #include "starlet/gx/sync_stats.hpp"
@@ -30,11 +28,10 @@ namespace {
 
 constexpr std::size_t chunk_bytes = 64 * 1024;
 
-// What the stage points into while the CPU FIFO is linked to the GPU.
 std::vector<std::uint8_t>* chunk = nullptr;
 GXFifoObjPriv* cpu_fifo = nullptr;
 GXFifoObjPriv* gp_fifo = nullptr;
-// The console's PI FIFO wrap bit.
+// The PI FIFO's wrap bit.
 bool cpu_fifo_wrapped = false;
 OSThread* gx_thread = nullptr;
 
@@ -43,7 +40,7 @@ bool linked() { return cpu_fifo == nullptr || cpu_fifo == gp_fifo; }
 GXFifoObjPriv* priv(GXFifoObj* fifo) { return reinterpret_cast<GXFifoObjPriv*>(fifo); }
 const GXFifoObjPriv* priv(const GXFifoObj* fifo) { return reinterpret_cast<const GXFifoObjPriv*>(fifo); }
 
-// Stage bytes before this were submitted by a flush that left the stage in place (flush_stage).
+// Stage bytes before this are submitted already.
 std::uint8_t* submitted_to = nullptr;
 
 void point_stage_at_chunk() {
@@ -58,7 +55,6 @@ void new_chunk() {
     point_stage_at_chunk();
 }
 
-// For an unlinked CPU FIFO.
 void target_fifo_memory() {
     starlet_gx_stage.cur = static_cast<std::uint8_t*>(cpu_fifo->wrPtr);
     starlet_gx_stage.end = cpu_fifo->top;
@@ -78,8 +74,8 @@ GXDrawSyncCallback draw_sync_callback = nullptr;
 GXBreakPtCallback break_point_callback = nullptr;
 volatile BOOL draw_done = FALSE;
 OSThreadQueue finish_queue;
-// The GPU thread can fall frames behind. A wait that returned at an older draw done would let the game
-// free memory the GPU has yet to read, so the flag rises only at the newest one.
+// The flag rises only at the newest draw done. At an older one the game would free memory that the GPU has
+// yet to read.
 u32 draw_done_requests = 0, draw_done_arrivals = 0;
 
 void finish_interrupt() {
@@ -90,12 +86,11 @@ void finish_interrupt() {
 
 void raise_finish() { os::raise_interrupt(finish_interrupt); }
 
-// The draw-sync callback running now.
 struct SyncCallback {
     bool active = false;
     std::uint16_t token = 0;
-    int snapshot = -1;                   // -1: peeks read the live EFB
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // the pixels read (x0 > x1: none)
+    int snapshot = -1;                   // -1 reads the live EFB
+    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // read so far; none while x0 > x1
 } sync_callback;
 
 void raise_token(std::uint16_t token, int snapshot) {
@@ -111,7 +106,7 @@ void raise_token(std::uint16_t token, int snapshot) {
     });
 }
 
-// Kept but unused, as GXPokeARGB and GXPokeZ are not provided.
+// Unused: GXPokeARGB and GXPokeZ are not provided.
 struct PokeModes {
     GXCompare alpha_compare = GX_ALWAYS;
     u8 alpha_threshold = 0;
@@ -126,7 +121,6 @@ struct PokeModes {
     GXCompare z_function = GX_ALWAYS;
 } poke;
 
-// Command chunks handed to the GPU thread so far.
 std::uint64_t submissions = 0;
 
 // Peek groups: docs/OS-and-GX-FIFO.md, EFB peeks.
@@ -134,17 +128,16 @@ constexpr int peek_groups = peek_group_slots / 2;
 struct PeekGroup {
     std::uint32_t frame = ~0u;
     std::uintptr_t site = 0;
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // the pixels read (x0 > x1: none)
+    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // read so far; none while x0 > x1
 };
-PeekGroup peek_history[2][peek_groups];  // by frame parity
+PeekGroup peek_history[2][peek_groups];  // By frame parity.
 std::uint32_t frame_number = 0;
 std::uint32_t poked_frame = ~0u;
-// The group the last peek belonged to.
 struct CurrentGroup {
     std::uint32_t frame = ~0u;
     std::uint64_t submissions = 0;
     int ordinal = -1;
-    int answer = -1;  // the slot whose snapshot answers it, -1 for none
+    int answer = -1;  // Slot, or -1.
     bool counted = false;
 } group;
 
@@ -173,8 +166,7 @@ void begin_group(std::uint32_t frame, std::uintptr_t site) {
     if (repeated && poked_frame != frame) group.answer = int((frame - 1) & 1) * peek_groups + group.ordinal;
 }
 
-// Answers a peek from its group's snapshot one frame earlier; false when it has to read the EFB as of its
-// own point.
+// False when the peek has to read the EFB as of its own point.
 bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& value) {
     if (gpu_sync_reads()) return false;
     const std::uint32_t frame = frame_number;
@@ -195,8 +187,7 @@ bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& val
         group.counted = true;
         return true;
     }
-    // Not yet taken or read back, or outside its region: the GPU thread waits for it. A snapshot the
-    // renderer refused leaves the live read.
+    // Not yet read back, or outside its region. A snapshot the renderer refused leaves the live read.
     bool answered = false;
     starlet::gx::sync_stats::Context ctx("late-peek-wait");
     gpu_call([slot, taken, depth, x, y, &value, &answered] {
@@ -212,9 +203,8 @@ bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& val
 
 }
 
-// A guest thread stopped by an asynchronous interrupt may hold starlet_gx_stage.cur in a register and
-// store it once it resumes, so a flush then submits a copy and leaves the stage in place. Making room for
-// a writer moves it anyway: two threads writing at once corrupt the console's FIFO too.
+// A guest thread stopped by an asynchronous interrupt may hold starlet_gx_stage.cur in a register, so a flush
+// leaves the stage in place and submits a copy.
 void flush_stage(bool make_room) {
     if (!linked() || !chunk) return;
     std::uint8_t* const from = submitted_to ? submitted_to : chunk->data();
@@ -240,7 +230,6 @@ void flush_stage(bool make_room) {
 
 void end_peek_frame() {
     const std::uint32_t next = ++frame_number;
-    // The new frame reuses the slots of the one two before it.
     for (int g = 0; g < peek_groups; ++g) {
         PeekGroup& old = peek_history[next & 1][g];
         if (old.frame == ~0u) continue;
@@ -262,7 +251,7 @@ void present(const VideoFrame& frame) {
     gpu_present(frame.frame_buffer, frame.black);
 }
 
-// site is the game's call, which tells peek groups apart.
+// site, the game's call, tells peek groups apart.
 std::uint32_t peek(bool depth, int x, int y, std::uintptr_t site) {
     std::uint32_t value = 0;
     if (sync_callback.active) {
@@ -332,7 +321,7 @@ void starlet_gx_reserve(unsigned bytes) {
         if (std::size_t(starlet_gx_stage.end - starlet_gx_stage.cur) < bytes) flush_stage(true);
         return;
     }
-    // As on the console, the wrap overwrites commands the GPU has not yet read.
+    // As on the console, the wrap overwrites commands the GPU has not read.
     if (std::size_t(starlet_gx_stage.end - starlet_gx_stage.cur) < bytes) {
         std::fprintf(stderr, "starlet: gx: CPU FIFO at %p wrapped\n", static_cast<void*>(cpu_fifo->base));
         starlet_gx_stage.cur = cpu_fifo->base;
@@ -340,7 +329,7 @@ void starlet_gx_reserve(unsigned bytes) {
     }
 }
 
-// Registrations travel with the command stream, so that earlier draws keep the array's old byte order.
+// Travels in the command stream, so earlier draws keep the old byte order.
 void starlet_gx_host_order_array(const void* base, unsigned long bytes) {
     flush_stage();
     const auto address = reinterpret_cast<std::uintptr_t>(base);
@@ -404,7 +393,7 @@ void GXSetGPFifo(GXFifoObj* fifo) {
     flush_stage();
     sync_fifo_write_pointer();
     auto* f = priv(fifo);
-    // Only a FIFO the CPU filled while unlinked has anything between its pointers.
+    // Only a FIFO filled while unlinked has anything between its pointers.
     if (f->wrPtr != f->rdPtr) {
         auto* read = static_cast<std::uint8_t*>(f->rdPtr);
         auto* write = static_cast<std::uint8_t*>(f->wrPtr);
@@ -462,7 +451,7 @@ void GXGetFifoLimits(const GXFifoObj* fifo, u32* hi, u32* lo) {
     *lo = f->loWatermark;
 }
 
-// Games' GP-hang watchdogs call it from an alarm, where waiting would hold back every other interrupt.
+// Watchdogs call this from an alarm, where waiting would hold back every other interrupt.
 void GXGetGPStatus(GXBool* overhi, GXBool* underlow, GXBool* readIdle, GXBool* cmdIdle, GXBool* brkpt) {
     flush_stage();
     const GXBool idle = gpu_idle() ? GX_TRUE : GX_FALSE;
@@ -473,7 +462,7 @@ void GXGetGPStatus(GXBool* overhi, GXBool* underlow, GXBool* readIdle, GXBool* c
     *brkpt = GX_FALSE;
 }
 
-// The count excludes linked writes, which go to the GPU thread directly.
+// Linked writes go to the GPU thread and are not counted.
 void GXGetFifoStatus(GXFifoObj* fifo, GXBool* overhi, GXBool* underflow, u32* fifoCount, GXBool* cpuWrite,
                      GXBool* gpRead, GXBool* fifowrap) {
     auto* f = priv(fifo);
@@ -497,8 +486,7 @@ GXBreakPtCallback GXSetBreakPtCallback(GXBreakPtCallback callback) {
     OSRestoreInterrupts(enabled);
     return previous;
 }
-// The GPU never stops at a breakpoint. One without a callback only limits how far the GPU runs ahead; one
-// with a callback expects the interrupt, which is not provided.
+// The GPU does not stop at breakpoints, and a callback would never run.
 void GXEnableBreakPt(void*) {
     if (break_point_callback) OSPanic(__FILE__, __LINE__, "GX breakpoint interrupts are not supported");
 }
@@ -520,11 +508,10 @@ void GXFlush() {
     flush_stage();
 }
 
-// Writes reach the stage directly, so there is no partial burst to discard.
+// The stage has no partial burst to discard.
 void GXResetWriteGatherPipe() {}
 
-// The GPU thread cannot hang. Watchdogs abort from an alarm, where waiting would hold back every other
-// interrupt.
+// Watchdogs call this from an alarm, where waiting would hold back every other interrupt.
 void GXAbortFrame() { flush_stage(); }
 
 void __GXAbort() {
@@ -559,7 +546,7 @@ void GXDrawDone() {
     GXWaitDrawDone();
 }
 
-// The console's EFB addresses hold x and y in ten bits each.
+// EFB addresses hold x and y in ten bits each.
 void GXPeekZ(u16 x, u16 y, u32* z) {
     *z = peek(true, x & 0x3ff, y & 0x3ff, reinterpret_cast<std::uintptr_t>(__builtin_return_address(0)));
 }

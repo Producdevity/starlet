@@ -1,6 +1,5 @@
-// With GpuSetup::peek_lag, a token whose previous-frame snapshot is not read back yet is answered
-// from the one before. With neither read back, the GPU thread waits for the older one, which the
-// GPU reaches first.
+// With GpuSetup::peek_lag, a token whose previous-frame snapshot is not read back yet is answered from the one
+// before. With neither read back, the GPU thread waits for the older one.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -32,7 +31,7 @@ void require(bool value, const char* what) {
 }
 
 // The EFB's value is the number of idle points (draw done and tokens) the GPU thread has passed.
-// Snapshots hold that value as of the point they were taken; released slots are reused.
+// Snapshots hold that value as of their point; released slots are reused.
 class GroupRenderer final : public gx_fifo::Renderer {
 public:
     void draw(const gx::State&, const gx::Draw&, gx::MemoryReader&) override {}
@@ -179,7 +178,7 @@ int guest_main() {
     token(0x10);
     GXDrawDone();
     display_copy();
-    // Frame 1: a first appearance waits for its own snapshot by design.
+    // Frame 1: a first appearance waits for its own snapshot.
     token(0x10);
     GXDrawDone();
     const u32 frame1 = peeked.back();

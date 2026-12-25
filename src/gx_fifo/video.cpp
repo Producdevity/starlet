@@ -20,7 +20,6 @@ namespace starlet::gx_fifo {
 namespace {
 
 using clock = std::chrono::steady_clock;
-// NTSC field rate: 60000/1001 Hz.
 constexpr auto retrace_period = std::chrono::nanoseconds(std::int64_t{1001} * 1000000000 / 60000);
 
 VideoPresenter presenter = nullptr;
@@ -60,7 +59,7 @@ void run() {
         frame_event('r');
         os::raise_interrupt(retrace);
         next += retrace_period;
-        // After a long stall (debugger, suspend), no burst of retraces.
+        // No burst of retraces after a long stall.
         const auto now = clock::now();
         if (now - next > retrace_period * 8) next = now + retrace_period;
     }
@@ -143,7 +142,7 @@ VIRetraceCallback VISetPostRetraceCallback(VIRetraceCallback callback) {
     return previous;
 }
 
-// Progressive scan: every retrace is a whole frame on field 1.
+// Progressive: every retrace is a whole frame.
 u32 VIGetNextField() { return 1; }
 u32 VIGetCurrentLine() { return 0; }
 u32 VIGetTvFormat() { return VI_NTSC; }

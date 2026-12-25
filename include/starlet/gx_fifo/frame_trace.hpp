@@ -17,7 +17,7 @@ namespace starlet::gx_fifo {
 
 // Keeps the last 262144 events. Call before the game starts.
 void start_frame_trace();
-// Any thread; does nothing until start_frame_trace.
+// Any thread.
 void frame_event(char kind, std::uint32_t value = 0);
 // False when tracing is off or path cannot be written.
 bool write_frame_trace(const char* path);

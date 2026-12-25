@@ -1,6 +1,4 @@
-// NAND files in a host folder laid out like starlet::nand's: the running title's data in data/,
-// /tmp in tmp/, /shared2 at the top, other paths as on the NAND. Owners and permissions are not
-// kept. Interface after WiiBrew's /dev/fs page.
+// Laid out like starlet::nand's folder. Owners and permissions are not kept. After WiiBrew's /dev/fs page.
 #include "starlet/disc/fst.hpp"
 #include "kernel.hpp"
 
@@ -39,8 +37,7 @@ enum FsIoctl : std::uint32_t {
 std::string root;
 std::string title_hi, title_lo;
 
-// Empty for a path IOS would reject. With changes (create, delete, rename), "/", "/shared2" and
-// "/tmp" are rejected too, so a game cannot remove those folders.
+// Empty for a path IOS would reject. With changes, also for the top folders.
 std::string host_path(const std::string& nand, bool changes = false) {
     if (nand.empty() || nand[0] != '/' || nand.size() > 64) return {};
     std::vector<std::string> parts;
@@ -69,13 +66,11 @@ std::string host_path(const std::string& nand, bool changes = false) {
     return out;
 }
 
-// Empty when the path is unreadable or longer than IOS allows.
 std::string nand_at(std::uint32_t at) {
     std::string s;
     return string_at(at, 64, s) ? s : std::string();
 }
 
-// Undoes host_name's %XX escapes.
 std::string nand_name(const std::string& host) {
     std::string out;
     for (std::size_t i = 0; i < host.size(); ++i) {
@@ -347,7 +342,7 @@ struct FileService final : Service {
 FsService fs_service;
 FileService file_service;
 
-// /shared2/sys/SYSCONF, after WiiBrew's SYSCONF page.
+// After WiiBrew's SYSCONF page.
 enum ConfType : std::uint8_t { kBigArray = 1, kSmallArray = 2, kByte = 3, kLong = 5, kBool = 7 };
 struct ConfItem {
     const char* name;
@@ -355,7 +350,7 @@ struct ConfItem {
     std::vector<std::uint8_t> data;
 };
 
-// BT.DINF: the count, ten registered remotes, then the active ones, each an address and a name.
+// BT.DINF: a count, ten registered remotes and the active ones, each an address and a name.
 std::vector<std::uint8_t> paired_remotes() {
     std::vector<std::uint8_t> d(0x461);
     constexpr char name[] = "Nintendo RVL-CNT-01";

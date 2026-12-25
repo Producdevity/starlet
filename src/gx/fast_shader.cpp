@@ -20,7 +20,6 @@ std::string number(float value) {
     if (s.find_first_of(".e") == std::string::npos) s += ".0";
     return s;
 }
-// 1, 7/8, ... 1/8 in 8-bit codes.
 float fraction(unsigned index) { return float(index ? 256 - index * 32 : 255) / 255.0f; }
 std::string konst(const TevKonstSelection& k, bool alpha) {
     if (k.kind == TevKonstKind::fraction) return alpha ? number(fraction(k.index)) : "vec3(" + number(fraction(k.index)) + ")";
@@ -79,10 +78,10 @@ std::string alpha_test(TevCompare op, unsigned index) {
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
     const unsigned fog_type = fog & 7;
     std::ostringstream f;
-    // The max gives full fog behind the B plane, where the hardware's division saturates.
+    // Full fog behind the B plane, where the hardware's division saturates.
     f << "    highp float fogDepth=" << (fog & 8 ? "uGxFog.x*" + z
                                            : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)") << ";\n";
-    // Table entry i is the factor (i + 1) * 32 pixels from the center (GXInitFogAdjTable), where it is 1.
+    // Entry i is the factor (i + 1) * 32 pixels from the center (GXInitFogAdjTable), where it is 1.
     if (fog & 16)
         f << "    highp float fogStep=min(abs(gl_FragCoord.x-uGxFogCenter)/32.0,10.0);\n    int fogIndex=int(fogStep);\n"
              "    highp float fogBelow=fogIndex==0?1.0:uGxFogTable[min(fogIndex-1,9)];\n"
@@ -123,10 +122,9 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     f << "uniform vec4 uGxTevKonst[4];\nuniform highp ivec2 uGxTevAlphaRef;\n"
          "uniform highp vec2 uGxCoordinateScale[16];\n";
     if (biased_maps) f << "uniform float uGxSamplerBias[8];\n";
-    // The constant alpha, GlesRasterPlan::tev_alpha and GlesRasterPlan::premultiply.
     if (constant_alpha) f << "uniform vec3 uGxConstantAlpha;\n";
     const unsigned fog_type = fog & 7;
-    // The Z texel is the last stage's lookup before its swap.
+    // The lookup before its swap.
     const bool z_code = z_texture.op && (z_texture.depth || fog_type);
     const auto z_glsl = z_code ? z_texture_glsl(z_texture, "gxZLookup") : ZTextureGlsl{};
     f << z_glsl.globals;
@@ -136,8 +134,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     if (indirect_coordinates(indirect)) f << "uniform highp vec2 uGxImageSize[16];\n";
     if (indirect.lookup_mask) f << "uniform highp vec4 uGxIndirectScale[4];\n"
                                    "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset_glsl();
-    // GX uses only a register's low 8 bits as an A, B or C operand and as output, and Super Mario Galaxy
-    // relies on the wrapping. gxLow8 turns k/255 into (k&255)/255; 0.5/256 absorbs mediump rounding.
+    // GX uses only a register's low 8 bits as an A, B or C operand and as output. gxLow8 turns k/255 into
+    // (k&255)/255; 0.5/256 absorbs mediump rounding.
     f << "layout(location=0) out vec4 gxFragmentColor;\n"
          "vec4 gxLow8(vec4 v) { return v-floor(v*(255.0/256.0)+(0.5/256.0))*(256.0/255.0); }\nvoid main() {\n";
     f << z_glsl.reference;
@@ -157,9 +155,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     for (unsigned i = 0; i < 4; ++i)
         f << "    vec4 r" << i << "=" << (batched ? "gx_register" + std::to_string(i) : "uGxTevRegisters[" + std::to_string(i) + "]") << ";\n";
     f << "    vec4 l0,l1,l2,l3;\n";
-    // Whether l<n> holds gxLow8 of the current r<n>.
     std::array<bool, 4> low_current{};
-    // Registers known to hold 0..1, which need no gxLow8.
+    // Known to hold 0..1.
     std::array<bool, 4> unit_color{}, unit_alpha{};
     for (unsigned i = 0; i < 4; ++i) {
         unit_color[i] = !(wide_registers & (1u << (2 * i)));

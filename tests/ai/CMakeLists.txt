@@ -1,4 +1,4 @@
-# The fake platform stands in for the guest CPU and the audio device, so this builds on any host.
+# A fake platform, so this builds on any host.
 add_executable(starlet_ai_tests
     ai_tests.cpp
     fake_ai_platform.cpp

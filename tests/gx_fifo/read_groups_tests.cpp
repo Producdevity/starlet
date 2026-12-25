@@ -1,6 +1,5 @@
-// Peeks with no command between them form a group. A new group reads the EFB as of its point and
-// leaves a snapshot that answers the same group one frame (VIFlush) later; draw-sync tokens do the
-// same per display copy. The argument "exact" runs under STARLET_GX_SYNC_READS=1.
+// Peeks with no command between them form a group. A group's snapshot answers the same group one frame
+// (VIFlush) later. The argument "exact" runs under STARLET_GX_SYNC_READS=1.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -32,7 +31,7 @@ void require(bool value, const char* what) {
 }
 
 // The EFB's value is the number of idle points (draw done and tokens) the GPU thread has passed.
-// Snapshots hold that value as of the point they were taken; released slots are reused.
+// Snapshots hold that value as of their point; released slots are reused.
 class GroupRenderer final : public gx_fifo::Renderer {
 public:
     void draw(const gx::State&, const gx::Draw&, gx::MemoryReader&) override {}
@@ -142,7 +141,7 @@ void display_copy() {
     bp(0x52, 1u << 14);
 }
 
-// Groups are told apart by call site, so these must not be inlined.
+// Call sites tell groups apart.
 __attribute__((noinline)) u32 peek_z(u16 x, u16 y) {
     u32 z = 0;
     GXPeekZ(x, y, &z);
@@ -154,7 +153,6 @@ __attribute__((noinline)) u32 peek_z_elsewhere(u16 x, u16 y) {
     return z;
 }
 
-// After a CPU write the rest of the frame reads the live EFB.
 u32 current_efb() {
     GXDrawDone();
     gx_fifo::note_efb_poke();
@@ -204,7 +202,7 @@ int guest_main() {
     GXDrawDone();
     live = renderer.live_peeks;
     renderer.hold = true;
-    token(1);  // the GPU thread now waits in this token until released
+    token(1);  // the GPU thread waits in this token until released
     GXFlush();
     const u32 late0 = peek_z(105, 205);
     const u32 late0b = peek_z(100, 200);

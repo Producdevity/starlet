@@ -1,7 +1,7 @@
 #pragma once
 
-// The OS types and calls starlet::os implements, with the console SDK's layouts. A port asserts that
-// its decompilation's types match these.
+// The OS types and calls starlet::os implements. A port asserts that its decompilation's types match these
+// layouts.
 
 #include <cstdint>
 
@@ -224,8 +224,7 @@ using OSSwitchThreadCallback = void (*)(OSThread* from, OSThread* to);
 extern "C" {
 
 void OSInitThreadQueue(starlet::sdk::OSThreadQueue* queue);
-// callback runs with the scheduler held; from is null before the first thread. Returns the previous
-// callback.
+// callback runs with the scheduler held; from is null before the first thread. Returns the previous one.
 starlet::sdk::OSSwitchThreadCallback OSSetSwitchThreadCallback(starlet::sdk::OSSwitchThreadCallback callback);
 starlet::sdk::OSThread* OSGetCurrentThread();
 starlet::sdk::BOOL OSIsThreadTerminated(starlet::sdk::OSThread* thread);

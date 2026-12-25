@@ -40,7 +40,6 @@ void remove_tree(const std::string& path) {
     }, 16, FTW_DEPTH | FTW_PHYS);
     if (removed) throw DiscError("cannot remove " + path);
 }
-// Cleanup after a failure must not replace the error being reported.
 void discard(const std::string& path) noexcept {
     try { remove_tree(path); } catch (const DiscError&) {}
 }

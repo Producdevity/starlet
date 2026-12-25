@@ -53,7 +53,7 @@ void* run_requests(void*);
 std::array<Handle, 16> handles;
 s32 next_token = 1;
 starlet::nand::Hooks hooks;
-// Keeps the leave hook it entered with: start() replaces hooks inside a section.
+// start() can replace the hooks inside a section.
 struct Section {
     void (*leave)() = hooks.leave;
     Section() { if (hooks.enter) hooks.enter(); }
@@ -334,7 +334,7 @@ void* run_requests(void*) {
                 std::lock_guard<std::mutex> lock(mutex);
                 *next = {};
             }
-            // After the slot is free, so a callback may resubmit its block.
+            // After the slot is free: the callback may submit its block again.
             if (hooks.complete) hooks.complete(request.callback, result, request.block);
             else request.callback(result, request.block);
         }
@@ -400,7 +400,7 @@ s32 NANDPrivateOpenAsync(const char* path, NANDFileInfo* file, u8 access, NANDCa
 }
 s32 NANDPrivateSafeOpenAsync(const char* path, NANDFileInfo* file, u8 access, void* buffer, u32 length, NANDCallback cb, NANDCommandBlock* block) {
     if (!buffer || !length) return NAND_RESULT_INVALID;
-    // A write-safe open needs a copy-and-commit transaction, which is not implemented.
+    // Write-safe opens need a copy-and-commit transaction.
     if (access != NAND_ACCESS_READ) return NAND_RESULT_ACCESS;
     return NANDOpenAsync(path, file, access, cb, block);
 }

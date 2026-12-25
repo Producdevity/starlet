@@ -8,8 +8,7 @@ struct RasterRect { int x = 0, y = 0, width = 0, height = 0; };
 inline bool operator==(const RasterRect& a, const RasterRect& b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
-// r in targets of 1/divisor the EFB's size. Each edge rounds down on its own, so rectangles that
-// share an edge neither overlap nor leave a gap.
+// Each edge rounds down on its own, so rectangles that share an edge neither overlap nor leave a gap.
 inline RasterRect divide_rect(const RasterRect& r, int divisor) {
     const auto edge = [divisor](int v) { return (v < 0 ? v - divisor + 1 : v) / divisor; };
     const int x = edge(r.x), y = edge(r.y);
@@ -25,12 +24,12 @@ struct RasterScale {
 };
 struct RasterSnapshot {
     EfbLayout efb;
-    RasterViewport viewport; // In the rows of the target the draw lands in.
-    RasterRect scissor; // Clipped to that target, GLES lower-left origin.
+    RasterViewport viewport;
+    RasterRect scissor; // GLES lower-left origin.
     // The scissor lies wholly in the EFB rows below the frame.
     bool strip = false;
-    // The scissor crosses from the frame into the rows below it: viewport and scissor cover the
-    // frame's part, strip_scissor (lower-left origin in the strip) the rest.
+    // The scissor crosses into the rows below the frame. viewport and scissor cover the frame's part,
+    // strip_scissor the rest.
     bool split = false;
     RasterRect strip_scissor;
     std::array<int, 2> quad_offset{};
@@ -70,10 +69,9 @@ struct GlesRasterPlan {
     std::uint8_t cull = 0; // BP encoding: back=1, front=2, both=3.
     // Only plan_gles_raster_fast sets the fields from here on.
     bool subtract = false, blend_alpha = false, alpha_write = false;
-    // Constant alpha while blending: GX blends with the TEV alpha but stores the constant.
+    // With constant alpha GX blends with the TEV alpha but stores the constant.
     // premultiply: the fragment applies the source factor itself, 1 TEV alpha, 2 one minus it.
-    // tev_alpha: the fragment outputs the TEV alpha. alpha_factors: 0 as colour, 1 source only, 2 zero
-    // (the renderer stores a nonzero constant in a second, alpha-only pass).
+    // tev_alpha: the fragment outputs the TEV alpha. alpha_factors: 0 as color, 1 source only, 2 zero.
     std::uint8_t premultiply = 0, alpha_factors = 0;
     bool tev_alpha = false;
     struct Fog {
@@ -105,14 +103,14 @@ struct GlesRasterResult {
 };
 // For a scissor reaching outside the viewport: GX draws pixels there, GL clips them.
 enum class GuardBand { reject, clip_to_viewport };
-// GL viewports are whole pixels. round moves each edge to the nearest one.
+// GL viewports are whole pixels.
 enum class FractionalViewport { reject, round };
-// RGB8 with GL blending; fog, logic and subtraction are errors. rgba6_copy: RGBA6, where the pixel
-// shader does the blending, masks, forced alpha and dither.
+// RGB8 with GL blending; fog, logic and subtraction are errors. rgba6_copy: the pixel shader does the
+// blending, masks, forced alpha and dither.
 GlesRasterResult plan_gles_raster(const RasterSnapshot&, bool rgba6_copy = false, GuardBand = GuardBand::reject,
                                   FractionalViewport = FractionalViewport::reject);
-// RGB8 or RGBA6 stored as RGBA8 and blended by GL, without dither. Of the logic operations only copy,
-// no-op and clear are supported.
+// Stored as RGBA8 and blended by GL, without dither. Of the logic operations only copy, no-op and clear are
+// supported.
 GlesRasterResult plan_gles_raster_fast(const RasterSnapshot&, GuardBand = GuardBand::reject,
                                        FractionalViewport = FractionalViewport::reject);
 GlesRasterPlan::Fog plan_fog(const RasterSnapshot&);

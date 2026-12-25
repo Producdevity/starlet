@@ -1,7 +1,5 @@
 #pragma once
 
-// The CMake option STARLET_GX_TRACE turns these hooks on.
-
 #if defined(STARLET_GX_TRACE)
 
 #include "format.hpp"
@@ -41,9 +39,8 @@ public:
     explicit Encoder(Writer& w) : w(w) {}
     Writer& w;
     void pointer(const void* data, std::size_t size);
-    // Also records the bytes, as memory the call reads.
+    // Also records the bytes.
     void memory(const void* data, std::size_t size);
-    // A copy destination with a known address.
     void target(const void* data, std::size_t size, std::uint32_t address);
 };
 

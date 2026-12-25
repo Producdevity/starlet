@@ -34,7 +34,6 @@ std::uint64_t be64(const std::uint8_t* p) {
     return v;
 }
 
-// The version, then the ticket from its ID on.
 std::vector<std::uint8_t> ticket_view(const std::vector<std::uint8_t>& t) {
     std::vector<std::uint8_t> v(0xD8);
     if (t.size() < 0x2A4) return v;
@@ -43,8 +42,6 @@ std::vector<std::uint8_t> ticket_view(const std::vector<std::uint8_t>& t) {
     return v;
 }
 
-// The header up to the access rights, the title version and content count, then each content's
-// ID, index, type and size.
 std::vector<std::uint8_t> tmd_view(const std::vector<std::uint8_t>& t) {
     if (t.size() < 0x1E4) return {};
     std::vector<std::uint8_t> v(t.begin() + 0x180, t.begin() + 0x1D8);

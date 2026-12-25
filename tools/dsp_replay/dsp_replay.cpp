@@ -1,9 +1,6 @@
-// Replays a DSP recording (include/starlet/dsp/recording.hpp) through Dolphin's DSP LLE
-// interpreter running the game's own microcode, and compares mails, interrupts and the main
-// memory the recorded model wrote. Every step starts from the recorded state, so a difference
-// shows at the step that made it.
-//
-//   dsp-replay RECORDING ROM_DIR [--max-steps N] [--verbose N] [--dump-steps FILE]
+// Replays a DSP recording through Dolphin's DSP LLE interpreter running the game's own microcode, and compares
+// mails, interrupts and the memory the recorded model wrote. Every step starts from the recorded state.
+// |  dsp-replay RECORDING ROM_DIR [--max-steps N] [--verbose N] [--dump-steps FILE]
 //
 // ROM_DIR holds dsp_rom.bin and dsp_coef.bin (Dolphin's free ROM: Data/Sys/GC).
 #include "Common/CommonTypes.h"
@@ -31,8 +28,7 @@ namespace {
 
 using starlet::dsp::Event;
 
-// Physical addresses: a console's 24 MiB, or a port's game memory and executable image, up to
-// 512 MiB.
+// Physical addresses: a console's 24 MiB, or up to 512 MiB for a port.
 constexpr u32 kMainSize = 0x20000000;
 constexpr u32 kPhysicalMask = 0x3FFFFFFF;
 constexpr u32 kAramSize = 0x01000000;
@@ -56,7 +52,6 @@ struct Stats {
     int max_sample_diff = 0;
 } stats;
 
-// Per step, filled by the host callbacks.
 std::vector<Range> lle_writes;
 u64 step_irqs = 0;
 u32 first_unknown_read = ~0u;
@@ -146,7 +141,7 @@ void OSD_AddMessage(std::string, u32) {}
 bool OnThread() { return false; }
 bool IsWiiHost() { return false; }
 void InterruptRequest() { ++step_irqs; }
-// The analyzer marks loop ends in the new IRAM; without it every bloop runs once.
+// Without the analyzer's loop ends every bloop runs once.
 void CodeLoaded(DSPCore& dsp, u32 addr, size_t size) {
     addr &= kPhysicalMask;
     if (addr + size <= kMainSize)
@@ -267,8 +262,7 @@ int main(int argc, char** argv) {
 
     constexpr int kChunk = 64;
     constexpr u64 kStepBudget = 40'000'000;
-    // An external interrupt the DSP has masked stays pending in the control register until it
-    // unmasks it.
+    // A masked external interrupt stays pending in the control register.
     auto run = [&](int cycles) {
         interp.RunCycles(cycles);
         DSPReplay::time_base += cycles;
@@ -290,7 +284,6 @@ int main(int argc, char** argv) {
     auto halted = [&] { return (core.DSPState().control_reg & DSP::CR_HALT) != 0; };
 
     size_t i = 0;
-    // Events before the first CPU event belong to a step with no input.
     while (i < events.size() && stats.steps < max_steps) {
         size_t begin = i;
         size_t end = i + (cpu_event(events[i].type) ? 1 : 0);
@@ -340,7 +333,6 @@ int main(int argc, char** argv) {
         if (input) {
             switch (input->type) {
             case Event::MailIn:
-                // The CPU waits for the DSP to take the previous mail.
                 while ((core.PeekMailbox(DSP::Mailbox::CPU) & 0x80000000u) && spent < kStepBudget) {
                     run(kChunk);
                     spent += kChunk;
@@ -360,11 +352,8 @@ int main(int argc, char** argv) {
             default: break;
             }
         }
-        // A step ends once its mails and interrupts are out and the DSP waits for the CPU. It then
-        // either polls an empty mailbox from a loop of a few words for kIdleWindow cycles (a single
-        // poll is not enough, microcode also peeks while it works), or waits for an
-        // interrupt-driven flag, staying within kQuietPcs sampled addresses for kQuietWindow
-        // cycles.
+        // A step ends once the DSP waits for the CPU: it polls an empty mailbox for kIdleWindow cycles (microcode also
+        // peeks while it works), or stays within kQuietPcs sampled addresses for kQuietWindow cycles.
         constexpr u64 kIdleWindow = 8192, kQuietWindow = 65536;
         constexpr u16 kLoopSpan = 16;
         constexpr size_t kQuietPcs = 16;

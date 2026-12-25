@@ -39,7 +39,7 @@ struct DiscState {
     std::vector<std::uint8_t> fst;
     std::unique_ptr<disc::FileTable> table;
     std::vector<Entry> entries;
-    std::unordered_map<u32, u32> entry_at;  // by the file's disc offset
+    std::unordered_map<u32, u32> entry_at;  // By disc offset.
     DVDDiskID id{};
 };
 
@@ -77,7 +77,7 @@ std::optional<u32> entry_of(const DVDFileInfo* file) {
 
 struct Request {
     DVDCommandBlock* block;
-    DVDFileInfo* file;  // null for a disc change
+    DVDFileInfo* file;  // Null for a disc change.
     int disc;
     u32 entry;
     void* address;
@@ -134,8 +134,7 @@ private:
             const s32 result = r.file ? read(r) : DVD_RESULT_GOOD;
             lock.lock();
             active_ = false;
-            // Busy until the interrupt has completed the block: a caller that polls the drive status may
-            // have the block on its stack.
+            // A caller that polls until idle may have the block on its stack.
             ++completing_;
             os::raise_interrupt([this, r, result] {
                 complete(r, result);
@@ -152,8 +151,7 @@ private:
                 return DVD_RESULT_FATAL_ERROR;
             }
         }
-        // Bytes past the end read as zero and count in the result. The drive would read what follows on
-        // the disc.
+        // Zeros past the end of the file; the drive would read what follows on the disc.
         auto* out = static_cast<std::uint8_t*>(r.address);
         if (r.length > 0) os::before_dma_write(out, std::size_t(r.length));
         s32 done = 0;
@@ -234,7 +232,6 @@ void initialize(const std::vector<Disc>& list) {
         largest = std::max(largest, d.fst.size());
         discs.push_back(std::move(d));
     }
-    // As the apploader leaves it.
     const auto top = reinterpret_cast<std::uintptr_t>(OSGetArenaHi());
     const std::uintptr_t base = (top - largest) & ~std::uintptr_t{31};
     fst_memory = reinterpret_cast<std::uint8_t*>(base);
@@ -307,7 +304,7 @@ s32 DVDReadPrio(DVDFileInfo* fileInfo, void* addr, s32 length, s32 offset, s32 p
     return fileInfo->cb.state == DVD_STATE_END ? s32(fileInfo->cb.transferredSize) : DVD_RESULT_FATAL_ERROR;
 }
 
-// Games poll these in loops, in the middle of which the console's CPU takes the drive's interrupt.
+// Games poll these in loops that only the drive's interrupt ends.
 s32 DVDGetCommandBlockStatus(const DVDCommandBlock* block) {
     if (block->state == DVD_STATE_BUSY) starlet::os::wait_for_interrupt();
     else starlet::os::checkpoint();
@@ -327,7 +324,6 @@ BOOL DVDCancelAsync(DVDCommandBlock* block, DVDCBCallback callback) {
         if (callback) callback(DVD_RESULT_CANCELED, block);
         return TRUE;
     }
-    // Idle, or on the drive, where the transfer completes; the SDK also waits for it.
     if (callback) callback(block->state == DVD_STATE_END ? DVD_RESULT_GOOD : DVD_RESULT_CANCELED, block);
     return TRUE;
 }
