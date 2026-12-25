@@ -878,6 +878,36 @@ void resident_copies() {
     renderer.draw_direct(f.decoder.state(),flat,f.memory);
     check(renderer.stats().direct.zero_area==zero+1,"byte-identical vertices are zero-area draws");
 }
+<<<<<<< ours
+=======
+// A lookup of the copy's top rows with its stride: texel (x, y) is the copy's texel (x, y).
+// Luigi's Mansion samples the shower curtain's shadow, an IA4 copy, in every frame of the upstairs bathroom.
+void resident_ia4_copies() {
+    Fixture f; f.memory.bytes.resize(256,0xa5);
+    const auto lookup=[&](GlesRenderer& r,std::uint32_t image){f.bp(0x8b,image);r.draw_direct(f.decoder.state(),f.command(),f.memory);r.wait_until_idle();};
+    TextureCopy p; p.width=16; p.height=8; p.format=2; p.luminance=true; p.stride=64;
+    alignas(32) std::array<std::uint8_t,256> bytes{};
+    {
+        GlesRenderer renderer; lookup(renderer,0x200c07);
+        const auto reads=fake::read_pixels;
+        renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
+        lookup(renderer,15u|(7u<<10)|(2u<<20));
+        const auto s=renderer.stats().direct;
+        check(s.resident_hits==1 && s.materialized==0 && fake::read_pixels==reads && bytes==std::array<std::uint8_t,256>{},
+              "a matching IA4 lookup samples the resident copy");
+    }
+    {
+        GlesRenderer renderer; lookup(renderer,0x200c07);
+        const auto reads=fake::read_pixels;
+        p.width=8;
+        renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
+        renderer.copy_texture_resident(p,bytes.data()+32,bytes.size()-32,0x8000+32);
+        lookup(renderer,15u|(7u<<10)|(2u<<20));
+        const auto s=renderer.stats().direct;
+        check(s.resident_composed==1 && s.materialized==0 && fake::read_pixels==reads,"IA4 copies side by side are composed on the GPU");
+    }
+}
+>>>>>>> theirs
 void resident_copy_crops() {
     GlesRenderer renderer; Fixture f; f.memory.bytes.resize(1024,0xa5);
     renderer.draw_direct(f.decoder.state(),f.command(),f.memory); renderer.wait_until_idle();
@@ -3406,7 +3436,7 @@ int main() {
         program_reuse_across_tev_colours();
         program_follows_lod_bias();
         constant_alpha_with_source_alpha_blend();
-        resident_copies(); resident_copy_crops(); resident_copy_palettes(); resident_copy_extension(); strided_resident_copies(); composed_resident_copies(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
+        resident_copies(); resident_ia4_copies(); resident_copy_crops(); resident_copy_palettes(); resident_copy_extension(); strided_resident_copies(); composed_resident_copies(); resident_copy_chain(); dma_over_resident_copies(); stamped_resident_copies(); written_back_copies(); known_copies();
         z_texture_clear();
         direct_geometry_cache();
         direct_instancing();

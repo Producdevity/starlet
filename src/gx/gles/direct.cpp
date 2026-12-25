@@ -1486,9 +1486,8 @@ struct GlesDirect::Impl {
         for (auto it : found) {
             const auto& c = it->second;
             const auto& p = c.plan;
-            const bool eight_wide = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ||
-                                    d.format == TextureFormat::ci8 || d.format == TextureFormat::ci4;
-            const unsigned tile_width = eight_wide ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
+            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
+            texture_tile(d.format, tile_width, tile_height, tile_bytes);
             std::string why;
             if (found.size() != 1) why += "several-copies ";
             if (it->first != d.address) why += "address ";
@@ -1525,7 +1524,8 @@ struct GlesDirect::Impl {
         if (found.size() == 1 && !older) {
             const auto& c = found[0]->second;
             const auto& p = c.plan;
-            const unsigned tile_width = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
+            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
+            texture_tile(d.format, tile_width, tile_height, tile_bytes);
             const unsigned width = p.destination_width(), height = p.destination_height();
             // With the copy's stride, texel (x, y) of a lookup no larger than the copy is the copy's texel (x, y).
             if (found[0]->first == d.address && levels == 1 && static_cast<unsigned>(d.format) == texture_copy_sample_format(p) &&
@@ -1576,7 +1576,7 @@ struct GlesDirect::Impl {
         unsigned tile_width = 4, tile_rows = 4, tile_bytes = 32;
         switch (d.format) {
         case TextureFormat::i4: tile_width = 8; tile_rows = 8; break;
-        case TextureFormat::i8: tile_width = 8; break;
+        case TextureFormat::i8: case TextureFormat::ia4: tile_width = 8; break;
         case TextureFormat::ia8: case TextureFormat::rgb565: case TextureFormat::rgb5a3: break;
         case TextureFormat::rgba8: tile_bytes = 64; break;
         default: return "format";
