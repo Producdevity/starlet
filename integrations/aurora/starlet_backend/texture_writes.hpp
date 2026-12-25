@@ -21,8 +21,8 @@ public:
   // Copies for one frame, then the kept ones.
   static constexpr std::size_t frame_bytes = 4 << 20, kept_bytes = 12 << 20, pool_bytes = frame_bytes + kept_bytes;
   // A texture whose kept copy was replaced max_refreshes times is copied each frame instead, until
-  // refresh_retry_period frames have passed.
-  static constexpr unsigned verify_period = 16, max_refreshes = 4, refresh_retry_period = 256;
+  // quiet_frames have passed without a write.
+  static constexpr unsigned verify_period = 16, max_refreshes = 4, quiet_frames = 32;
 
   TextureWrites() : pool_(static_cast<std::uint8_t*>(::operator new(pool_bytes, std::align_val_t(32)))) {}
   const std::uint8_t* pool() const { return pool_; }
@@ -37,7 +37,7 @@ public:
     if (kept_.empty()) return;
     auto it = kept_.lower_bound(first > largest_ ? first - largest_ : 0);
     for (; it != kept_.end() && it->first < first + size; ++it)
-      if (it->first + it->second.size > first) it->second.stale = true;
+      if (it->first + it->second.size > first) it->second.rewritten(frames_);
   }
 
   // The bytes to read for this load: data itself, or a copy of them as they are now.
@@ -60,18 +60,18 @@ public:
         ++hits;
         return bytes;
       }
-      k.stale = true;
+      if (!k.stale) k.rewritten(frames_);
+    } else if (kept != kept_.end()) {
+      kept->second.replaced(frames_);
     }
     const std::size_t kept_offset = (kept_used_ + 31) & ~std::size_t{31};
-    const bool keep = kept == kept_.end() || kept->second.refreshes < max_refreshes ||
-                      frames_ - kept->second.refreshed >= refresh_retry_period;
+    const bool keep = kept == kept_.end() || kept->second.refreshes < max_refreshes || kept->second.settled(frames_);
     if (keep && size <= kept_bytes - kept_offset) {
       std::memcpy(pool_ + frame_bytes + kept_offset, data, size);
       kept_used_ = kept_offset + size;
       largest_ = std::max(largest_, size);
       auto& k = kept_[at];
-      k.refreshes = kept == kept_.end() ? 0 : k.refreshes < max_refreshes ? k.refreshes + 1 : max_refreshes;
-      k.refreshed = frames_;
+      if (kept != kept_.end()) ++k.refreshes;
       k.offset = kept_offset; k.size = size; k.stale = false; k.phase = static_cast<std::uint8_t>((at >> 5) % verify_period);
       ++copies; copied_bytes += size;
       return pool_ + frame_bytes + kept_offset;
@@ -93,8 +93,8 @@ public:
   // room; the caller then reports their range as written.
   bool end_frame() {
     used_ = 0;
-    ++frames_;
     std::lock_guard<std::mutex> lock(mutex_);
+    ++frames_;
     pages_.clear();
     if (!reset_pending_) return false;
     reset_pending_ = false;
@@ -111,9 +111,15 @@ private:
   struct Kept {
     std::size_t offset = 0, size = 0;
     unsigned refreshes = 0;
-    std::uint64_t refreshed = 0;
+    std::uint64_t written = 0; // Frame of the last write or load with another size.
     bool stale = false;
     std::uint8_t phase = 0;
+    bool settled(std::uint64_t frame) const { return frame - written >= quiet_frames; }
+    void replaced(std::uint64_t frame) {
+      if (settled(frame)) refreshes = 0;
+      written = frame;
+    }
+    void rewritten(std::uint64_t frame) { replaced(frame); stale = true; }
   };
   std::uint8_t* pool_;
   std::size_t used_ = 0, kept_used_ = 0, largest_ = 0;

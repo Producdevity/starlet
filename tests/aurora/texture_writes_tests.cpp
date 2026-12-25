@@ -103,7 +103,7 @@ void a_texture_that_settles_is_kept_again() {
         writes.load(data.data(), data.size(), false);
         writes.end_frame();
     }
-    for (unsigned frame = 0; frame < TextureWrites::refresh_retry_period; ++frame) {
+    for (unsigned frame = 0; frame < TextureWrites::quiet_frames; ++frame) {
         check(same(writes.load(data.data(), data.size(), false), data), "a settled texture is read as written");
         writes.end_frame();
     }
@@ -113,6 +113,34 @@ void a_texture_that_settles_is_kept_again() {
         writes.end_frame();
     }
     check(writes.copies == copies, "a texture that is no longer rewritten is kept again");
+}
+
+void a_later_scene_at_the_same_address_is_kept() {
+    TextureWrites writes;
+    auto data = texture(4096, 8);
+    for (unsigned scene = 0; scene < 8; ++scene) {
+        const auto before = writes.copies;
+        data[scene] ^= 1;
+        writes.note(data.data(), data.size());
+        for (unsigned frame = 0; frame < 300; ++frame) {
+            if (frame == 2) writes.note(data.data(), data.size());
+            check(same(writes.load(data.data(), data.size(), false), data), "each scene reads its own bytes");
+            writes.end_frame();
+        }
+        check(writes.copies == before + 2, "each write is copied once, however many scenes came before");
+    }
+}
+
+void two_sizes_at_one_address_do_not_fill_the_pool() {
+    TextureWrites writes;
+    auto data = texture(1 << 20, 9);
+    writes.note(data.data(), data.size());
+    for (unsigned frame = 0; frame < 300; ++frame) {
+        for (const auto size : {data.size(), data.size() / 2})
+            check(!std::memcmp(writes.load(data.data(), size, false), data.data(), size), "both sizes read the texture's bytes");
+        check(!writes.end_frame(), "the kept copies are not replaced for ever");
+    }
+    check(writes.hits >= 280, "one of them is kept");
 }
 
 void a_full_pool_falls_back_to_frame_copies() {
@@ -141,6 +169,8 @@ int main() {
         neighbours_do_not_replace_a_copy();
         textures_rewritten_every_frame_stop_being_kept();
         a_texture_that_settles_is_kept_again();
+        a_later_scene_at_the_same_address_is_kept();
+        two_sizes_at_one_address_do_not_fill_the_pool();
         a_full_pool_falls_back_to_frame_copies();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
