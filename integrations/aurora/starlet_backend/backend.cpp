@@ -776,6 +776,7 @@ void end_frame() {
     gl::invalidate_texture_bindings();
   });
 #endif
+  b->memory.forget_snapshots();
   if (texture_writes().end_frame()) b->memory.note_write(texture_writes().kept_pool(), TextureWrites::kept_bytes);
   b->frame_started = false;
   ++b->frames;
@@ -868,7 +869,14 @@ void note_write(const void* pointer, std::size_t size) {
 
 const void* texture_data(const void* data, std::size_t size) {
   auto* b = instance.load();
-  return b ? texture_writes().load(data, size, b->memory.copy_destination(data)) : data;
+  if (!b) {
+    return data;
+  }
+  const void* bytes = texture_writes().load(data, size, b->memory.copy_destination(data));
+  if (bytes != data) {
+    b->memory.note_snapshot(bytes, data);
+  }
+  return bytes;
 }
 
 void note_display_list(const void* data, std::size_t size) {

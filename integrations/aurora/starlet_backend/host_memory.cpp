@@ -157,6 +157,22 @@ HostMemory::CopyTarget HostMemory::copy_target(const void* pointer, std::size_t 
   return target;
 }
 
+void HostMemory::note_snapshot(const void* snapshot, const void* source) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  snapshots_[snapshot] = source;
+}
+
+void HostMemory::forget_snapshots() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  snapshots_.clear();
+}
+
+const void* HostMemory::texture_source(const void* pointer) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = snapshots_.find(pointer);
+  return found != snapshots_.end() && copy_destination(found->second) ? found->second : pointer;
+}
+
 std::uint32_t HostMemory::copy_address(const void* pointer) const {
   const auto found = copy_targets_.find(pointer);
   return found != copy_targets_.end() ? found->second.address : 0;

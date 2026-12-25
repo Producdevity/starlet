@@ -63,6 +63,13 @@ public:
   void set_snapshot_pool(const std::uint8_t* pool, std::size_t size) { pool_ = pool; pool_size_ = size; }
   // Null when the address is unmapped.
   std::uint8_t* pointer(std::uint32_t address, std::size_t size) const;
+  // snapshot holds the bytes a texture load found at source. The load is recorded before the copies
+  // ahead of it in the stream have run.
+  void note_snapshot(const void* snapshot, const void* source);
+  // Once the frame that recorded them has been decoded.
+  void forget_snapshots();
+  // What a texture load of pointer reads: the copy at a snapshot's source, if one has run by now.
+  const void* texture_source(const void* pointer);
   // Whether a feed might run out of addresses for memory it names first.
   bool window_nearly_full() const { return next_ - window_start() > (copies_start_ - window_start()) / 4 * 3; }
   // Between feeds. Frees every address outside the arena but the copies' and the region's; registers
@@ -127,6 +134,7 @@ private:
   std::size_t largest_texture_ = 0;
   const std::uint8_t* pool_ = nullptr;
   std::size_t pool_size_ = 0;
+  std::unordered_map<const void*, const void*> snapshots_; // Source by snapshot.
   std::atomic<std::uint64_t> writes_{1};
   // Write stamps of the arena in blocks of 1 << block_bits bytes.
   static constexpr unsigned block_bits = 10;

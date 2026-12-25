@@ -88,6 +88,21 @@ void a_reused_address_is_not_taken_for_the_old_memory() {
     f.memory.reset_window();
     check(before && f.memory.source_generation(bytes.data()) != before, "a texture's generation advances");
 }
+
+void a_load_recorded_before_the_first_copy_reads_the_copy() {
+    Fixture f;
+    const auto *target = pointer(4096), *snapshot = pointer(65536);
+    f.memory.note_snapshot(snapshot, target);
+    check(f.memory.texture_source(snapshot) == snapshot, "without a copy the snapshot is read");
+    const auto copy = f.memory.copy_target(target, 4096);
+    check(f.memory.texture_source(snapshot) == target, "the copy replaces the snapshot of its destination");
+    check(f.memory.address(f.memory.texture_source(snapshot), 4096, true) == copy.address, "the load gets the copy's address");
+    f.memory.note_snapshot(snapshot, pointer(8192));
+    check(f.memory.texture_source(snapshot) == snapshot, "a reused snapshot forgets its last source");
+    f.memory.note_snapshot(snapshot, target);
+    f.memory.forget_snapshots();
+    check(f.memory.texture_source(snapshot) == snapshot, "a decoded frame's snapshots are forgotten");
+}
 } // namespace
 
 int main() {
@@ -97,6 +112,7 @@ int main() {
         a_range_that_grows_covers_no_other();
         a_texture_where_an_array_was_gets_an_aligned_address();
         a_reused_address_is_not_taken_for_the_old_memory();
+        a_load_recorded_before_the_first_copy_reads_the_copy();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;

@@ -496,7 +496,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     slot.valid = false;
   }
   const bool mips = payload[25] != 0;
-  const void* pointer = host_pointer(be64(payload + 1));
+  const void* pointer = memory_.texture_source(host_pointer(be64(payload + 1)));
   auto size = (format & _GX_TF_PC) ? 0 : GXGetTexBufferSize(static_cast<u16>(width), static_cast<u16>(height), format, mips, 11);
   // Aurora's PC formats hold linear data where the image register reads GX tiles.
   if (format & _GX_TF_PC) {
