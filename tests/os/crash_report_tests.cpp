@@ -64,7 +64,13 @@ enum class Order { report_only, nested_raise, nested_raise_siginfo, raise_after_
 
 __attribute__((noinline)) void fault_on_guest() { *reinterpret_cast<volatile int*>(std::uintptr_t{0x1238}) = 1; }
 
-__attribute__((noinline)) int overflow(int depth) {
+// Without TSan's calls, one of which would overflow the stack before this function does.
+#if defined(__has_attribute)
+#if __has_attribute(disable_sanitizer_instrumentation)
+__attribute__((disable_sanitizer_instrumentation))
+#endif
+#endif
+__attribute__((noinline, no_sanitize("thread"))) int overflow(int depth) {
     volatile char frame[512];
     frame[0] = char(depth);
     return overflow(depth + 1) + frame[0];
