@@ -215,6 +215,16 @@ void rejects() {
     require(!output.write(nullptr, 0), "no write before open");
 }
 
+// Below the start level the device plays silence and takes nothing.
+void push_level() {
+    AudioOutput output;
+    output.open_push(48000);
+    std::vector<std::int16_t> block;
+    fill(block, 240, 0);
+    require(output.queued() == 0, "an empty queue");
+    require(output.write(block.data(), 240) && output.write(block.data(), 240) && output.queued() == 480, "the frames written so far");
+}
+
 // The probe records what the device callback received, silence before the device primes included.
 void probe_dump() {
     const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-test.wav";
@@ -299,6 +309,7 @@ int main() {
     ring_wrap();
     ring_threads();
     rejects();
+    push_level();
     push(true);
     pull(true);
     probe_dump();

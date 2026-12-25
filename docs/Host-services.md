@@ -32,6 +32,12 @@ Two ways to feed it:
   gekko-recomp's AI DMA produces them. The ring holds `buffer_ms` (120 ms by default, at least the
   start level plus four slices); a write that does not fit is dropped whole and counts in
   `dropped_writes` and `dropped_frames`, which bounds latency when the game runs ahead.
+  Nothing here follows the device's clock: a port that writes on the host's reads `queued()` and
+  corrects its own rate, or the queue drains or fills in time.
+
+`late_requests` counts device requests more than 1 7/8 buffers after the previous one, and
+`late_request_us` the time beyond that: a double-buffered device then ran dry, or nearly, whatever
+the ring held.
 
 Without a device (no SDL audio driver, no card, a refused format) `device_error()` says why,
 `stats().device` is false, and a silent clock (`starlet-silence`) consumes the ring at the rate,

@@ -88,7 +88,8 @@ struct AudioOutput::Impl {
     std::atomic<bool> device_open{false};
     std::atomic<unsigned> sample_rate{0}, device_frames{0}, ring_frames{0}, peak{0};
     std::atomic<std::uint64_t> frames{0}, nonzero{0}, underruns{0}, underrun_frames{0}, dropped_writes{0},
-        dropped_frames{0};
+        dropped_frames{0}, late_requests{0}, late_request_us{0};
+    Clock::time_point last_request{};  // the consumer's
     mutable std::mutex error_mutex;
     std::string error;
     Probe probe;
@@ -114,6 +115,14 @@ struct AudioOutput::Impl {
     }
 
     void consume(std::int16_t* out, std::size_t count) noexcept {
+        const auto now = Clock::now();
+        const auto allowed = std::chrono::microseconds(1875000ull * count / rate);
+        if (last_request != Clock::time_point{} && now - last_request > allowed) {
+            late_requests.fetch_add(1, std::memory_order_relaxed);
+            late_request_us.fetch_add(std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - last_request - allowed).count()),
+                                      std::memory_order_relaxed);
+        }
+        last_request = now;
         if (probing.load(std::memory_order_relaxed)) probe_begin(count);
         fill(out, count);
         if (probing.load(std::memory_order_relaxed) && !probe.ring.write(out, count))
@@ -377,7 +386,10 @@ struct AudioOutput::Impl {
         primed = false;
         peak = 0;
         device_frames = 0;
-        for (auto* counter : {&frames, &nonzero, &underruns, &underrun_frames, &dropped_writes, &dropped_frames}) *counter = 0;
+        last_request = {};
+        for (auto* counter : {&frames, &nonzero, &underruns, &underrun_frames, &dropped_writes, &dropped_frames, &late_requests,
+                              &late_request_us})
+            *counter = 0;
         open_device();
     }
 
@@ -436,6 +448,8 @@ bool AudioOutput::write(const std::int16_t* frames, std::size_t count) noexcept 
 
 void AudioOutput::close() noexcept { impl_->stop(); }
 
+std::size_t AudioOutput::queued() const noexcept { return impl_->ring.level(); }
+
 bool AudioOutput::is_open() const noexcept { return impl_->sample_rate.load() != 0; }
 
 unsigned AudioOutput::sample_rate() const noexcept { return impl_->sample_rate.load(); }
@@ -459,6 +473,8 @@ AudioStats AudioOutput::stats() const noexcept {
     out.underrun_frames = s.underrun_frames.load();
     out.dropped_writes = s.dropped_writes.load();
     out.dropped_frames = s.dropped_frames.load();
+    out.late_requests = s.late_requests.load();
+    out.late_request_us = s.late_request_us.load();
     return out;
 }
 

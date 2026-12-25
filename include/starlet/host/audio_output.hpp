@@ -22,6 +22,8 @@ struct AudioStats {
     std::uint64_t underruns = 0, underrun_frames = 0;
     // Writes refused because the ring was full.
     std::uint64_t dropped_writes = 0, dropped_frames = 0;
+    // Device requests more than 1 7/8 buffers after the previous one, and the time beyond that.
+    std::uint64_t late_requests = 0, late_request_us = 0;
 };
 
 // SDL2 audio on the default device. Without a device, a silent clock consumes the frames at the
@@ -44,6 +46,9 @@ public:
     bool write(const std::int16_t* frames, std::size_t count) noexcept;
     // No pull and no device request runs once it returns.
     void close() noexcept;
+
+    // Frames written and not yet taken by the device.
+    std::size_t queued() const noexcept;
 
     bool is_open() const noexcept;
     unsigned sample_rate() const noexcept;
