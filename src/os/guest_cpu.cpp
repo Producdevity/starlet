@@ -88,6 +88,8 @@ Guest* exited = nullptr;
 
 thread_local Guest* self = nullptr;
 thread_local bool handling_in_place = false;
+// Set inside the switch callback: the thread switched from.
+thread_local OSThread* const* switch_from = nullptr;
 std::uint64_t run_cpu_start = 0;
 
 std::uint64_t thread_cpu_us() {
@@ -154,6 +156,12 @@ void dequeue(Guest* g) {
     update_best();
 }
 
+void report_switch(OSThread* from, OSThread* to) {
+    switch_from = &from;
+    switch_callback(from, to);
+    switch_from = nullptr;
+}
+
 Guest* take_next() {
     if (running) throw std::logic_error("dispatch with the CPU held");
     for (int i = 0; i < priority_slots; ++i) {
@@ -166,7 +174,11 @@ Guest* take_next() {
         trace_dispatch(next);
         if (!next->interrupt_thread) {
             next->os->state = OS_THREAD_STATE_RUNNING;
-            if (switch_callback && last_guest != next->os) switch_callback(last_guest, next->os);
+            // Two calls, as the console's SelectThread makes.
+            if (switch_callback && last_guest != next->os) {
+                if (last_guest) report_switch(last_guest, nullptr);
+                report_switch(nullptr, next->os);
+            }
             last_guest = next->os;
         }
         return next;
@@ -584,6 +596,7 @@ OSSwitchThreadCallback OSSetSwitchThreadCallback(OSSwitchThreadCallback callback
 }
 
 OSThread* OSGetCurrentThread() {
+    if (switch_from) return *switch_from;
     if (!self) return nullptr;
     if (self->interrupt_thread) return last_guest;
     return self->os;

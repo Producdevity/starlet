@@ -468,9 +468,66 @@ void switch_callback_sees_switches() {
     OSResumeThread(&thread_a);
     OSJoinThread(&thread_a, nullptr);
     expect(OSSetSwitchThreadCallback(nullptr) == note_thread_switch, "previous switch callback");
-    expect(switch_count == 2, "two switches");
-    expect(switched_from[0] == main_thread && switched_to[0] == &thread_a, "main to a");
-    expect(switched_from[1] == &thread_a && switched_to[1] == main_thread, "a back to main");
+    expect(switch_count == 4, "two calls for each of two switches");
+    expect(switched_from[0] == main_thread && !switched_to[0], "main leaves");
+    expect(!switched_from[1] && switched_to[1] == &thread_a, "a comes");
+    expect(switched_from[2] == &thread_a && !switched_to[2], "a leaves");
+    expect(!switched_from[3] && switched_to[3] == main_thread, "main comes back");
+}
+
+// JKRThreadSwitch's callback: one pass over the threads' records that saves the current heap of the thread that leaves
+// and restores the heap of the one that comes. Here a heap is the number of the thread that owns it.
+struct HeapRecord { OSThread* thread; int own, saved; };
+HeapRecord heap_records[3];
+int current_heap = 0;
+
+void keep_heaps(OSThread* from, OSThread* to) {
+    expect(OSGetCurrentThread() == from, "the current thread is still the one switched from");
+    for (HeapRecord& record : heap_records) {
+        if (record.thread == from) record.saved = current_heap;
+        if (record.thread == to && record.saved) current_heap = record.saved;
+    }
+}
+
+void expect_own_heaps(int own) {
+    expect(current_heap == own, "a thread gets its own heap back");
+    for (const HeapRecord& record : heap_records)
+        expect(!record.saved || record.saved == record.own, "every record holds its own thread's heap");
+}
+
+void* heap_thread_a(void*) {
+    current_heap = 2;
+    OSMessage message;
+    OSReceiveMessage(&queue, &message, OS_MESSAGE_BLOCK);
+    expect_own_heaps(2);
+    return nullptr;
+}
+
+void* heap_thread_b(void*) {
+    current_heap = 3;
+    OSSendMessage(&queue, nullptr, OS_MESSAGE_BLOCK); // thread_a preempts.
+    expect_own_heaps(3);
+    return nullptr;
+}
+
+// The records of the threads that come precede those of the threads they take over from: main to a, main to b and b
+// to a.
+void switch_callback_keeps_heaps_apart() {
+    OSInitMessageQueue(&queue, messages, 1);
+    heap_records[0] = {&thread_a, 2, 0};
+    heap_records[1] = {&thread_b, 3, 0};
+    heap_records[2] = {OSGetCurrentThread(), 1, 0};
+    current_heap = 1;
+    OSSetSwitchThreadCallback(keep_heaps);
+    OSCreateThread(&thread_a, heap_thread_a, nullptr, stack_a + sizeof stack_a, sizeof stack_a, 10, 0);
+    OSCreateThread(&thread_b, heap_thread_b, nullptr, stack_b + sizeof stack_b, sizeof stack_b, 11, 0);
+    OSResumeThread(&thread_a);
+    expect_own_heaps(1);
+    OSResumeThread(&thread_b);
+    expect_own_heaps(1);
+    OSJoinThread(&thread_a, nullptr);
+    OSJoinThread(&thread_b, nullptr);
+    OSSetSwitchThreadCallback(nullptr);
 }
 
 int run_tests() {
@@ -491,6 +548,7 @@ int run_tests() {
     interrupts_wake_the_cpu();
     priority_preemption();
     switch_callback_sees_switches();
+    switch_callback_keeps_heaps_apart();
     return failures;
 }
 
