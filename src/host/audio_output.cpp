@@ -2,9 +2,8 @@
 
 #include "audio_clock.hpp"
 #include "audio_ring.hpp"
+#include "sdl2.hpp"
 #include "starlet/os/thread_name.hpp"
-
-#include <SDL.h>
 
 #include <algorithm>
 #include <atomic>
@@ -91,6 +90,7 @@ struct AudioOutput::Impl {
     unsigned rate = 0;
     AudioPull pull = nullptr;
     void* context = nullptr;
+    std::size_t pull_slices = 1;
     AudioRing ring;
     SDL_AudioDeviceID device = 0;
     bool sdl_audio = false;
@@ -287,6 +287,10 @@ struct AudioOutput::Impl {
     void open_device() {
         set_error({});
         if (!sdl_audio) {
+            if (std::string reason; !load_sdl2(reason)) {
+                set_error("SDL2: " + reason);
+                return;
+            }
             if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
                 set_error(std::string("SDL audio: ") + SDL_GetError());
                 return;
@@ -322,14 +326,14 @@ struct AudioOutput::Impl {
     void feed() noexcept {
         os::name_thread("starlet-audio");
         raise_priority();
-        const std::size_t size = rate / 200;
-        const std::size_t high = device_frames.load() + 8 * size;
-        std::vector<std::int16_t> slice(size * 2);
+        const std::size_t slice = rate / 200, size = slice * pull_slices;
+        const std::size_t high = start_level + 4 * slice;
+        std::vector<std::int16_t> pulled(size * 2);
         const auto produce = [&] {
-            std::fill(slice.begin(), slice.end(), std::int16_t{0});
-            pull(context, slice.data(), size);
-            account(slice.data(), size);
-            if (!ring.write(slice.data(), size)) {
+            std::fill(pulled.begin(), pulled.end(), std::int16_t{0});
+            pull(context, pulled.data(), size);
+            account(pulled.data(), size);
+            if (!ring.write(pulled.data(), size)) {
                 dropped_writes.fetch_add(1, std::memory_order_relaxed);
                 dropped_frames.fetch_add(size, std::memory_order_relaxed);
             }
@@ -340,14 +344,14 @@ struct AudioOutput::Impl {
         unsigned ticks = 0;
         while (running.load(std::memory_order_acquire)) {
             Clock::sleep_until(next);
-            if (++ticks == alsa_log_tick && !probing.load(std::memory_order_relaxed)) probe_alsa(true);
+            if (++ticks == alsa_log_tick / pull_slices && !probing.load(std::memory_order_relaxed)) probe_alsa(true);
             const auto now = Clock::now();
             next = now - next > 4 * tick ? now + tick : next + tick;
             std::size_t queued = ring.level();
             if (queued > high) continue;
             produce();
             queued += size;
-            while (queued < size * 2 && running.load(std::memory_order_acquire)) {
+            while (queued < size + slice && running.load(std::memory_order_acquire)) {
                 produce();
                 queued += size;
             }
@@ -370,7 +374,7 @@ struct AudioOutput::Impl {
 
     void start(Mode opened, unsigned sample_rate_hz, std::size_t ring_capacity) {
         const std::size_t slice = rate / 200;
-        start_level = device_frames.load() + 4 * slice;
+        start_level = device_frames.load() + (3 + pull_slices) * slice;
         ring_capacity = std::max(ring_capacity, start_level + 4 * slice);
         ring.reset(ring_capacity);
         ring_frames = unsigned(ring_capacity);
@@ -421,6 +425,7 @@ struct AudioOutput::Impl {
         mode = Mode::closed;
         pull = nullptr;
         context = nullptr;
+        pull_slices = 1;
         sample_rate = 0;
     }
 };
@@ -429,13 +434,15 @@ AudioOutput::AudioOutput() : impl_(std::make_unique<Impl>()) {}
 
 AudioOutput::~AudioOutput() { close(); }
 
-void AudioOutput::open_pull(unsigned sample_rate, AudioPull pull, void* context) {
+void AudioOutput::open_pull(unsigned sample_rate, AudioPull pull, void* context, unsigned pull_ms) {
     if (!pull) throw std::invalid_argument("audio output: no pull function");
+    if (!pull_ms || pull_ms % 5) throw std::invalid_argument("audio output: a pull takes a multiple of 5 ms");
     auto& s = *impl_;
     s.begin(sample_rate);
     s.pull = pull;
     s.context = context;
-    s.start(Mode::pull, sample_rate, s.device_frames.load() + 16 * (sample_rate / 200));
+    s.pull_slices = pull_ms / 5;
+    s.start(Mode::pull, sample_rate, s.device_frames.load() + (12 + 4 * s.pull_slices) * (sample_rate / 200));
 }
 
 void AudioOutput::open_push(unsigned sample_rate, unsigned buffer_ms) {

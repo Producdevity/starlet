@@ -9,6 +9,16 @@
 
 using namespace starlet::host;
 
+#ifdef STARLET_HOST_LOAD_SDL2
+// SDL3 exports these names with other signatures.
+extern "C" {
+void SDL_InitSubSystem() { std::abort(); }
+void SDL_OpenAudioDevice() { std::abort(); }
+void SDL_PauseAudioDevice() { std::abort(); }
+void SDL_CloseAudioDevice() { std::abort(); }
+}
+#endif
+
 namespace {
 
 void require(bool value, const char* why) {

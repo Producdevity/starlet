@@ -35,8 +35,8 @@ public:
     AudioOutput(const AudioOutput&) = delete;
     AudioOutput& operator=(const AudioOutput&) = delete;
 
-    // A Starlet thread calls pull for 5 ms at a time.
-    void open_pull(unsigned sample_rate, AudioPull pull, void* context);
+    // A Starlet thread calls pull for pull_ms at a time, a multiple of 5. Longer pulls wake it less often and queue more sound.
+    void open_pull(unsigned sample_rate, AudioPull pull, void* context, unsigned pull_ms = 5);
     // buffer_ms is raised to the least the device needs.
     void open_push(unsigned sample_rate, unsigned buffer_ms = 120);
     // One producer thread. False when the frames were dropped, always whole.

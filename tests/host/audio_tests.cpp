@@ -177,30 +177,30 @@ void pull_slices(void* context, std::int16_t* frames, std::size_t count) noexcep
     counter.inside = false;
 }
 
-void pull(bool with_device) {
+void pull(bool with_device, unsigned pull_ms) {
     fake::device.missing = !with_device;
     const std::size_t threads = with_device ? 1 : 2;
     PullCounter counter;
     AudioOutput output;
     constexpr unsigned rate = 32028;
-    output.open_pull(rate, pull_slices, &counter);
+    output.open_pull(rate, pull_slices, &counter, pull_ms);
     require(output.stats().device == with_device, "pull opens with the expected device");
     fake::advance(milliseconds(0), threads);  // The queued start.
     counter.most_together = 0;
     fake::advance(milliseconds(1000), threads);
-    require(counter.most_together == 1, "one slice at a time");
+    require(counter.most_together == 1, "one pull at a time");
     const AudioStats stats = output.stats();
     const std::uint64_t frames = counter.frames, pulls = counter.pulls;
     fake::release([&] { output.close(); });
     require(!output.is_open(), "close closes");
     require(!counter.overlapped, "pulls are serial");
-    constexpr std::size_t slice = rate / 200;
-    require(counter.size == slice, "5 ms slices");
+    const std::size_t slice = rate / 200 * pull_ms / 5;
+    require(counter.size == slice, "a pull is as long as asked for");
     require(stats.frames == frames, "pulled frames are counted");
-    // One second at the rate plus the queued start: the device buffer and four slices.
-    const double seconds = double(frames - stats.device_frames - 4 * slice) / rate;
+    // One second at the rate plus the queued start: the device buffer and 15 ms more than a pull.
+    const double seconds = double(frames - stats.device_frames - 3 * (rate / 200) - slice) / rate;
     require(std::abs(seconds - 1) < 0.02, "pulls follow the playback rate: " + std::to_string(seconds) + " s in 1 s");
-    constexpr std::uint64_t silent_per_slice = (slice * 2 + 6) / 7;
+    const std::uint64_t silent_per_slice = (slice * 2 + 6) / 7;
     require(stats.peak == 1000 && stats.nonzero_samples == pulls * (slice * 2 - silent_per_slice),
             "peak and audible samples of the pulled frames");
     require(stats.underruns == 0, "no underrun while pulls keep up: " + std::to_string(stats.underruns));
@@ -223,6 +223,13 @@ void rejects() {
         threw = true;
     }
     require(threw && !output.is_open(), "a pull without a function is refused");
+    threw = false;
+    try {
+        output.open_pull(48000, pull_slices, nullptr, 12);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    require(threw && !output.is_open(), "a pull of 12 ms is refused");
     require(!output.write(nullptr, 0), "no write before open");
 }
 
@@ -325,11 +332,13 @@ int main() {
     rejects();
     push_level();
     push(true);
-    pull(true);
+    pull(true, 5);
+    pull(true, 20);
     probe_dump();
     probe_limit();
     push(false);
-    pull(false);
+    pull(false, 5);
+    pull(false, 20);
     std::puts("audio: ring order and bounds, push and pull pacing with and without a device");
     return 0;
 }

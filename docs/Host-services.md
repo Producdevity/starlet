@@ -9,9 +9,11 @@ firmware's SDL2 and never changes volume, mute, mixer, clock or controller setti
 lock-free ring (`audio_ring.hpp`) to SDL's callback. The device plays silence until the ring holds its buffer plus four 5 ms slices.
 Later, missing frames play as silence and count in `underruns` and `underrun_frames`.
 
-- `open_pull(rate, pull, context)`: a Starlet thread (`starlet-audio`) pulls 5 ms slices on a steady clock and keeps about four
-  slices plus the device buffer queued. The game's DMA then completes evenly even when the device takes 2048 frames at once. No
+- `open_pull(rate, pull, context, pull_ms)`: a Starlet thread (`starlet-audio`) pulls 5 ms slices on a steady clock and keeps about
+  four slices plus the device buffer queued. The game's DMA then completes evenly even when the device takes 2048 frames at once. No
   pull runs after `close()` returns.
+  A longer `pull_ms` suits a mixer that does not depend on even DMA: 20 ms wakes the thread 50 times a second instead of 200 and
+  queues up to 15 ms more. On four busy Cortex-A53 cores each wake-up can push the game thread off its core.
 - `open_push(rate, buffer_ms)`: the port's thread calls `write()`. The ring holds `buffer_ms` (default 120). A write that does not
   fit is dropped whole and counts in `dropped_writes` and `dropped_frames`.
   The ring does not follow the device's clock: a port that writes on the host's clock reads `queued()` and corrects its rate.
@@ -94,5 +96,9 @@ within 1 s of SIGTERM.**
 
 CMake looks for `SDL2/SDL.h` and `libSDL2` in the target's sysroot, or Homebrew's sdl2-compat on a Mac (`STARLET_SDL2_INCLUDE_DIR`,
 `STARLET_SDL2_LIBRARY`). `STARLET_HOST` is on by default when both are found.
+
+`STARLET_HOST_LOAD_SDL2=ON` is for a game that links SDL3, such as an Aurora port. SDL3 and SDL2 export the same function names, so
+linking both can send Starlet's calls to the wrong library. With this switch `AudioOutput` loads the firmware's
+`libSDL2-2.0.so.0` when it opens, and the controllers and quit handling are left out. Without the library the silent clock runs.
 
 `tests/host` uses SDL's dummy drivers. The controller tests need SDL 2.0.14 at run time and are skipped on older versions.
