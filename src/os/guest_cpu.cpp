@@ -68,14 +68,14 @@ struct WaitingSend {
     OSMessageQueue* queue;
     OSMessage message;
 };
-// Blocking sends of interrupt handlers to full queues, in order. A handler cannot sleep until there is room.
+// In order. A handler cannot sleep until its queue has room.
 std::deque<WaitingSend> waiting_sends;
 constexpr std::size_t maximum_waiting_sends = 1024;
 OSThread* last_guest = nullptr;
 OSSwitchThreadCallback switch_callback = nullptr;
 std::atomic<SwitchTrace> switch_trace{nullptr};
 
-// The host thread's own context, which runs only while no guest thread is ready.
+// Runs only while no guest thread is ready.
 fiber::Context idle;
 std::atomic<pid_t> cpu_thread{0};
 std::condition_variable cpu_wake;
@@ -83,7 +83,7 @@ bool cpu_waiting = false;
 bool cpu_stopped = false;
 Guest* main_guest = nullptr;
 int main_result = 0;
-// An ended thread whose stack the next context frees.
+// The next context frees its stack.
 Guest* exited = nullptr;
 
 thread_local Guest* self = nullptr;
@@ -184,7 +184,6 @@ void release_fiber(Guest* g) {
     g->stack = nullptr;
 }
 
-// Called by each context as it resumes, when the ended thread is off its stack.
 void free_exited() {
     Guest* g = exited;
     if (!g) return;
@@ -193,8 +192,7 @@ void free_exited() {
     if (g->detached) delete g;
 }
 
-// Returns once from is switched to again; a null to means idle. The lock is not held across the
-// switch: an interrupt a host thread raises in between is only queued.
+// A null to means idle. The lock is not held across the switch: an interrupt raised in between is only queued.
 void transfer(fiber::Context& from, Guest* to, std::unique_lock<std::mutex>& lock) {
     lock.unlock();
     self = to;
@@ -216,7 +214,7 @@ void transfer(fiber::Context& from, Guest* to, std::unique_lock<std::mutex>& loc
     std::abort();
 }
 
-// The caller has already queued or parked itself. Returns once it is dispatched again.
+// The caller has already queued or parked itself.
 void switch_away(std::unique_lock<std::mutex>& lock) {
     Guest* g = self;
     if (g->killed) end_current(g, lock);
@@ -227,7 +225,7 @@ void switch_away(std::unique_lock<std::mutex>& lock) {
     trace_resume(g);
 }
 
-// Runs the pending handlers on the running thread, as the console's CPU does.
+// As the console's CPU does.
 void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     handling_in_place = true;
     const bool enabled = g->interrupts;
@@ -246,7 +244,7 @@ void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     handling_in_place = false;
 }
 
-// Takes pending interrupts, then lets a better thread run. A yield also gives way to equal priority.
+// A yield also gives way to equal priority.
 void reschedule(std::unique_lock<std::mutex>& lock, bool yield) {
     Guest* g = self;
     if (!g || running != g || g->interrupt_thread || handling_in_place) return;
@@ -291,7 +289,7 @@ Guest* guest_of(OSThread* thread) {
     return found == guests.end() ? nullptr : found->second;
 }
 
-// Runs the handlers raised while no guest thread held the CPU.
+// For handlers raised while no guest thread held the CPU.
 [[noreturn]] void interrupt_loop() {
     host_allocation_scope host_;
     std::unique_lock<std::mutex> lock(scheduler);
@@ -322,7 +320,7 @@ Guest* guest_of(OSThread* thread) {
         free_exited();
         trace_resume(g);
     }
-    // call_entry marks where this thread's frames end, for asynchronous interrupts.
+    // call_entry marks the end of this thread's frames for asynchronous interrupts.
     const void* code = g->main ? reinterpret_cast<const void*>(g->main) : reinterpret_cast<const void*>(g->entry);
     const std::uintptr_t result = fiber::call_entry(code, g->parameter, &g->entry_frame);
     if (g->main) main_result = int(result);
@@ -519,8 +517,7 @@ namespace async {
 
 const char* const nothing_pending = "no interrupt pending";
 
-// Reads scheduler state without the lock: the caller first rules out that the interrupted code was
-// Starlet's.
+// Reads scheduler state without the lock: the caller first rules out that Starlet's own code was interrupted.
 Interruptee interruptee() {
     Interruptee out;
     const Guest* g = self;
@@ -640,7 +637,7 @@ BOOL OSCreateThread(OSThread* thread, OSThreadStartFunction func, void* param, v
     thread->linkActive.next = thread->linkActive.prev = nullptr;
     thread->stackBase = static_cast<u8*>(stack);
     thread->stackEnd = reinterpret_cast<u32*>(static_cast<u8*>(stack) - stackSize);
-    // Games check this mark for overflows. The thread itself runs on a larger native stack.
+    // Games check this mark for overflows, although the thread runs on a larger native stack.
     if (stack && stackSize >= sizeof(u32)) *thread->stackEnd = OS_THREAD_STACK_MAGIC;
     thread->error = 0;
     thread->specific[0] = thread->specific[1] = nullptr;
@@ -670,7 +667,7 @@ void OSCancelThread(OSThread* thread) {
     }
     g->killed = true;
     terminate(g, nullptr);
-    // Cancelled from a host thread while it runs: it ends at its next switch.
+    // It ends at its next switch.
     if (g == running) return;
     release_fiber(g);
     if (thread->attr & OS_THREAD_ATTR_DETACH) delete g;

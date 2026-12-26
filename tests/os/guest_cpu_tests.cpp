@@ -149,7 +149,7 @@ void disabled_interrupts() {
     expect(handler_ran, "delivery on enable");
 }
 
-// Games wait for retraces in loops like this.
+// As games wait for retraces.
 void wait_for_interrupt() {
     static volatile int count = 0;
     count = 0;
@@ -210,7 +210,7 @@ void preempting_messages() {
         expect((switches[3].second & 0xff) == 16, "the receiver slept");
         expect((switches[4].second & 0x7f) == 17 && (switches[5].second & 0x7f) == 17, "the sender got it back");
     }
-    // Games' draw-sync managers make round trips like these.
+    // As in games' draw-sync managers.
     static std::atomic<int> inside{0};
     static std::atomic<bool> overlap{false};
     std::atomic<bool> stop{false};

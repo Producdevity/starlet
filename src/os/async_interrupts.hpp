@@ -10,7 +10,6 @@ namespace starlet::os::async {
 // Ignored by default, so a stray one is harmless.
 constexpr int interrupt_signal = SIGURG;
 
-// The guest thread the signal interrupted.
 struct Interruptee {
     const char* refusal = nullptr;  // Null when it can take interrupts now.
     const char* name = nullptr;     // Null outside guest threads.
@@ -21,12 +20,12 @@ extern const char* const nothing_pending;
 // Async-signal-safe; guest CPU thread only.
 Interruptee interruptee();
 
-// As a checkpoint: may hand the CPU to a better thread.
+// May hand the CPU to a better thread.
 void take_interrupts();
 
 // Starts recording pending_since.
 void track_pending();
-// The CLOCK_MONOTONIC time, in nanoseconds, when interrupts became pending; 0 when none are.
+// CLOCK_MONOTONIC nanoseconds; 0 when none are pending.
 std::uint64_t pending_since();
 
 // 0 unless run_main_thread is running.

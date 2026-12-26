@@ -24,8 +24,7 @@
 #include <mutex>
 #include <thread>
 
-// TSan delays signal handlers but keeps the original context, so the frame check would pass for
-// code that is no longer running.
+// TSan delays signal handlers but keeps the original context, which would no longer match the running code.
 #if defined(__aarch64__) && defined(__linux__) && !defined(STARLET_TSAN)
 #define STARLET_ASYNC_INTERRUPTS 1
 #endif
@@ -88,8 +87,8 @@ struct Interrupted {
     std::uintptr_t pc, lr, fp, sp;
 };
 
-// Null at a safe point. Guest code keeps frame records, so a host caller shows as a return address:
-// in a record, or in the link register during a leaf, prologue or epilogue.
+// Null at a safe point. A host caller shows as a return address in a frame record, or in the link register during
+// a leaf, prologue or epilogue.
 const char* unsafe_frames(const Interrupted& at, const async::Interruptee& g) {
     const std::uintptr_t entry_return = fiber::entry_return_address();
     if (!in_guest_code(at.pc)) return "running host code";
@@ -106,7 +105,7 @@ const char* unsafe_frames(const Interrupted& at, const async::Interruptee& g) {
     return nullptr;
 }
 
-// The last refused attempt. The signal handler writes it; the watchdog reads it under sequence.
+// Written by the signal handler, read by the watchdog under sequence.
 constexpr int stall_frames = 16;
 struct Stall {
     std::atomic<std::uint32_t> sequence;
@@ -167,7 +166,7 @@ bool read_stall(StallCopy& out) {
     return false;
 }
 
-// Used only by the signal handler on the guest CPU thread.
+// Signal handler only.
 std::uintptr_t taken_at[64];
 int taken_count = 0;
 
@@ -191,8 +190,7 @@ void on_signal(int, siginfo_t*, void* context) {
         keep_stall(at, g, refusal);
     } else {
         note_taken(at.pc, g.name);
-        // Taking interrupts may hand over to another guest thread, which needs the signal before
-        // this handler returns.
+        // Another guest thread may run before this handler returns, and it needs the signal.
         sigset_t own;
         sigemptyset(&own);
         sigaddset(&own, async::interrupt_signal);
@@ -204,7 +202,6 @@ void on_signal(int, siginfo_t*, void* context) {
     errno = saved_errno;
 }
 
-// Reports each program counter once.
 bool report_stall(std::uint64_t since) {
     StallCopy copy;
     if (!read_stall(copy) || copy.time < since) return false;
@@ -232,8 +229,7 @@ bool thread_cpu_ns(pid_t thread, std::uint64_t& ns) {
     return true;
 }
 
-// A thread that used less than half of the time since the last look is blocked in a system call and
-// is not signalled.
+// A thread that used less than half of the time is blocked in a system call and gets no signal.
 [[noreturn]] void watch() {
     name_thread("irq-watchdog");
     pid_t watched = 0;

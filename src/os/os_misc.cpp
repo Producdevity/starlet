@@ -37,7 +37,7 @@ void OSProtectRange(u32, void*, u32, u32) {}
 void OSSetSaveRegion(void*, void*) {}
 u32 OSGetConsoleSimulatedMemSize() { return 24u << 20; }
 
-// Reads return the registers' reset values.
+// Reset values.
 u32 PPCMfhid2() { return 0; }
 void PPCMthid2(u32) {}
 u32 PPCMfmsr() { return 0x8000; }  // MSR[EE]
@@ -59,8 +59,7 @@ void LCDisable() {}
 
 u16 OSGetFontEncode() { return OS_FONT_ENCODE_ANSI; }
 
-// The font is in the console's IPL ROM. Its geometry is kept so text lays out the same, with blank
-// sheets; games use it for disc errors, which cannot occur here.
+// The font is in the console's IPL ROM. Its geometry is kept so that text lays out the same, with blank sheets.
 BOOL OSInitFont(OSFontHeader* font) {
     static bool reported = false;
     if (!reported) {

@@ -1,6 +1,5 @@
-// SDL's console cleanup restores the previous handler, unblocks the signal and raises it from
-// inside its own handler; a plain handler's raise arrives after it returns. The report must
-// describe the original fault either way.
+// SDL's cleanup raises the signal inside its own handler; a plain handler's raise arrives after it returns. The
+// report must describe the original fault either way.
 #include "starlet/os/crash_report.hpp"
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
@@ -41,7 +40,7 @@ void library_action(int signal, siginfo_t*, void*) { library_handler(signal); }
 
 void details(const void*) { (void)!write(STDERR_FILENO, "port details\n", 13); }
 
-// SDL's handler takes a siginfo; without SA_SIGINFO the kernel leaves the frame's siginfo unset.
+// Without SA_SIGINFO the kernel leaves the frame's siginfo unset.
 enum class Order { report_only, nested_raise, nested_raise_siginfo, raise_after_return };
 
 [[noreturn]] __attribute__((noinline)) void fault(Order order) {
@@ -64,7 +63,7 @@ enum class Order { report_only, nested_raise, nested_raise_siginfo, raise_after_
 
 __attribute__((noinline)) void fault_on_guest() { *reinterpret_cast<volatile int*>(std::uintptr_t{0x1238}) = 1; }
 
-// Without TSan's calls, one of which would overflow the stack before this function does.
+// One of TSan's calls would overflow the stack before this function does.
 #if defined(__has_attribute)
 #if __has_attribute(disable_sanitizer_instrumentation)
 __attribute__((disable_sanitizer_instrumentation))

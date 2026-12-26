@@ -12,7 +12,6 @@ namespace starlet::os {
 void start_profiler(const char* prefix);
 // Writes <capture_dir>/profile.txt. Call on the exit paths; does nothing when not profiling.
 void write_profile(const char* capture_dir);
-// Call where frames present.
 void profile_frame();
 
 }

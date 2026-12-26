@@ -144,7 +144,7 @@ void report_frames(const char* label, const std::uintptr_t* addresses, std::size
 }
 
 void keep_game_message(const char* text) {
-    // Each line takes one slot. Bytes outside printable ASCII (Shift-JIS) become '?'.
+    // Bytes outside printable ASCII (Shift-JIS) become '?'.
     while (*text) {
         char* slot = messages[next_message.fetch_add(1, std::memory_order_relaxed) % message_count];
         std::size_t n = 0;
@@ -195,7 +195,7 @@ struct SignalFrame {
     ucontext_t context;
 };
 
-// The vDSO's __kernel_rt_sigreturn, where a signal handler returns.
+// The vDSO's __kernel_rt_sigreturn.
 bool is_sigreturn(std::uintptr_t pc) {
     Dl_info module{};
     if (!dladdr(reinterpret_cast<void*>(pc), &module)) return false;
@@ -210,8 +210,8 @@ struct FrameSearch {
     const SignalFrame* found;
 };
 
-// A frame that returns to sigreturn is a signal handler, and its CFA is its SignalFrame. The first
-// is this handler's own; the next is the handler that raised the signal again.
+// A frame that returns to sigreturn is a signal handler, and its CFA is its SignalFrame. The first is this
+// handler's own; the next raised the signal again.
 _Unwind_Reason_Code find_signal_frame(_Unwind_Context* context, void* argument) {
     auto& search = *static_cast<FrameSearch*>(argument);
     if (!is_sigreturn(_Unwind_GetIP(context))) return _URC_NO_REASON;
@@ -235,9 +235,8 @@ void fatal_signal(int signal, siginfo_t* info, void* context) {
     bool raised_again = false;
     const void* address = info->si_code > 0 ? info->si_addr : nullptr;
 #if defined(__aarch64__) && defined(__linux__)
-    // SDL catches the signal first and raises it again from its handler, whose kernel frame holds the
-    // original fault. That frame has a siginfo only if the handler used SA_SIGINFO, but always the
-    // thread's last fault address.
+    // SDL raises the signal again from its handler, whose kernel frame holds the original fault. That frame has a
+    // siginfo only with SA_SIGINFO, but always the thread's last fault address.
     if (info->si_code <= 0) {
         FrameSearch search{info, false, nullptr};
         _Unwind_Backtrace(find_signal_frame, &search);

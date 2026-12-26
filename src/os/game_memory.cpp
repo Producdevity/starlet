@@ -42,7 +42,7 @@ ImageAlias image_alias_;
 std::size_t page_size() { return static_cast<std::size_t>(sysconf(_SC_PAGESIZE)); }
 std::size_t round_up(std::size_t value, std::size_t unit) { return (value + unit - 1) / unit * unit; }
 
-// The H700's 4.9 kernels lack MAP_FIXED_NOREPLACE, so the address is a hint and checked after.
+// The H700's 4.9 kernels lack MAP_FIXED_NOREPLACE, so the address is a hint that is checked afterwards.
 std::uint8_t* map_at(std::uintptr_t hint, std::size_t size) {
     void* result = mmap(reinterpret_cast<void*>(hint), size, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

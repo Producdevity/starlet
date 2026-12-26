@@ -15,9 +15,9 @@
 #include <sanitizer/asan_interface.h>
 #endif
 
-// starlet_fiber_switch(void** save, void* load) keeps the callee-saved registers on each stack.
-// starlet_fiber_start, where a prepared context's first switch returns, calls entry(argument) from
-// the registers prepare() stored, with no return address so that unwinders stop there.
+// starlet_fiber_switch(void** save, void* load) keeps the callee-saved registers on each stack. A prepared
+// context starts in starlet_fiber_start, which calls entry(argument) with no return address, so that
+// unwinders stop there.
 #if defined(__aarch64__)
 __asm__(
     ".text\n"
@@ -162,8 +162,7 @@ __asm__(
 #error "starlet::os fibers need a context switch for this architecture"
 #endif
 
-// Hidden, because GCC with ld.bfd can resolve a local assembler symbol through a GOT entry that
-// loses its section offset.
+// Hidden: GCC with ld.bfd can resolve a local assembler symbol through a GOT entry that loses its offset.
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_switch(void** save, void* load);
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_start();
 extern "C" __attribute__((visibility("hidden"))) std::uintptr_t starlet_fiber_call_entry(const void* function, void* argument,
@@ -188,7 +187,7 @@ void adopt_current(Context& context) {
 
 void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void*), void* argument, const char* name) {
 #if STARLET_ASAN
-    // A reused stack keeps the poison of the ended thread's frames, which never returned.
+    // The ended thread's frames never returned.
     __asan_unpoison_memory_region(stack, size);
 #endif
     auto top = (reinterpret_cast<std::uintptr_t>(stack) + size) & ~std::uintptr_t{15};
@@ -196,7 +195,7 @@ void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void
     auto argument_word = reinterpret_cast<std::uintptr_t>(argument);
     auto start_word = reinterpret_cast<std::uintptr_t>(&starlet_fiber_start);
 #if defined(__aarch64__)
-    // x19..x28, x29, x30, d8..d15 as starlet_fiber_switch pops them.
+    // As starlet_fiber_switch pops them: x19..x28, x29, x30, d8..d15.
     auto* frame = reinterpret_cast<std::uintptr_t*>(top - 160);
     std::memset(frame, 0, 160);
     frame[0] = entry_word;      // x19

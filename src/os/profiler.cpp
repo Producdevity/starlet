@@ -66,8 +66,8 @@ void on_sample(int, siginfo_t*, void* context) {
     const auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext;
     s.pc = registers.pc;
     s.lr = registers.regs[30];
-    // A frame record holds the caller's fp, then the return address. process_vm_readv fails on a bad
-    // chain (code without frame pointers), where a plain read would fault.
+    // A frame record holds the caller's fp, then the return address. Without frame pointers the chain is bad:
+    // process_vm_readv fails there, where a plain read would fault.
     std::uintptr_t fp = registers.regs[29];
     const std::uintptr_t sp = registers.sp;
     const pid_t pid = getpid();
@@ -144,7 +144,7 @@ void start_profiler(const char* prefix_text) {
                 }
                 bool match = false;
                 for (const auto& prefix : prefixes) match = match || std::strncmp(name, prefix.c_str(), prefix.size()) == 0;
-                // It runs every guest thread, so "guest16" selects it too.
+                // "guest16" selects it too.
                 if (std::strcmp(name, guest_cpu_thread_name) == 0)
                     for (const auto& prefix : prefixes) match = match || prefix.compare(0, 5, "guest") == 0;
                 // A new thread has the process name until it names itself.

@@ -68,7 +68,7 @@ clock::time_point from_ticks(OSTime ticks) {
     return epoch + std::chrono::seconds(seconds) + std::chrono::nanoseconds(rest * 1000000000 / ticks_per_second);
 }
 
-// The host's local time at boot, in ticks since 2000; the time base itself counts from boot.
+// Boot in local time, in ticks since 2000. The time base counts from boot.
 OSTime calendar_base = 0;
 
 class AlarmService {
@@ -130,7 +130,7 @@ private:
                 alarms_.insert(at, first);
             }
             if (!handler) continue;
-            // Skipped if the alarm was cancelled or set again before the guest CPU takes it.
+            // Skipped if the alarm was cancelled or set again meanwhile.
             raise_interrupt([this, first, handler, fired] {
                 {
                     std::lock_guard<std::mutex> check(mutex_);
@@ -182,7 +182,7 @@ void initialize_os(const OsConfig& config) {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_r(&now, &local);
-    // Local time, so OSTicksToCalendarTime reads it back with gmtime.
+    // Local time, because OSTicksToCalendarTime uses gmtime.
     calendar_base = (static_cast<OSTime>(now) + local.tm_gmtoff - unix_time_2000) * ticks_per_second;
     __OSStartTime = 0;
 }
@@ -283,8 +283,7 @@ void OSCancelAlarms(u32 tag) {
     if (tag) alarms().cancel_tag(tag);
 }
 
-// Retail consoles discard OSReport, so the text goes to the crash report and is printed only with
-// set_game_log. Shift-JIS bytes print as '?'.
+// Retail consoles discard OSReport. Shift-JIS bytes print as '?'.
 void OSVReport(const char* message, va_list args) {
     char text[512];
     std::vsnprintf(text, sizeof text, message, args);
