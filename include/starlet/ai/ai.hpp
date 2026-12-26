@@ -32,7 +32,7 @@ std::uint32_t dma_length();
 std::uint32_t dma_bytes_left();
 std::uint32_t sample_rate_selector();
 void set_sample_rate(std::uint32_t selector);
-// No callback runs after it returns.
+// No callback runs after it returns. AIInit opens the output again.
 void shutdown();
 
 // On, blocks that finish before the guest takes the AI interrupt raise no other, as on the console. JASystem

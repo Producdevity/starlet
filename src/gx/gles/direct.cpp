@@ -3420,7 +3420,7 @@ struct GlesDirect::Impl {
         { sync_stats::Task timed("seg: creations"); for (auto& op : seg.before) op(); }
         if (!seg.records.empty()) {
             if (seg.drop) {
-                // Uniform deltas build on the program's previous draw, which never ran.
+                // Uniform deltas are recorded against the program's previous draw, which never ran.
                 for (auto& r : seg.records) r.program->uniform_chain_valid = false;
                 stats.dropped_draws += seg.records.size();
             } else {
@@ -3501,7 +3501,7 @@ struct GlesDirect::Impl {
         std::uint8_t texture_current = 0;
         const Record* last_issued = nullptr;
         const auto issue = [&](const Record& r, bool lower) {
-            // Out of recording order the deltas do not apply.
+            // Uniform deltas are recorded against the program's previous draw.
             if (last_issued && last_issued != &r - 1 && last_issued != &r) {
                 r.program->uniform_chain_valid = false;
                 texture_current = 0;

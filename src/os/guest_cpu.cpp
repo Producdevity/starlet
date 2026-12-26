@@ -184,6 +184,7 @@ void release_fiber(Guest* g) {
     g->stack = nullptr;
 }
 
+// Called by each context as it resumes, when the ended thread is off its stack.
 void free_exited() {
     Guest* g = exited;
     if (!g) return;
