@@ -243,10 +243,10 @@ indices and uniform blocks with one `glBufferData` each and replays the records,
 
 ### Fog per vertex
 
-`GlesDirectLimits::vertex_fog` computes the fog factor in the vertex stage for batched draws whose vertices have exactly the
-same eye depth. The result equals per-fragment fog, except for the last bit of depth on GPUs with other viewport rounding.
-Range adjustment, Z textures, lines, points and draws with several depths keep fog per fragment. It is off by default. In
-Resident Evil 4's village only one or two draws per frame qualify.
+`GlesDirectLimits::vertex_fog` computes the fog factor once per triangle for batched draws whose vertices differ by at most
+1/4096 in it, a 16th of a color step (`one_fog`). Billboards qualify, although games round their corners to whole units.
+Range adjustment, Z textures, lines, points and other draws keep fog per fragment. It is off by default. A program list
+needs these variants too (`batched_vertex_fog`), or smoke appears only once they are built.
 
 ### Fog with range adjustment
 

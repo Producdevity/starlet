@@ -2517,6 +2517,7 @@ void direct_batched_vertex_fog() {
     const auto draw = [&] { renderer.draw_direct(f.decoder.state(), f.command(), f.memory); };
     const auto has = [](const std::string& source, const char* text) { return source.find(text) != std::string::npos; };
     auto sources = fake::shader_sources.size();
+    f.bp(0xee, 0x3f000); f.bp(0xef, 0xffffff); f.bp(0xf0, 1); // 0.5 / (1 - z / 2).
     f.bp(0xf1, 4u << 21); // Exponential fog; every fixture vertex has eye depth -0.5.
     draw(); f.f(3, 10.0f); draw(); renderer.wait_until_idle();
     auto s = renderer.stats().direct;
@@ -2535,6 +2536,11 @@ void direct_batched_vertex_fog() {
         check(after.batched_draws == before.batched_draws + 1 && after.vertex_fog_draws == before.vertex_fog_draws &&
               (fragment.empty() || has(fragment, "gl_FragCoord.z")), message);
     };
+    f.vertices[2 * 32 + 11] ^= 0x01; // One vertex a rounding step further away.
+    draw(); renderer.wait_until_idle();
+    s = renderer.stats().direct;
+    check(s.vertex_fog_draws == 3, "vertices whose fog differs by less than a color step share one factor");
+    f.vertices[2 * 32 + 11] ^= 0x01;
     f.vertices[2 * 32 + 8] ^= 0x01; // One vertex at another depth.
     per_fragment("a draw whose vertices differ in depth fogs per fragment");
     f.vertices[2 * 32 + 8] ^= 0x01;

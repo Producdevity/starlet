@@ -2647,6 +2647,17 @@ struct GlesDirect::Impl {
         return {ex * to.p[0] + (to.ortho ? to.p[1] : ez * to.p[1]), ey * to.p[2] + (to.ortho ? to.p[3] : ez * to.p[3]), ez,
                 to.ortho ? 1.0f : -ez};
     }
+    // Whether the fog factor varies by at most 1/16 of a color step between two eye depths. The corners of a billboard
+    // often differ by one unit, because the game rounds them.
+    static bool one_fog(const State& state, const GlesRasterPlan& raster, float near, float far) {
+        const Projection projection(state);
+        if (!projection.ortho && !(near < 0 && far < 0)) return false;
+        const auto factor = [&](float z) {
+            const float depth = (z * projection.p[4] + projection.p[5]) / (projection.ortho ? 1.0f : -z);
+            return fog_factor(raster.fog, raster.depth_range[1] + depth * (raster.depth_range[1] - raster.depth_range[0]));
+        };
+        return std::fabs(factor(near) - factor(far)) <= 1.0f / 4096;
+    }
     // Whether the projected box lies beyond one clip plane. m: 3x4 rows. Non-finite values never cull.
     static bool outside_clip(const State& state, const float* m, const std::array<float, 6>& box) {
         if (state.xf(xf_clip_disable)) return false;
@@ -2945,10 +2956,6 @@ struct GlesDirect::Impl {
         auto& target = expanded ? expansion : vertices;
         const auto at = expanded ? 0 : vertices.size();
         target.resize(at + std::size_t{result.vertices} * batched.stride);
-        // Exact only when every fragment has the vertices' depth.
-        const auto& fog = p->plan->fog;
-        bool one_depth = limits.vertex_fog && !expanded && (fog & 7) && !(fog & 16) && !p->plan->z_texture.op;
-        std::uint32_t depth = 0;
         for (std::uint32_t v = 0; v < result.vertices; ++v) {
             auto* out = target.data() + at + std::size_t{v} * batched.stride;
             const auto* in = batch_vertices.data() + std::size_t{v} * format.stride;
@@ -2972,12 +2979,6 @@ struct GlesDirect::Impl {
                 eye_bounds[3 + k] = std::max(eye_bounds[3 + k], eye[k]);
             }
             std::memcpy(out, eye, sizeof eye);
-            if (one_depth) {
-                std::uint32_t bits;
-                std::memcpy(&bits, &eye[2], 4);
-                if (!v) depth = bits;
-                else one_depth = bits == depth;
-            }
             if (!materials) std::memcpy(out + batched.color_offset(0), in + format.color_offset(0), color_bytes);
             else for (unsigned c = 0; c < 2; ++c) {
                 auto* color = out + batched.color_offset(c);
@@ -2999,7 +3000,10 @@ struct GlesDirect::Impl {
             added_indices = quads.indices;
         }
         const auto first = expanded ? vertex_end : at;
-        Program* drawn = batched_variant(*p, state, draw, batch.options | (one_depth ? batched_vertex_fog : 0u));
+        const auto fog = p->plan->fog;
+        const bool flat_fog = limits.vertex_fog && !expanded && (fog & 7) && !(fog & 16) && !p->plan->z_texture.op &&
+                              one_fog(state, state_view(planned_index).raster, eye_bounds[5], eye_bounds[2]);
+        Program* drawn = batched_variant(*p, state, draw, batch.options | (flat_fog ? batched_vertex_fog : 0u));
         static constexpr float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         if (added_indices && outside_clip(state, identity, expanded ? bounds(vertices.data() + first, added, batched.stride) : eye_bounds)) {
             vertices.resize(first);
@@ -3014,7 +3018,7 @@ struct GlesDirect::Impl {
         stats.vertex_bytes += std::size_t{added} * batched.stride;
         ++stats.draws; ++stats.batched_draws;
         if (batch.options & batched_zero_alpha) ++stats.zero_alpha_draws;
-        if (one_depth) ++stats.vertex_fog_draws;
+        if (flat_fog) ++stats.vertex_fog_draws;
         if (added_indices) push_record(*drawn, static_cast<std::uint32_t>(indices.size() - added_indices), added_indices,
                                        low, low + added - 1, latches, batch.state, blocks, batch.textures, batch.samplers);
         check_segment();
