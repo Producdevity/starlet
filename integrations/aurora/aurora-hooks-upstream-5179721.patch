@@ -940,3 +940,48 @@ index d01fc04..b175604 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From ff72de7b35080a86ac94dcaded271d149d006298 Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Sat, 26 Dec 2026 09:20:54 +0100
+Subject: [PATCH 7/7] Report destroyed EFB copies to the Starlet bridge
+
+---
+ lib/dolphin/gx/GXExtra.cpp                   | 2 ++
+ lib/starlet_stub/starlet_backend/backend.hpp | 1 +
+ 2 files changed, 3 insertions(+)
+
+diff --git a/lib/dolphin/gx/GXExtra.cpp b/lib/dolphin/gx/GXExtra.cpp
+index a508d2a..8e43011 100644
+--- a/lib/dolphin/gx/GXExtra.cpp
++++ b/lib/dolphin/gx/GXExtra.cpp
+@@ -1,6 +1,7 @@
+ #include "gx.hpp"
+ #include "__gx.h"
+ #include "dolphin/gx/GXAurora.h"
++#include <starlet_backend/backend.hpp>
+ 
+ extern "C" {
+ void GXDestroyTexObj(GXTexObj* obj_) {
+@@ -23,6 +24,7 @@ void GXDestroyTlutObj(GXTlutObj* obj_) {
+ 
+ void GXDestroyCopyTex(void* dest) {
+   if (dest != nullptr) {
++    aurora::starlet_backend::drop_copy_destination(dest);
+     GX_WRITE_AURORA(GX_AURORA_DESTROY_COPY_TEX);
+     GX_WRITE_U64(reinterpret_cast<u64>(dest));
+   }
+diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
+index b175604..31e67d7 100644
+--- a/lib/starlet_stub/starlet_backend/backend.hpp
++++ b/lib/starlet_stub/starlet_backend/backend.hpp
+@@ -22,6 +22,7 @@ inline void use_array(unsigned, const void*, std::size_t) {}
+ inline void use_texture(unsigned, const void*, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
+ inline void use_palette(const void*, std::size_t) {}
+ inline void use_copy_destination(const void*) {}
++inline void drop_copy_destination(const void*) {}
+ inline void note_display_list(const void*, std::size_t) {}
+ inline bool overlay_event(union SDL_Event&) { return false; }
+ inline Rml::RenderInterface* rmlui_interface() { return nullptr; }
+-- 
+2.54.0 (Apple Git-157)
+

@@ -38,6 +38,7 @@ public:
   void use_palette(const void* data, std::size_t size) { use(data, size, Kind::untracked); }
 
   void use_copy_destination(const void* data) { copy_destinations_.insert(data); }
+  void drop_copy_destination(const void* data) { copy_destinations_.erase(data); }
   bool copy_destination(const void* data) const { return copy_destinations_.count(data) != 0; }
 
   void compare(const Stamp& stamp);

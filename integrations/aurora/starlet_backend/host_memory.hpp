@@ -39,6 +39,8 @@ public:
     std::size_t replaced_size = 0;
   };
   CopyTarget copy_target(const void* pointer, std::size_t size);
+  // The pointer names game memory again. The storage stays for queued draws and the next copy to it.
+  void drop_copy(const void* pointer);
   // Of a vertex or matrix array, for array_view(). 0 as address(). host_order is Aurora's `le` flag.
   std::uint32_t array_address(const void* pointer, std::size_t size, bool host_order);
   // Between feeds. With a mirror a feed reads the game's memory from it and may run beside the game, and note_write only
@@ -92,7 +94,7 @@ public:
   // Gives the range linear addresses, so pointers inside it need no registering. Call once, before any address() call
   // names it.
   void map_region(const std::uint8_t* data, std::size_t size);
-  bool copy_destination(const void* pointer) const { return copy_targets_.count(pointer) != 0; }
+  bool copy_destination(const void* pointer) const { return find_copy(pointer) != nullptr; }
   // 0 when no copy has this destination. Also finds a copy keyed by null.
   std::uint32_t copy_address(const void* pointer) const;
   // Results cached under one epoch stay valid.
@@ -206,8 +208,10 @@ private:
     std::uint32_t address = 0;
     std::size_t size = 0;
     std::unique_ptr<std::uint8_t[]> bytes; // 32 bytes of slack for alignment.
+    bool dropped = false;
     std::uint8_t* data() const;
   };
+  const CopyStorage* find_copy(const void* pointer) const;
   std::uint32_t reserve(std::size_t size);
   std::uint32_t window_start() const { return region_ ? region_address_ + static_cast<std::uint32_t>(region_size_) : window_base; }
   std::unordered_map<const void*, CopyStorage> copy_targets_; // By destination pointer.

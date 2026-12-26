@@ -228,6 +228,35 @@ void a_texture_where_a_copy_was_dropped_is_reported() {
     check(f.memory.pointer(f.memory.address(f.arena, 32, true), 32) == f.arena, "the memory itself is read");
     check(f.memory.mirror_miss().data == f.arena, "and reported");
 }
+
+void a_texture_where_a_copy_was_destroyed_reads_the_memory() {
+    Fixture f;
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    const auto drain = [&] {
+        mirror.compare([](const void*, std::size_t) { return std::optional<std::uint64_t>(0); });
+        mirror.commit();
+        f.memory.begin_feed();
+    };
+    for (const bool mirrored : {false, true}) {
+        f.memory.set_mirror(mirrored ? &mirror : nullptr);
+        mirror.use_copy_destination(f.arena);
+        const auto copy = f.memory.copy_target(f.arena, 32);
+        copy.storage[0] = 7;
+        check(f.memory.address(f.arena, 32, true) == copy.address, "a new copy names the pointer again");
+        const auto epoch = f.memory.epoch();
+        f.arena[0] = 9;
+        mirror.drop_copy_destination(f.arena);
+        f.memory.drop_copy(f.arena);
+        mirror.use_texture(0, f.arena, 32);
+        drain();
+        const auto address = f.memory.address(f.arena, 32, true);
+        check(address != copy.address && f.memory.pointer(address, 32)[0] == 9, "the new texture's bytes are read");
+        check(!f.memory.mirror_miss().data, "and mirrored");
+        check(f.memory.epoch() != epoch && !f.memory.copy_destination(f.arena), "cached addresses are looked up again");
+        check(f.memory.pointer(copy.address, 32)[0] == 7, "a queued draw still reads the copy");
+        f.arena[0] = 0;
+    }
+}
 } // namespace
 
 int main() {
@@ -245,6 +274,7 @@ int main() {
         a_view_before_the_array_is_registered_is_not_kept();
         a_texture_where_a_copy_was_still_reads_the_copy();
         a_texture_where_a_copy_was_dropped_is_reported();
+        a_texture_where_a_copy_was_destroyed_reads_the_memory();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;

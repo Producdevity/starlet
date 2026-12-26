@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <xxhash.h>
+#include <utility>
 
 namespace aurora::starlet_backend {
 
@@ -59,8 +60,8 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
   if (!pointer) {
     return 0;
   }
-  if (const auto copy = copy_targets_.find(pointer); copy != copy_targets_.end()) {
-    return copy->second.address;
+  if (const auto* copy = find_copy(pointer)) {
+    return copy->address;
   }
   const auto* p = static_cast<const std::uint8_t*>(pointer);
   if (in_region(p) && size <= std::size_t(region_ + region_size_ - p)) {
@@ -139,6 +140,9 @@ std::uint32_t HostMemory::reserve(std::size_t size) {
 HostMemory::CopyTarget HostMemory::copy_target(const void* pointer, std::size_t size) {
   auto& storage = copy_targets_[pointer];
   CopyTarget target;
+  if (std::exchange(storage.dropped, false)) {
+    ++epoch_;
+  }
   if (storage.size < size) {
     ++epoch_;
     if (storage.size) {
@@ -161,6 +165,18 @@ HostMemory::CopyTarget HostMemory::copy_target(const void* pointer, std::size_t 
   return target;
 }
 
+void HostMemory::drop_copy(const void* pointer) {
+  if (const auto found = copy_targets_.find(pointer); found != copy_targets_.end()) {
+    found->second.dropped = true;
+    ++epoch_;
+  }
+}
+
+const HostMemory::CopyStorage* HostMemory::find_copy(const void* pointer) const {
+  const auto found = copy_targets_.find(pointer);
+  return found != copy_targets_.end() && !found->second.dropped ? &found->second : nullptr;
+}
+
 void HostMemory::note_snapshot(const void* snapshot, const void* source) {
   std::lock_guard<std::mutex> lock(mutex_);
   snapshots_[snapshot] = source;
@@ -178,8 +194,8 @@ const void* HostMemory::texture_source(const void* pointer) {
 }
 
 std::uint32_t HostMemory::copy_address(const void* pointer) const {
-  const auto found = copy_targets_.find(pointer);
-  return found != copy_targets_.end() ? found->second.address : 0;
+  const auto* copy = find_copy(pointer);
+  return copy ? copy->address : 0;
 }
 
 std::uint32_t HostMemory::array_address(const void* pointer, std::size_t size, bool host_order) {

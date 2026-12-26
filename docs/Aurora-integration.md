@@ -66,6 +66,7 @@ Every change except the two for the LOD bias is active only when `starlet_backen
 | `GDTexture.cpp`, `GDSetTexLookupMode` | The same for a negative LOD bias in display lists the game builds |
 | `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
 | `GXGeometry.cpp`, `GXTexture.cpp`, `GXCopyTex` | Report the arrays, textures, palettes and copy destinations a command names (see Decode thread) |
+| `GXExtra.cpp`, `GXDestroyCopyTex` | Reports the destination of a destroyed copy (see Decode thread) |
 | `GXVert.cpp`, `GXCmd1u64` | Reports array commands the game writes itself, as J3D does (`3227d76`) |
 | `dvd.cpp`, `AR.cpp` | Report finished disc and ARAM reads as writes, only with the decode thread (`3227d76`) |
 | `THPDec.cpp`, `THPVideoDecode` | Reports the planes it writes (`3227d76`) |
@@ -267,7 +268,8 @@ Other GPUs and other Aurora games are untested.
 | `CLEAR` | GX clear of the rectangle |
 | `BEGIN_OFFSCREEN`, `END_OFFSCREEN` | Offscreen pass |
 | `DRAW_SIZED`, `DRAW_INDEXED` | Expanded to hardware vertex data |
-| `SET_DRAWS_BLOCKING`, `DEBUG_GROUP_*`, `DESTROY_*` | Consumed |
+| `DESTROY_COPY_TEX` | The pointer no longer names the copy. The next texture there is read from memory. |
+| `SET_DRAWS_BLOCKING`, `DEBUG_GROUP_*`, `DESTROY_TEXOBJ`, `DESTROY_TLUT` | Consumed |
 | `LOAD_VIEWPORT_RENDER`, `LOAD_SCISSOR_RENDER` | Applied in an offscreen pass; elsewhere ignored and logged |
 | `LOAD_PROJECTION_FULL` | Ignored; the hardware registers are used |
 | `REQUEST_DEPTH_SNAPSHOT` (fork) | Asynchronous depth readback. `GXPeekZ` answers from the latest one, a frame or more late, as in Aurora. |

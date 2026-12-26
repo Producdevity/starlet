@@ -337,8 +337,8 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
     case commands::load_texobj: load_texture(payload); break;
     case commands::load_tlut: load_tlut(payload); break;
     case commands::destroy_texobj:
-    case commands::destroy_tlut:
-    case commands::destroy_copy_tex: break;
+    case commands::destroy_tlut: break;
+    case commands::destroy_copy_tex: memory_.drop_copy(host_pointer(be64(payload))); break;
     case commands::load_copy_src: {
       const auto left = be32(payload), top = be32(payload + 4), width = be32(payload + 8), height = be32(payload + 12);
       copy_source_ = 0x49000000u | (top & 1023) << 10 | (left & 1023);

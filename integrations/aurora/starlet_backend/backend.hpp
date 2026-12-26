@@ -54,6 +54,7 @@ void use_array(unsigned slot, const void* data, std::size_t size);
 void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips);
 void use_palette(const void* data, std::size_t size);
 void use_copy_destination(const void* data);
+void drop_copy_destination(const void* data);
 // Before GXCmd1u64 writes a pointer: J3D writes its array commands byte by byte.
 void note_pointer_write();
 // Game thread, before GXCallDisplayList copies the list into the FIFO, so draws from an unchanged list are recognised

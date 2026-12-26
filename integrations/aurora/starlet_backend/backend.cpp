@@ -1060,6 +1060,12 @@ void use_copy_destination(const void* data) {
   }
 }
 
+void drop_copy_destination(const void* data) {
+  if (auto& p = pipeline()) {
+    p->mirror.drop_copy_destination(data);
+  }
+}
+
 void note_pointer_write() {
   if (auto* p = recording_pipeline(); p && gx::fifo::get_buffer_size() >= 3) {
     p->pointer_writes.push_back(gx::fifo::get_buffer_size());
