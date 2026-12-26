@@ -19,7 +19,6 @@ struct AudioStats {
     std::uint64_t frames = 0;       // pulled, or written and kept
     std::uint64_t nonzero_samples = 0;
     std::uint64_t underruns = 0, underrun_frames = 0;
-    // The ring was full.
     std::uint64_t dropped_writes = 0, dropped_frames = 0;
     // Device requests more than 1 7/8 buffers after the previous one, and the time beyond that.
     std::uint64_t late_requests = 0, late_request_us = 0;
@@ -45,12 +44,10 @@ public:
     // No pull runs once it returns.
     void close() noexcept;
 
-    // Frames written and not yet taken by the device.
     std::size_t queued() const noexcept;
 
     bool is_open() const noexcept;
     unsigned sample_rate() const noexcept;
-    // Empty while a device is open.
     std::string device_error() const;
     AudioStats stats() const noexcept;
 

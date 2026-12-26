@@ -45,7 +45,6 @@ struct Title {
     std::uint16_t group = 0;
     std::uint64_t partition = 0;
     std::vector<std::uint8_t> ticket, tmd;
-    // Such as 53.
     std::uint32_t ios() const;
 };
 // Throws disc::DiscError without a readable DATA partition.
