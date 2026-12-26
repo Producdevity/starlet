@@ -79,8 +79,8 @@ constexpr u16 kGalaxyPositionalDestinations[8] = {
     BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX_GALAXY, BUS_REAR_RIGHT_FX_GALAXY,
 };
 
-// 40-bit accumulators, sign-extended.
 inline s64 shl(s64 v, int bits) { return static_cast<s64>(static_cast<u64>(v) << bits); }
+// 40-bit accumulators are kept sign-extended.
 inline s64 wrap40(s64 v) { return static_cast<s64>(static_cast<u64>(v) << 24) >> 24; }
 inline s16 mid(s64 acc) { return static_cast<s16>(static_cast<u16>(static_cast<u64>(acc) >> 16)); }
 // As a 40-bit-mode read gives it: clamped when the value exceeds 32 bits.
