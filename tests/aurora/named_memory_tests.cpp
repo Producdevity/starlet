@@ -54,6 +54,30 @@ void state_commands_are_walked() {
     check(named(list.bytes) == "a0:4096+120 a11:8192+64 t3:12288 64x32/14m p16384+32 ", "every named range, in order");
 }
 
+void commands_without_memory_are_passed() {
+    List list;
+    list.be(0x48, 1).be(0x40, 1).be(4096, 8);
+    list.be(GX_AURORA, 1).be(GX_AURORA_DEBUG_GROUP_PUSH, 2).be(2, 2).be(0x4142, 2);
+    list.be(GX_AURORA, 1).be(GX_AURORA_DEBUG_MARKER_INSERT, 2).be(0, 2);
+    list.be(GX_AURORA, 1).be(GX_AURORA_DEBUG_GROUP_POP, 2).array(0, 4096, 12);
+    check(named(list.bytes) == "a0:4096+12 ", "cache, call and debug commands");
+    for (std::size_t size = 0; size < list.bytes.size(); ++size) {
+        check(named({list.bytes.begin(), list.bytes.begin() + static_cast<std::ptrdiff_t>(size)}).empty(), "cut short");
+    }
+}
+
+#ifdef GX_AURORA_SET_TEX_IMG_PTR
+void a_texture_image_pointer_takes_its_size_from_the_registers() {
+    List list;
+    list.be(0x61, 1).be(0x88000000 | 14 << 20 | 31 << 10 | 63, 4).be(0x61, 1).be(0xa1000040, 4);
+    list.be(0x61, 1).be(0xa9000000 | 1 << 20 | 7 << 10 | 15, 4);
+    list.be(GX_AURORA, 1).be(GX_AURORA_SET_TEX_IMG_PTR, 2).be(0, 1).be(4096, 8);
+    list.be(GX_AURORA, 1).be(GX_AURORA_SET_TEX_IMG_PTR, 2).be(5, 1).be(8192, 8);
+    list.be(GX_AURORA, 1).be(GX_AURORA_SET_TEX_IMG_PTR, 2).be(6, 1).be(12288, 8);
+    check(named(list.bytes) == "t0:4096 64x32/14 t5:8192 16x8/1m ", "maps 0 and 5, not 6 without a size");
+}
+#endif
+
 void the_first_draw_ends_the_walk() {
     List list;
     list.array(0, 4096, 12).be(0x90, 1).be(1, 2).array(1, 8192, 12);
@@ -107,6 +131,10 @@ void register_writes_are_told_from_the_rest() {
 int main() {
     try {
         state_commands_are_walked();
+        commands_without_memory_are_passed();
+#ifdef GX_AURORA_SET_TEX_IMG_PTR
+        a_texture_image_pointer_takes_its_size_from_the_registers();
+#endif
         the_first_draw_ends_the_walk();
         a_cut_list_is_not_read_past_its_end();
         register_writes_are_told_from_the_rest();

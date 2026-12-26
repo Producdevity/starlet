@@ -21,12 +21,16 @@ find_package(Threads REQUIRED)
 target_link_libraries(starlet_aurora_memory_mirror_tests PRIVATE Threads::Threads)
 add_test(NAME starlet_aurora_memory_mirror COMMAND starlet_aurora_memory_mirror_tests)
 
-add_executable(starlet_aurora_named_memory_tests named_memory_tests.cpp)
-target_compile_features(starlet_aurora_named_memory_tests PRIVATE cxx_std_17)
-target_include_directories(starlet_aurora_named_memory_tests PRIVATE
-                           "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend"
-                           "${CMAKE_CURRENT_SOURCE_DIR}/stub")
-add_test(NAME starlet_aurora_named_memory COMMAND starlet_aurora_named_memory_tests)
+foreach(tree 3227d76 5794daa)
+  set(target starlet_aurora_named_memory_${tree}_tests)
+  add_executable(${target} named_memory_tests.cpp)
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_include_directories(${target} PRIVATE
+                             "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend"
+                             "${CMAKE_CURRENT_SOURCE_DIR}/stub")
+  add_test(NAME starlet_aurora_named_memory_${tree} COMMAND ${target})
+endforeach()
+target_compile_definitions(starlet_aurora_named_memory_5794daa_tests PRIVATE STUB_AURORA_5794DAA)
 
 add_executable(starlet_aurora_host_memory_tests host_memory_tests.cpp
                "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend/host_memory.cpp")
