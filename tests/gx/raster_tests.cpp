@@ -1,10 +1,13 @@
 #include "starlet/gx/decoder.hpp"
 #include "starlet/gx/raster.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -227,6 +230,42 @@ void preserved_state_and_gates() {
     check(c.snapshot->fog[6] == 0x123456 && c.snapshot->fog[7] == 0xabcdef && c.snapshot->fog[10] == 0x112233,
           "inactive fog parameters preserved");
 }
+void fog_starts() {
+    std::mt19937 random(7);
+    const auto unit = [&] { return std::uniform_real_distribution<float>(0, 1)(random); };
+    unsigned skipping = 0;
+    for (unsigned n = 0; n < 200000; ++n) {
+        GlesRasterPlan::Fog fog;
+        fog.type = std::array<std::uint8_t, 3>{2, 4, 5}[n % 3];
+        fog.orthographic = n % 5 == 0; fog.range = n % 2;
+        const float shift = std::ldexp(1.0f, -int(random() % 6));
+        fog.parameters = {std::ldexp(unit(), -int(random() % 16)), shift * (1 + std::ldexp(unit(), -int(random() % 16))), shift, unit() * 2};
+        for (auto& factor : fog.table) factor = float(random() % 1024) / 256.0f;
+        const float start = fog_start(fog);
+        if (start < 0) continue;
+        ++skipping;
+        const float widest = fog.range ? std::max(1.0f, *std::max_element(fog.table.begin(), fog.table.end())) : 1.0f;
+        const auto& [a, b, s, c] = fog.parameters;
+        for (float z : {0.0f, start * unit(), std::nextafter(start, 0.0f), start}) {
+            const float depth = fog.orthographic ? a * z : a / std::max(b - z * s, 1e-9f);
+            check(depth * widest - c <= 0, "no fog up to its start");
+        }
+    }
+    check(skipping > 50000, "most random fog starts behind the near plane");
+    GlesRasterPlan::Fog fog; fog.parameters = {0.001f, 1.001f, 1, 0.01f};
+    fog.type = 2; check(std::abs(fog_start(fog) - 0.901f) < 1e-4f && fog_factor(fog, 0.902f) > 0, "fog starts where its factor leaves 0");
+    fog.type = 6; check(fog_start(fog) < 0, "reverse exponential fog is nowhere 0");
+    fog.type = 2; fog.parameters[3] = -0.5f; check(fog_start(fog) < 0, "fog that starts before the near plane");
+}
+void fog_range() {
+    GlesRasterPlan::Fog fog; fog.center = 320;
+    for (int i = 0; i < 10; ++i) fog.table[i] = 1 + (i + 1) / 256.0f;
+    const auto full = fog_range_columns(fog, 1), half = fog_range_columns(fog, 2);
+    check(std::abs(full[319][0] - (1 + 0.5f / 32 / 256)) < 1e-6f && full[319][0] == full[320][0], "the range factor is 1 at the center");
+    check(std::abs(full[320 + 48][0] - (1 + 48.5f / 32 / 256)) < 1e-6f && std::abs(full[639][0] - (1 + 319.5f / 32 / 256)) < 1e-6f,
+          "the range factor grows linearly between its entries");
+    check(std::abs(half[160 + 48][0] - (1 + 97.0f / 32 / 256)) < 1e-6f, "a half size column covers two columns");
+}
 void fast_fog() {
     // Perspective linear fog registers of a draw recorded on the Miyoo Flip.
     Fixture f;
@@ -378,7 +417,7 @@ int main() {
         split_rows();
         guard_band();
         fractional_viewport();
-        baseline(); culling(); depth(); viewport_and_scissor(); coverage_oracle(); preserved_state_and_gates(); fast_fog();
+        baseline(); culling(); depth(); viewport_and_scissor(); coverage_oracle(); preserved_state_and_gates(); fast_fog(); fog_range(); fog_starts();
         fast_constant_alpha(); constant_alpha_without_alpha_plane();
         std::cout << "GX raster tests passed: 128000 original-coordinate pixel membership checks\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

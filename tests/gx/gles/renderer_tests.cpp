@@ -2989,10 +2989,15 @@ void half_resolution() {
     fake::track_uniforms = true;
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
     const auto uniform = [](const char* name) { return fake::uniform_locations.at({fake::current_program, name}); };
-    const auto table = uniform("uGxFogTable[0]");
-    check(fake::uniform_values[uniform("uGxFogCenter")][0] == 160 && fake::uniform_values[table][0] == 2 / 256.0 &&
-          fake::uniform_values[table + 4][0] == 10 / 256.0 && fake::uniform_values[table + 5][0] == 10 / 256.0,
-          "the fog range table spans the same part of the screen");
+    check(fake::uniform_bytes.size() == fog_columns * 16, "the fog range factors reach the shader");
+    std::array<std::array<float, 4>, fog_columns> columns; std::memcpy(columns.data(), fake::uniform_bytes.data(), sizeof(columns));
+    check(std::abs(columns[160][0] - 1) < 0.02f && std::abs(columns[192][0] - 2 / 256.0f) < 1e-3f &&
+          std::abs(columns[319][0] - 10 / 256.0f) < 1e-3f && columns[0][0] == columns[319][0],
+          "the fog range factors span the same part of the screen");
+    f.bp(0xee, 0x3a800); f.bp(0xef, 0x800000); f.bp(0xf0, 1); f.bp(0xf1, (2u << 21) | 0x3c800); // A, B, shift and C.
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
+    GlesRasterPlan::Fog fog; fog.type = 2; fog.range = true; fog.parameters = {1.0f / 1024, 0.5f, 0.5f, 1.0f / 64};
+    check(fake::uniform_values[uniform("uGxFogStart")][0] == fog_start(fog) && fog_start(fog) > 0.8f, "the shader learns where fog starts");
     fake::track_uniforms = false;
     EfbClear clear; clear.rectangle = {8, 9, 101, 50}; clear.color_write = true;
     renderer.clear_efb(clear);

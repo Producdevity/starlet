@@ -274,4 +274,26 @@ float fog_factor(const GlesRasterPlan::Fog& fog, float z) {
     }
 }
 
+float fog_start(const GlesRasterPlan::Fog& fog) {
+    if (fog.type != 2 && fog.type != 4 && fog.type != 5) return -1;
+    const auto& [a, b, shift, c] = fog.parameters;
+    if (!(a >= 0 && c > 0 && shift > 0)) return -1;
+    const double widest = fog.range ? std::max(1.0f, *std::max_element(fog.table.begin(), fog.table.end())) : 1.0f;
+    // The margins exceed the shader's rounding.
+    const double limit = c * (1 - 1e-5);
+    const double start = fog.orthographic ? (a > 0 ? limit / (a * widest) : 1.0) : (b - a * widest / limit - 1.0 / (1 << 21)) / shift;
+    return std::isfinite(start) ? static_cast<float>(std::clamp(start, -1.0, 1.0)) : -1;
+}
+
+std::array<std::array<float, 4>, fog_columns> fog_range_columns(const GlesRasterPlan::Fog& fog, int divisor) {
+    const auto factor = [&](int step) { return step ? fog.table[std::min(step * divisor - 1, 9)] : 1.0f; };
+    std::array<std::array<float, 4>, fog_columns> columns{};
+    for (int x = 0; x < fog_columns; ++x) {
+        const float step = std::min(std::abs(x + 0.5f - fog.center / divisor) / 32.0f, 10.0f);
+        const int index = static_cast<int>(step);
+        columns[x][0] = factor(index) + (factor(index + 1) - factor(index)) * (step - index);
+    }
+    return columns;
+}
+
 } // namespace starlet::gx

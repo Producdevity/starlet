@@ -116,5 +116,10 @@ GlesRasterResult plan_gles_raster_fast(const RasterSnapshot&, GuardBand = GuardB
 GlesRasterPlan::Fog plan_fog(const RasterSnapshot&);
 // The factor fast_fog_glsl computes at window depth z in the center column.
 float fog_factor(const GlesRasterPlan::Fog&, float z);
+// A window depth up to which that factor is 0 in every column, or -1.
+float fog_start(const GlesRasterPlan::Fog&);
+constexpr int fog_columns = 640;
+// The range factor of each column of pixels, which are divisor EFB pixels wide, as std140 vec4s (GXInitFogAdjTable).
+std::array<std::array<float, 4>, fog_columns> fog_range_columns(const GlesRasterPlan::Fog&, int divisor);
 
 } // namespace starlet::gx

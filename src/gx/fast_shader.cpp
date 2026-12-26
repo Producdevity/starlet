@@ -1,4 +1,5 @@
 #include "starlet/gx/fast_shader.hpp"
+#include "starlet/gx/raster.hpp"
 
 #include <algorithm>
 #include <array>
@@ -83,17 +84,18 @@ ivec2 gxIndirectOffset(ivec4 texel, ivec4 rowS, ivec4 rowT, ivec3 bias) {
 )";
 }
 
+bool fast_fog_skips(std::uint8_t fog) {
+    const unsigned type = fog & 7;
+    return (fog & 16) && (type == 2 || type == 4 || type == 5);
+}
+
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
     const unsigned fog_type = fog & 7;
     std::ostringstream f;
     // Full fog behind the B plane, where the hardware's division saturates.
     f << "    highp float fogDepth=" << (fog & 8 ? "uGxFog.x*" + z
-                                           : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)") << ";\n";
-    // Entry i is the factor (i + 1) * 32 pixels from the center (GXInitFogAdjTable), where it is 1.
-    if (fog & 16)
-        f << "    highp float fogStep=min(abs(gl_FragCoord.x-uGxFogCenter)/32.0,10.0);\n    int fogIndex=int(fogStep);\n"
-             "    highp float fogBelow=fogIndex==0?1.0:uGxFogTable[min(fogIndex-1,9)];\n"
-             "    fogDepth*=mix(fogBelow,uGxFogTable[min(fogIndex,9)],fogStep-float(fogIndex));\n";
+                                           : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)")
+      << (fog & 16 ? "*uGxFogColumns[int(gl_FragCoord.x)].x" : "") << ";\n";
     f << "    highp float fogX=clamp(fogDepth-uGxFog.w,0.0,1.0);\n";
     const char* factor = fog_type == 2 ? "fogX" : fog_type == 4 ? "1.0-exp2(-8.0*fogX)" : fog_type == 5 ? "1.0-exp2(-8.0*fogX*fogX)"
                          : fog_type == 6 ? "exp2(-8.0*(1.0-fogX))" : "exp2(-8.0*(1.0-fogX)*(1.0-fogX))";
@@ -148,7 +150,9 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     f << z_glsl.globals;
     if (fog_type && vertex_fog) f << "flat in highp float gx_fog;\nuniform mediump vec3 uGxFogColor;\n";
     else if (fog_type) f << "uniform highp vec4 uGxFog;\nuniform mediump vec3 uGxFogColor;\n";
-    if (fog_type && (fog & 16) && !vertex_fog) f << "uniform highp float uGxFogCenter;\nuniform highp float uGxFogTable[10];\n";
+    if (fog_type && (fog & 16) && !vertex_fog) f << "layout(std140) uniform GXFogColumns { highp vec4 uGxFogColumns[" << fog_columns << "]; };\n";
+    const bool skips_fog = !vertex_fog && fast_fog_skips(fog);
+    if (skips_fog) f << "uniform highp float uGxFogStart;\n";
     if (indirect_coordinates(indirect)) f << "uniform highp vec2 uGxImageSize[16];\n";
     if (indirect.lookup_mask) f << "uniform highp vec4 uGxIndirectScale[4];\n"
                                    "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset;
@@ -277,7 +281,10 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
         const std::string z = z_code ? "gxDepth" : "gl_FragCoord.z";
         if (z_code) f << "    highp float gxDepth=float(gxZ)/16777216.0;\n";
         const auto fog_glsl = fast_fog_glsl(fog, z);
-        f << fog_glsl.statements << "    color.rgb=mix(color.rgb,uGxFogColor," << fog_glsl.factor << ");\n";
+        if (skips_fog)
+            f << "    highp float fogFactor=0.0;\n    if (" << z << ">uGxFogStart) {\n" << fog_glsl.statements << "    fogFactor=" << fog_glsl.factor
+              << ";\n    }\n    color.rgb=mix(color.rgb,uGxFogColor,fogFactor);\n";
+        else f << fog_glsl.statements << "    color.rgb=mix(color.rgb,uGxFogColor," << fog_glsl.factor << ");\n";
     }
     if (constant_alpha) f << "    color.rgb*=uGxConstantAlpha.z>1.5?1.0-blendAlpha:(uGxConstantAlpha.z>0.5?blendAlpha:1.0);\n";
     f << "    gxFragmentColor=color;\n}\n";

@@ -247,6 +247,15 @@ same eye depth. The result equals per-fragment fog, except for the last bit of d
 Range adjustment, Z textures, lines, points and draws with several depths keep fog per fragment. It is off by default. In
 Resident Evil 4's village only one or two draws per frame qualify.
 
+### Fog with range adjustment
+
+The range factor depends only on the pixel's column. The renderer computes it once per column for each fog range table and
+passes the columns to the shader in a uniform block (`fog_range_columns`).
+
+For the fog types that start at 0 (linear, exponential and exponential squared), these shaders also skip fog up to
+`uGxFogStart`. `fog_start` computes that window depth from the fog registers, so that the factor is exactly 0 in every column
+up to there. Without range adjustment the branch would cost about as much as it saves.
+
 ### Instancing
 
 With fast shading, consecutive draws of the same resident geometry that differ only in position and normal matrix become one

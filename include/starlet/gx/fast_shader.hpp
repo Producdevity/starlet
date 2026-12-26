@@ -22,6 +22,8 @@ std::array<std::array<std::int32_t, 4>, 6> fast_indirect_rows(const std::array<s
 // The fog factor at window depth z, a highp float expression: statements declare fogX, factor uses it.
 struct FastFogGlsl { std::string statements, factor; };
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z);
+// Whether the shader skips fog up to uGxFogStart (fog_start). Without range adjustment the branch costs more than it saves.
+bool fast_fog_skips(std::uint8_t fog);
 bool fast_alpha_test(const TevPipeline&);
 
 } // namespace starlet::gx

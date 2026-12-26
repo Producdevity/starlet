@@ -219,8 +219,7 @@ struct GlesDirect::Impl {
         Cached<std::array<float, 3>> constant_alpha;
         Cached<std::array<float, 4>> fog;
         Cached<std::array<float, 3>> fog_color;
-        Cached<std::array<float, 1>> fog_center;
-        Cached<std::array<float, 10>> fog_table;
+        Cached<std::array<float, 1>> fog_start;
         Cached<std::array<std::uint32_t, 1>> z_bias;
         std::uint64_t used = 0, segment = 0;
         bool batchable = false;
@@ -910,6 +909,9 @@ struct GlesDirect::Impl {
     std::vector<std::uint8_t> batch_vertices, expansion;
     void textures_changed() { last_textures.valid = false; batch.valid = false; }
     GLuint vao = 0, vbo = 0, ibo = 0, ubo = 0, dynamic_vbo = 0;
+    struct FogRange { float center; std::array<float, 10> table; GLuint buffer = 0; };
+    std::array<FogRange, 4> fog_ranges{};
+    unsigned next_fog_range = 0;
     GLint uniform_alignment = 256;
     // GL thread.
     std::unordered_map<std::uint64_t, GLuint> geometry_vaos;
@@ -956,6 +958,7 @@ struct GlesDirect::Impl {
                 glDeleteSamplers(GLsizei(names.samplers.size()), names.samplers.data());
                 glDeleteFramebuffers(GLsizei(names.framebuffers.size()), names.framebuffers.data());
                 glDeleteBuffers(1, &vbo); glDeleteBuffers(1, &ibo); glDeleteBuffers(1, &ubo); glDeleteBuffers(1, &dynamic_vbo); glDeleteVertexArrays(1, &vao);
+                for (const auto& r : fog_ranges) glDeleteBuffers(1, &r.buffer);
             }, true);
         } catch (...) {}
     }
@@ -1195,6 +1198,7 @@ struct GlesDirect::Impl {
         if (program_list && !words.empty()) program_list->record(words);
         return gx::link_program(vertex, fragment, *internal_cache);
     }
+    static bool range_fog(const Program& p) { return p.plan->fast && (p.plan->fog & 16) && (p.plan->fog & 7); }
     // GL thread.
     void link_program(Program& p) {
         const auto start = std::chrono::steady_clock::now();
@@ -1204,6 +1208,7 @@ struct GlesDirect::Impl {
         const auto block = glGetUniformBlockIndex(p.name, "GXTransform");
         if (block == GL_INVALID_INDEX) throw std::runtime_error("missing GX transform uniform block");
         glUniformBlockBinding(p.name, block, 0); glUseProgram(p.name);
+        if (range_fog(p)) glUniformBlockBinding(p.name, glGetUniformBlockIndex(p.name, "GXFogColumns"), 4);
         auto location = [&](const std::string& name) { return glGetUniformLocation(p.name, name.c_str()); };
         for (unsigned i = 0; i < 4; ++i) {
             p.registers[i].location = location("uGxTevRegisters[" + std::to_string(i) + "]");
@@ -1220,8 +1225,7 @@ struct GlesDirect::Impl {
         p.constant_alpha.location = location("uGxConstantAlpha");
         p.fog.location = location("uGxFog");
         p.fog_color.location = location("uGxFogColor");
-        p.fog_center.location = location("uGxFogCenter");
-        p.fog_table.location = location("uGxFogTable[0]");
+        p.fog_start.location = location("uGxFogStart");
         p.alpha.location = location("uGxTevAlphaRef");
         p.pixel.location = location("uGxPixel");
         p.z_bias.location = location("uGxZBias");
@@ -3350,6 +3354,17 @@ struct GlesDirect::Impl {
             }
         }
     }
+    // GL thread.
+    GLuint fog_range_buffer(const GlesRasterPlan::Fog& fog) {
+        for (const auto& r : fog_ranges) if (r.buffer && r.center == fog.center && r.table == fog.table) return r.buffer;
+        auto& r = fog_ranges[next_fog_range++ % fog_ranges.size()];
+        if (!r.buffer) glGenBuffers(1, &r.buffer);
+        r.center = fog.center; r.table = fog.table;
+        const auto columns = fog_range_columns(fog, target.divisor);
+        glBindBuffer(GL_UNIFORM_BUFFER, r.buffer);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(columns), columns.data(), GL_STATIC_DRAW);
+        return r.buffer;
+    }
     void apply_fast_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
         if (changes & tev_colors) for (unsigned i = 0; i < 4; ++i) {
             const auto& r = s.tev.registers[i]; const auto& k = s.tev.konst[i];
@@ -3364,12 +3379,7 @@ struct GlesDirect::Impl {
             const auto& fog = s.raster.fog;
             if (p.fog.update(fog.parameters)) glUniform4fv(p.fog.location, 1, fog.parameters.data());
             if (p.fog_color.update(fog.color)) glUniform3fv(p.fog_color.location, 1, fog.color.data());
-            // A table entry covers 32 rendered pixels.
-            const float center = fog.center / target.divisor;
-            std::array<float, 10> table;
-            for (int i = 0; i < 10; ++i) table[i] = fog.table[std::min((i + 1) * target.divisor - 1, 9)];
-            if (p.fog_center.update({{center}})) glUniform1f(p.fog_center.location, center);
-            if (p.fog_table.update(table)) glUniform1fv(p.fog_table.location, 10, table.data());
+            if (fast_fog_skips(p.plan->fog) && p.fog_start.update({{fog_start(fog)}})) glUniform1f(p.fog_start.location, p.fog_start.value[0]);
         }
         if (changes & coordinate_scales) for (unsigned i = 0; i < 16; ++i) if (p.scales[i].update(s.coordinate_scale[i]))
             glUniform2f(p.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
@@ -3517,7 +3527,7 @@ struct GlesDirect::Impl {
         });
         fixed_state(depth, tile.framebuffer);
         const Program* program = nullptr;
-        GLuint bound_vao = vao;
+        GLuint bound_vao = vao, bound_fog = 0;
         std::uint32_t run = ~0u, state = ~0u;
         Blocks bound_blocks{no_block, no_block, no_block};
         std::array<GLuint, 8> bound{}, bound_samplers{};
@@ -3576,6 +3586,10 @@ struct GlesDirect::Impl {
             const auto& entry = states[r.state];
             const DrawStateView s(seg.raster_states[entry.raster], *entry.textures, entry.tev);
             if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) { apply_raster(s, lower); pass.drawn(); }
+            if (range_fog(*r.program)) {
+                const auto buffer = fog_range_buffer(s.raster.fog);
+                if (bound_fog != buffer) { glBindBufferBase(GL_UNIFORM_BUFFER, 4, buffer); bound_fog = buffer; }
+            }
             state = r.state; raster_current = true; lower_current = lower;
             apply_uniforms(*r.program, s, r.program->uniform_chain_valid ? r.uniform_changes : 0xffff);
             r.program->uniform_chain_valid = true;
