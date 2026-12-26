@@ -44,7 +44,7 @@ cmake -S . -B build -DAURORA_STARLET_DIR="$PWD/extern/starlet" -DSTARLET_HOST=OF
 
 ### Aurora hooks (upstream)
 
-Every change is active only when `starlet_backend::enabled()` is true.
+Every change except the two for the LOD bias is active only when `starlet_backend::enabled()` is true.
 
 | Location | Change |
 |---|---|
@@ -61,13 +61,14 @@ Every change is active only when `starlet_backend::enabled()` is true.
 | `GXDispList.cpp`, `GXCallDisplayList` | `note_display_list()` names unchanged lists, which Starlet then does not hash |
 | `GXFrameBuffer.cpp`, `GXSetCopyFilter` | Writes BP `0x01`-`0x04` and `0x53`/`0x54` like the SDK. Aurora's function is empty, and zero coefficients make copies black. |
 | `GXTransform.cpp` | Uses the hardware's viewport bias of 342 instead of 340 |
+| `GXCull.cpp`, `GXSetScissorBoxOffset` | Writes the console's value. Aurora subtracts 342 where the SDK adds it. |
+| `GXTexture.cpp`, `GXInitTexObjLOD` and `GXInitTexObjLODBias` | Keeps a negative LOD bias inside its 8 bits (`3227d76`, `5179721`; fixed upstream in `26371ce`) |
+| `GDTexture.cpp`, `GDSetTexLookupMode` | The same for a negative LOD bias in display lists the game builds |
 | `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
 | `lib/gx/dl.cpp`, `optimize` | Returns nullopt, so Starlet gets the original display lists |
 
 - The bridge creates the GL context on the main thread. A thread of the bridge then owns it, draws and swaps.
 - `AURORA_STARLET_VSYNC=1` sets swap interval 1. The default is 0.
-- Aurora's `GXSetScissorBoxOffset` writes BP `0x59` with the wrong sign, which would put every draw outside the scissor. The
-  bridge corrects the value.
 - There is no texture replacement and no ImGui. Code that calls ImGui, also from RmlUi screens, must check
   `ImGui::GetCurrentContext()` first. On `3227d76` the context exists, so no check is needed, but its windows are not drawn.
 - On `3227d76`, `aurora_get_available_backends()` lists only OpenGL ES.
@@ -106,7 +107,7 @@ cmake -S . -B build -DAURORA_STARLET_DIR="$PWD/extern/starlet" -DSTARLET_HOST=OF
 ```
 
 `aurora_gx` then requires Starlet and builds the bridge from `AURORA_STARLET_DIR`. Aurora's render worker owns the GL context.
-The patch has the FIFO, `end_frame()`, shutdown, texture, display list, copy filter, viewport, `AuroraConsoleEfb` and
+The patch has the FIFO, `end_frame()`, shutdown, texture, LOD bias, display list, copy filter, viewport, `AuroraConsoleEfb` and
 `optimize` hooks from above, and also:
 
 - presents from the render worker's end-of-frame callback, `present(fbo, w, h)`;
@@ -130,6 +131,16 @@ void DCStoreRange(void* addr, u32 nBytes) { aurora_starlet_note_write(addr, nByt
 
 Aurora `3227d76` defines these functions itself (`lib/dolphin/os/OSCache.cpp`) and its patch reports the writes, so there the
 game needs no change.
+
+A game that writes a texture's mode register (BP `0x80`-`0x83`, `0xa0`-`0xa3`) itself must convert the LOD bias through `int`.
+Converting a negative float to `u8` is undefined. On AArch64 the sign bits then overwrite the register number, and the texture
+mode is lost:
+
+```cpp
+(u8)(int)(32.0f * lod_bias)
+```
+
+Dusklight needs this in `J3DGDSetTexLookupMode` (`J3DGD.cpp`).
 
 Where PC code replaced a console EFB path, take the console path when `AuroraConsoleEfb()` is true. Under Starlet:
 
@@ -265,9 +276,10 @@ Other GPUs and other Aurora games are untested.
   update masks, as in Aurora.
 - Offscreen passes. `GXCreateFrameBuffer` stands for `GXSetViewport(0, 0, w, h, 0, 1)` and `GXSetScissor(0, 0, w, h)`.
   `GXRestoreFrameBuffer` restores the frame's values.
-- Scissor offset. The fork has no `GXSetScissorBoxOffset`, so the bridge writes 171 (342 halved) to BP `0x59` at the first feed.
+- Scissor offset. The fork and `3227d76` have no `GXSetScissorBoxOffset`, so the bridge writes 171 (342 halved) to BP `0x59` at
+  the first feed.
 - Texture state. Image and TLUT addresses come from `LOAD_TEXOBJ`, because J3D display lists hold console TMEM offsets and
-  truncated pointers. A negative LOD bias is sign-extended over bits 17..23.
+  truncated pointers.
 
 ### PC texture formats
 

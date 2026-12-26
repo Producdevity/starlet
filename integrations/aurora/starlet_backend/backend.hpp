@@ -37,7 +37,7 @@ void set_frame_buffer_scale(float scale);
 // For decoding and recording drained buffers.
 std::uint64_t feed_microseconds();
 // Upstream tree, main thread, from Aurora's SDL event loop. True hides the event from the game.
-bool overlay_event(const union SDL_Event& event);
+bool overlay_event(union SDL_Event& event);
 // Upstream tree with AURORA_ENABLE_RMLUI. Null when the bridge is off.
 Rml::RenderInterface* rmlui_interface();
 // Main thread, before end_frame: draws the context over the next presented frame in this window rectangle (pixels from

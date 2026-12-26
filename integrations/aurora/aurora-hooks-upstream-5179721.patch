@@ -1,7 +1,7 @@
 From b53f4e9ea870875bc491464dfcbbf7a030ebee6a Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 14:52:49 +0100
-Subject: [PATCH 1/4] Add an AURORA_RENDERER=starlet path without Dawn
+Subject: [PATCH 1/5] Add an AURORA_RENDERER=starlet path without Dawn
 
 With AURORA_STARLET_DIR set, AURORA_RENDERER=starlet makes Aurora create
 its SDL3 window with SDL_WINDOW_OPENGL and OpenGL ES 3.1 attributes,
@@ -451,10 +451,10 @@ index cf84de3..239d0e4 100644
 2.56.0
 
 
-From 9a21d71239ec214d55f51b14e8642a570b796831 Mon Sep 17 00:00:00 2001
+From d832ad32cdf67c42f85bcbdbceee4b680f30aed2 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 21:24:53 +0100
-Subject: [PATCH 2/4] Offer SDL events to the Starlet overlay and build it when
+Subject: [PATCH 2/5] Offer SDL events to the Starlet overlay and build it when
  STARLET_OVERLAY_DIR is set
 
 ---
@@ -494,7 +494,7 @@ index cec887b..5bd3ee6 100644
      set(AURORA_STARLET_BRIDGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/starlet_stub")
  endif ()
 diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
-index 227e0e5..007afbf 100644
+index 227e0e5..feb7b98 100644
 --- a/lib/starlet_stub/starlet_backend/backend.hpp
 +++ b/lib/starlet_stub/starlet_backend/backend.hpp
 @@ -3,6 +3,8 @@
@@ -510,7 +510,7 @@ index 227e0e5..007afbf 100644
  inline void shutdown() {}
  inline const void* texture_data(const void* data, std::size_t) { return data; }
  inline void note_display_list(const void*, std::size_t) {}
-+inline bool overlay_event(const union SDL_Event&) { return false; }
++inline bool overlay_event(union SDL_Event&) { return false; }
  } // namespace aurora::starlet_backend
 diff --git a/lib/window.cpp b/lib/window.cpp
 index 239d0e4..e19cd67 100644
@@ -530,10 +530,10 @@ index 239d0e4..e19cd67 100644
 2.56.0
 
 
-From 3b0c2d0523c5fbb7cd2b0c549825941ac991426d Mon Sep 17 00:00:00 2001
+From f730747ab565d6bfdadc402737ac0d318b6a1b40 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Fri, 27 Nov 2026 00:05:24 +0100
-Subject: [PATCH 3/4] Draw RmlUi through the Starlet bridge under
+Subject: [PATCH 3/5] Draw RmlUi through the Starlet bridge under
  AURORA_RENDERER=starlet
 
 ---
@@ -668,7 +668,7 @@ index 22c31d4..1a30c99 100644
  
  } // namespace aurora::rmlui
 diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
-index 007afbf..b3bb3e6 100644
+index feb7b98..d01fc04 100644
 --- a/lib/starlet_stub/starlet_backend/backend.hpp
 +++ b/lib/starlet_stub/starlet_backend/backend.hpp
 @@ -4,6 +4,10 @@
@@ -685,7 +685,7 @@ index 007afbf..b3bb3e6 100644
 @@ -16,4 +20,6 @@ inline void shutdown() {}
  inline const void* texture_data(const void* data, std::size_t) { return data; }
  inline void note_display_list(const void*, std::size_t) {}
- inline bool overlay_event(const union SDL_Event&) { return false; }
+ inline bool overlay_event(union SDL_Event&) { return false; }
 +inline Rml::RenderInterface* rmlui_interface() { return nullptr; }
 +inline void rmlui_record(Rml::Context&, int, int, int, int) {}
  } // namespace aurora::starlet_backend
@@ -693,10 +693,10 @@ index 007afbf..b3bb3e6 100644
 2.56.0
 
 
-From 088fd03cf513e0e80d2199ff1518d20726b905e0 Mon Sep 17 00:00:00 2001
+From 2b474a9b0c264d12e8f91138c4c59385d3ba129d Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Sat, 5 Dec 2026 01:12:53 +0100
-Subject: [PATCH 4/4] Report the console EFB model to game code
+Subject: [PATCH 4/5] Report the console EFB model to game code
 
 AuroraConsoleEfb() is true under AURORA_RENDERER=starlet, which reproduces the console EFB: game code takes its console EFB and copy paths, and dl::optimize leaves display lists unchanged for Starlet to decode.
 ---
@@ -777,4 +777,81 @@ index eb5b137..2d1a815 100644
    out.reserve(size);
 -- 
 2.56.0
+
+
+From a0d67a1d16e05af34a65c69e3719e2ae49c8b1e4 Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Sat, 26 Dec 2026 02:41:45 +0100
+Subject: [PATCH 5/5] Write the console's scissor box offset and LOD bias
+
+Aurora encodes the scissor box offset as (offset - 342) >> 1, the SDK as
+(offset + 342) >> 1. Starlet reads the console's value. Converting a
+negative LOD bias to u8 is undefined; upstream fixed GXTexture.cpp in 26371ce.
+---
+ lib/dolphin/gd/GDTexture.cpp | 2 +-
+ lib/dolphin/gx/GXCull.cpp    | 7 +++++--
+ lib/dolphin/gx/GXTexture.cpp | 4 ++--
+ 3 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/lib/dolphin/gd/GDTexture.cpp b/lib/dolphin/gd/GDTexture.cpp
+index c3c1a6c..7fed545 100644
+--- a/lib/dolphin/gd/GDTexture.cpp
++++ b/lib/dolphin/gd/GDTexture.cpp
+@@ -16,7 +16,7 @@ void GDSetTexLookupMode(GXTexMapID id, GXTexWrapMode wrap_s,
+                         GXTexFilter mag_filt, f32 min_lod, f32 max_lod,
+                         f32 lod_bias, u8 bias_clamp, u8 do_edge_lod,
+                         GXAnisotropy max_aniso) {
+-    GDWriteBPCmd(BP_TEX_MODE0(wrap_s, wrap_t, mag_filt == TRUE, GD2HWFiltConv[min_filt], !do_edge_lod, (u8)(32.0f * lod_bias), max_aniso, bias_clamp, GDTexMode0Ids[id]));
++    GDWriteBPCmd(BP_TEX_MODE0(wrap_s, wrap_t, mag_filt == TRUE, GD2HWFiltConv[min_filt], !do_edge_lod, (u8)(int)(32.0f * lod_bias), max_aniso, bias_clamp, GDTexMode0Ids[id]));
+     GDWriteBPCmd(BP_TEX_MODE1((u8)(16.0f * min_lod), (u8)(16.0f * max_lod), GDTexMode1Ids[id]));
+ }
+ 
+diff --git a/lib/dolphin/gx/GXCull.cpp b/lib/dolphin/gx/GXCull.cpp
+index e884c51..8492ab0 100644
+--- a/lib/dolphin/gx/GXCull.cpp
++++ b/lib/dolphin/gx/GXCull.cpp
+@@ -1,5 +1,6 @@
+ #include "gx.hpp"
+ #include "__gx.h"
++#include <starlet_backend/backend.hpp>
+ 
+ extern "C" {
+ 
+@@ -24,8 +25,10 @@ void GXSetScissor(u32 left, u32 top, u32 width, u32 height) {
+ void GXSetScissorBoxOffset(s32 x, s32 y) {
+   u32 reg = 0;
+ 
+-  u32 hx = (x + static_cast<u32>(kViewOffset)) >> 1;
+-  u32 hy = (y + static_cast<u32>(kViewOffset)) >> 1;
++  // The SDK adds 342, as Starlet expects. Aurora's bp_scissor expects it subtracted.
++  const u32 bias = static_cast<u32>(aurora::starlet_backend::enabled() ? 342 : kViewOffset);
++  u32 hx = (x + bias) >> 1;
++  u32 hy = (y + bias) >> 1;
+   SET_REG_FIELD(0, reg, 10, 0, hx);
+   SET_REG_FIELD(0, reg, 10, 10, hy);
+   SET_REG_FIELD(0, reg, 8, 24, 0x59);
+diff --git a/lib/dolphin/gx/GXTexture.cpp b/lib/dolphin/gx/GXTexture.cpp
+index 58d4081..ae96c4a 100644
+--- a/lib/dolphin/gx/GXTexture.cpp
++++ b/lib/dolphin/gx/GXTexture.cpp
+@@ -128,7 +128,7 @@ void GXInitTexObjLOD(GXTexObj* obj_, GXTexFilter minFilt, GXTexFilter magFilt, f
+                      float lodBias, GXBool biasClamp, GXBool doEdgeLod, GXAnisotropy maxAniso) {
+   auto* obj = reinterpret_cast<GXTexObj_*>(obj_);
+   const float clampedBias = std::clamp(lodBias, -4.0f, 3.99f);
+-  const auto lbias = static_cast<u8>(32.0f * clampedBias);
++  const auto lbias = static_cast<u8>(static_cast<int>(32.0f * clampedBias));
+   SET_REG_FIELD(0, obj->mode0, 8, 9, lbias);
+   SET_REG_FIELD(0, obj->mode0, 1, 4, magFilt == GX_LINEAR ? 1 : 0);
+   SET_REG_FIELD(0, obj->mode0, 3, 5, GX2HWFiltConv[minFilt]);
+@@ -182,7 +182,7 @@ void GXInitTexObjMinLOD(GXTexObj* obj_, float minLod) {
+ void GXInitTexObjLODBias(GXTexObj* obj_, float lodBias) {
+   auto* obj = reinterpret_cast<GXTexObj_*>(obj_);
+   const float clampedBias = std::clamp(lodBias, -4.0f, 3.99f);
+-  const auto lbias = static_cast<u8>(32.0f * clampedBias);
++  const auto lbias = static_cast<u8>(static_cast<int>(32.0f * clampedBias));
+   SET_REG_FIELD(0, obj->mode0, 8, 9, lbias);
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
 

@@ -195,7 +195,7 @@ bool add_option(const aurora_starlet_option& option) {
   return true;
 }
 
-bool event(const SDL_Event& e) {
+bool event(SDL_Event& e) {
   if (!g_ready.load()) {
     return false;
   }
@@ -212,7 +212,7 @@ bool event(const SDL_Event& e) {
       return true;
     }
     // Aurora's process_event reads the event next. "Face buttons" rewrites it here.
-    spo_map_sdl3_event(const_cast<SDL_Event*>(&e));
+    spo_map_sdl3_event(&e);
     return false;
   case SDL_EVENT_GAMEPAD_AXIS_MOTION:
     if (e.gaxis.axis >= kAxes.size()) {
@@ -248,7 +248,7 @@ void shutdown() {
 #else
 namespace aurora::starlet_backend::overlay {
 void frame(int, int) {}
-bool event(const SDL_Event&) { return false; }
+bool event(SDL_Event&) { return false; }
 void shutdown() {}
 bool add_option(const aurora_starlet_option&) { return false; }
 } // namespace aurora::starlet_backend::overlay

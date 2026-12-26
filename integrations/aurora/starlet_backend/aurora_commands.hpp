@@ -17,8 +17,6 @@
 
 namespace aurora::starlet_backend::commands {
 
-constexpr bool upstream = STARLET_AURORA_UPSTREAM != 0;
-
 struct Fixed {
   std::uint16_t id;
   std::uint8_t payload;

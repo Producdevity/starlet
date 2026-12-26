@@ -35,7 +35,7 @@ public:
 
 struct StreamStats {
   std::uint64_t aurora_commands = 0, copies = 0, expanded_draws = 0, decoder_feeds = 0, drains = 0;
-  std::uint64_t ignored = 0, unmapped = 0, repaired = 0, failed_copies = 0, clears = 0;
+  std::uint64_t ignored = 0, unmapped = 0, failed_copies = 0, clears = 0;
 };
 
 // Translates Aurora's GX commands into the hardware stream Starlet decodes. Copies and offscreen passes go to the EFB

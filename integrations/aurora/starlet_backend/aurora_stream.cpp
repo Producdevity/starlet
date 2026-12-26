@@ -195,9 +195,6 @@ void AuroraStream::configure(starlet::gx::Limits& limits) {
     limits.host_opcodes.set(op);
   }
   limits.filtered_bp.set(0x52);
-  if (commands::upstream) {
-    limits.filtered_bp.set(0x59);
-  }
   // J3D's display lists still write TMEM offsets and truncated pointers, so TLUT loads replay when LOAD_TLUT arrives
   // and addresses come from LOAD_TEXOBJ.
   limits.dropped_bp.set(0x64);
@@ -205,10 +202,6 @@ void AuroraStream::configure(starlet::gx::Limits& limits) {
   for (unsigned i = 0; i < 8; ++i) {
     limits.dropped_bp.set(0x94 + i);
     limits.dropped_bp.set(0xb4 + i);
-  }
-  for (unsigned i = 0; i < 4; ++i) {
-    limits.filtered_bp.set(0x80 + i);
-    limits.filtered_bp.set(0xa0 + i);
   }
 }
 
@@ -218,7 +211,7 @@ void AuroraStream::feed(const std::uint8_t* data, std::size_t size) {
   }
   if (!initialized_) {
     initialized_ = true;
-    // The GLES fork never writes BP 0x59. The console's field for offset 0 is 342 halved, as GXSetScissor and
+    // The GLES fork and 3227d76 never write BP 0x59. The console's field for offset 0 is 342 halved, as GXSetScissor and
     // GXSetViewport add it.
     write_bp(0x59000000u | 171u << 10 | 171u);
   }
@@ -285,29 +278,12 @@ bool AuroraStream::host_command(starlet::gx::ByteView input, std::size_t& consum
   return ok;
 }
 
-bool AuroraStream::filter_bp(std::uint8_t address, std::uint32_t& value) {
-  if (address == 0x59) {
-    // Upstream Aurora encodes each half as (offset - 342) >> 1 in ten bits, the console as (offset + 342) >> 1.
-    const auto console_field = [](std::uint32_t field) {
-      const int half = static_cast<int>(field & 0x3ff);
-      return static_cast<std::uint32_t>((half >= 512 ? half - 1024 : half) + 342) & 0x3ff;
-    };
-    value = (value & ~0xfffffu) | console_field(value) | console_field(value >> 10) << 10;
-    return true;
+bool AuroraStream::filter_bp(std::uint8_t, std::uint32_t& value) {
+  // Bit 14 selects a display copy, which is not planned because the frame is presented from the EFB.
+  if (!(value & 0x4000)) {
+    copy_texture(value);
   }
-  if (address == 0x52) {
-    // Bit 14 selects a display copy, which is not planned because the frame is presented from the EFB.
-    if (!(value & 0x4000)) {
-      copy_texture(value);
-    }
-    return false;
-  }
-  if ((value >> 17) == 0x7f) {
-    // The PC build does not truncate a negative LOD bias to the console's 8-bit field.
-    value &= 0x1ffff;
-    ++stats_.repaired;
-  }
-  return true;
+  return false;
 }
 
 bool AuroraStream::aurora_command(std::size_t& pos) {

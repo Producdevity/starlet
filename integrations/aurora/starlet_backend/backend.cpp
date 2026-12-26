@@ -339,9 +339,9 @@ struct Backend {
              (s.drains - last_stream.drains) / n);
     last_stream = s;
     last_direct = d; last_frames = frames; last_feed_us = feed_us; last_gl_us = gl_us; last_draws = sink.draws;
-    Log.info("[starlet] totals: frames={} rejected={} copies={} expanded={} ignored={} unmapped={} repaired={} "
+    Log.info("[starlet] totals: frames={} rejected={} copies={} expanded={} ignored={} unmapped={} "
              "failed_copies={} texture_snapshots={} ({} KB, {} overflows, {} notes, {} loads, {} kept) shaders={}{}",
-             frames, failures.total(), s.copies, s.expanded_draws, s.ignored, s.unmapped, s.repaired, s.failed_copies,
+             frames, failures.total(), s.copies, s.expanded_draws, s.ignored, s.unmapped, s.failed_copies,
              texture_writes().copies, texture_writes().copied_bytes / 1024, texture_writes().overflows,
              texture_writes().notes, texture_writes().loads, texture_writes().hits, r.shader_compiles, failures.summary());
     Log.info("[starlet] unreported writes: {}; in kept textures: {}", renderer->unreported_writes().describe(8),
@@ -851,7 +851,7 @@ void shutdown() {
 }
 
 #if STARLET_AURORA_UPSTREAM
-bool overlay_event(const SDL_Event& event) { return overlay::event(event); }
+bool overlay_event(SDL_Event& event) { return overlay::event(event); }
 #endif
 
 void note_write(const void* pointer, std::size_t size) {
