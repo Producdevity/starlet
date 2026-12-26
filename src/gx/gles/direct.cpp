@@ -1227,7 +1227,7 @@ struct GlesDirect::Impl {
         p.fog.location = location("uGxFog");
         p.fog_color.location = location("uGxFogColor");
         p.fog_start.location = location("uGxFogStart");
-        p.alpha.location = location("uGxTevAlphaRef");
+        p.alpha.location = location(p.plan->fast && alpha_test_minimum(p.plan->tev, {}) ? "uGxTevAlphaMinimum" : "uGxTevAlphaRef");
         p.pixel.location = location("uGxPixel");
         p.z_bias.location = location("uGxZBias");
         for (unsigned i = 0; i < 8; ++i) glUniform1i(location("uGxTexture" + std::to_string(i)), i);
@@ -3372,7 +3372,10 @@ struct GlesDirect::Impl {
             if (p.registers[i].update(r)) glUniform4f(p.registers[i].location, r[0] / 255.0f, r[1] / 255.0f, r[2] / 255.0f, r[3] / 255.0f);
             if (p.konst[i].update(k)) glUniform4f(p.konst[i].location, k[0] / 255.0f, k[1] / 255.0f, k[2] / 255.0f, k[3] / 255.0f);
         }
-        if ((changes & alpha_reference) && p.alpha.update(s.tev.alpha_reference)) glUniform2i(p.alpha.location, s.tev.alpha_reference[0], s.tev.alpha_reference[1]);
+        if ((changes & alpha_reference) && p.alpha.update(s.tev.alpha_reference)) {
+            if (const auto minimum = alpha_test_minimum(p.plan->tev, s.tev.alpha_reference)) glUniform1f(p.alpha.location, (float(*minimum) - 0.5f) / 255.0f);
+            else glUniform2i(p.alpha.location, s.tev.alpha_reference[0], s.tev.alpha_reference[1]);
+        }
         if ((changes & z_bias) && p.plan->z_texture.op && p.z_bias.update({{s.tev.z_texture_bias}})) glUniform1ui(p.z_bias.location, s.tev.z_texture_bias);
         if ((changes & constant_alpha) && p.plan->constant_alpha && p.constant_alpha.update(s.constant_alpha))
             glUniform3f(p.constant_alpha.location, s.constant_alpha[0], s.constant_alpha[1], s.constant_alpha[2]);

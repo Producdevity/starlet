@@ -117,6 +117,22 @@ bool fast_alpha_test(const TevPipeline& tev) {
              tev.alpha_logic == TevAlphaLogic::and_);
 }
 
+std::optional<unsigned> alpha_test_minimum(const TevPipeline& tev, const std::array<std::uint8_t, 2>& reference) {
+    const bool first = tev.alpha_compare[0] == TevCompare::always, second = tev.alpha_compare[1] == TevCompare::always;
+    if (tev.alpha_logic == TevAlphaLogic::or_ ? first || second : first && second) return {};
+    std::array<unsigned, 2> minimum{};
+    for (unsigned i = 0; i < 2; ++i) switch (tev.alpha_compare[i]) {
+        case TevCompare::always: minimum[i] = 0; break;
+        case TevCompare::greater_equal: minimum[i] = reference[i]; break;
+        case TevCompare::greater: minimum[i] = reference[i] + 1u; break;
+        case TevCompare::never: minimum[i] = 256; break;
+        default: return {};
+    }
+    if (tev.alpha_logic == TevAlphaLogic::and_) return std::max(minimum[0], minimum[1]);
+    if (tev.alpha_logic == TevAlphaLogic::or_) return std::min(minimum[0], minimum[1]);
+    return {};
+}
+
 std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot& indirect, std::uint8_t maps,
                                  bool early_depth, bool constant_alpha, bool batched, std::uint8_t affine,
                                  std::uint8_t fog, std::uint8_t wide_registers, const ZTextureProgram& z_texture,
@@ -141,6 +157,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     else f << "uniform vec4 uGxTevRegisters[4];\n";
     f << "uniform vec4 uGxTevKonst[4];\nuniform highp ivec2 uGxTevAlphaRef;\n"
          "uniform highp vec2 uGxCoordinateScale[16];\n";
+    const bool test = fast_alpha_test(tev), minimum = test && alpha_test_minimum(tev, {});
+    if (minimum) f << "uniform float uGxTevAlphaMinimum;\n";
     if (biased_maps) f << "uniform float uGxSamplerBias[8];\n";
     if (constant_alpha) f << "uniform vec3 uGxConstantAlpha;\n";
     const unsigned fog_type = fog & 7;
@@ -264,14 +282,15 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
         low_current[code(ce.destination)] = low_current[code(ae.destination)] = false;
     }
     const char* logic[] = {" && ", " || ", " != ", " == "};
-    const bool test = fast_alpha_test(tev);
     // GX outputs the registers the last stage wrote.
     const auto& last = tev.stages[tev.stage_count - 1];
     const unsigned rgb = code(last.color.destination), alpha = code(last.alpha.destination);
     const auto output = [&](unsigned reg, bool unit) { return unit ? "r" + std::to_string(reg) : "gxLow8(r" + std::to_string(reg) + ")"; };
     if (rgb == alpha) f << "    vec4 color=" << output(rgb, unit_color[rgb] && unit_alpha[rgb]) << ";\n";
     else f << "    vec4 color=vec4(" << output(rgb, unit_color[rgb]) << ".rgb," << output(alpha, unit_alpha[alpha]) << ".a);\n";
-    if (test)
+    if (minimum && zero_alpha) f << "    color.a*=step(uGxTevAlphaMinimum,color.a);\n";
+    else if (minimum) f << "    if (color.a<uGxTevAlphaMinimum) discard;\n";
+    else if (test)
         f << "    int alpha=int(color.a*255.0+0.5);\n    if (!(" << alpha_test(tev.alpha_compare[0], 0) << logic[code(tev.alpha_logic)]
           << alpha_test(tev.alpha_compare[1], 1) << ")) " << (zero_alpha ? "color.a=0.0" : "discard") << ";\n";
     if (constant_alpha) f << "    float blendAlpha=color.a;\n    color.a=uGxConstantAlpha.y>0.5?blendAlpha:uGxConstantAlpha.x;\n";

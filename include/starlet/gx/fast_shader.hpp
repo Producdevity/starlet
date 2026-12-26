@@ -3,6 +3,8 @@
 #include "starlet/gx/depth.hpp"
 #include "starlet/gx/indirect.hpp"
 
+#include <array>
+#include <optional>
 #include <string>
 
 namespace starlet::gx {
@@ -25,5 +27,9 @@ FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z);
 // Whether the shader skips fog up to uGxFogStart (fog_start). Without range adjustment the branch costs more than it saves.
 bool fast_fog_skips(std::uint8_t fog);
 bool fast_alpha_test(const TevPipeline&);
+// For alpha tests that only ask for a minimum: that alpha, 256 if none passes. No value if they always pass. Whether it
+// has a value depends on the pipeline alone; the shader then reads uGxTevAlphaMinimum, half a step below it, instead of
+// uGxTevAlphaRef.
+std::optional<unsigned> alpha_test_minimum(const TevPipeline&, const std::array<std::uint8_t, 2>& reference);
 
 } // namespace starlet::gx

@@ -1,5 +1,6 @@
 #include "starlet/gx/tev.hpp"
 #include "starlet/gx/decoder.hpp"
+#include "starlet/gx/fast_shader.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -376,6 +377,29 @@ void disabled_lookup_constant() {
     unused.disabled_texture = 7;
     require(!generate_tev_shader(unused, model), "only 0 and 255 are disabled-lookup values");
 }
+void alpha_test_minimums() {
+    const auto passes = [](TevCompare op, unsigned alpha, unsigned reference) {
+        const auto bits = static_cast<unsigned>(op);
+        return alpha < reference ? (bits & 1) != 0 : alpha == reference ? (bits & 2) != 0 : (bits & 4) != 0;
+    };
+    unsigned found = 0;
+    for (unsigned c0 = 0; c0 < 8; ++c0) for (unsigned c1 = 0; c1 < 8; ++c1) for (unsigned logic = 0; logic < 4; ++logic) {
+        TevPipeline p; p.stage_count = 1;
+        p.alpha_compare = {{static_cast<TevCompare>(c0), static_cast<TevCompare>(c1)}};
+        p.alpha_logic = static_cast<TevAlphaLogic>(logic);
+        for (const std::array<std::uint8_t, 2> reference : {std::array<std::uint8_t, 2>{{0, 0}}, {{0, 255}}, {{255, 1}}, {{128, 127}}}) {
+            const auto minimum = alpha_test_minimum(p, reference);
+            require(bool(minimum) == bool(alpha_test_minimum(p, {})), "the form does not depend on the references");
+            if (!minimum) continue;
+            ++found;
+            for (unsigned alpha = 0; alpha < 256; ++alpha) {
+                const bool a = passes(p.alpha_compare[0], alpha, reference[0]), b = passes(p.alpha_compare[1], alpha, reference[1]);
+                require((alpha >= *minimum) == (p.alpha_logic == TevAlphaLogic::and_ ? a && b : a || b), "the minimum decides as both comparisons");
+            }
+        }
+    }
+    require(found == (15 + 9) * 4, "never, greater, greater or equal and always have a minimum unless they always pass");
+}
 void generated_shader_contract() {
     for(const auto& c:shader_cases()) {
         const auto a=generate_tev_shader(c.pipeline,model),b=generate_tev_shader(c.pipeline,model);
@@ -388,7 +412,7 @@ void generated_shader_contract() {
 }
 int main(int argc,char** argv) {
     try {
-        decode_capture_and_keys();z_texture_stages();konst_selector_decode();every_selector_and_swaps();arithmetic_candidate();comparisons_and_stage_order();alpha_tests_and_errors();disabled_lookup_constant();generated_shader_contract();
+        decode_capture_and_keys();z_texture_stages();konst_selector_decode();every_selector_and_swaps();arithmetic_candidate();comparisons_and_stage_order();alpha_tests_and_errors();disabled_lookup_constant();alpha_test_minimums();generated_shader_contract();
         if(argc==3 && std::string(argv[1])=="--emit-shaders")emit_cases(argv[2]);
         else require(argc==1,"usage: starlet_gx_tev_tests [--emit-shaders directory]");
         std::cout<<"GX TEV tests passed (fixed8_candidate_v1; original-GX precision unverified)\n";

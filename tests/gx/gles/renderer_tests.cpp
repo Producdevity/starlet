@@ -2459,6 +2459,18 @@ std::string last_batched_fragment(std::size_t sources, bool vertex = false) {
             found = fake::shader_sources[i];
     return found;
 }
+void direct_alpha_minimum_uniform() {
+    fake::track_uniforms = true;
+    GlesRenderer renderer(batching_limits()); Fixture f;
+    for (unsigned reference : {0u, 16u}) {
+        f.bp(0xf3, (4u << 16) | (7u << 19) | reference);
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory); renderer.wait_until_idle();
+        const auto location = fake::uniform_locations.find({fake::current_program, "uGxTevAlphaMinimum"});
+        check(location != fake::uniform_locations.end() && fake::uniform_values[location->second][0] == (float(reference) + 0.5f) / 255.0f,
+              "alpha greater than the reference passes from half a step above it");
+    }
+    fake::track_uniforms = false;
+}
 void direct_batched_zero_alpha() {
     GlesRenderer renderer(batching_limits()); Fixture f;
     const auto draw = [&] { renderer.draw_direct(f.decoder.state(), f.command(), f.memory); };
@@ -2468,7 +2480,7 @@ void direct_batched_zero_alpha() {
     auto s = renderer.stats().direct;
     auto fragment = last_batched_fragment(sources);
     check(s.zero_alpha_draws == 2 && s.batched_draws == 2 && s.submissions == 1, "alpha-tested source-alpha draws batch with zero alpha");
-    check(fragment.find(")) color.a=0.0;") != std::string::npos && fragment.find("discard") == std::string::npos,
+    check(fragment.find("color.a*=step(uGxTevAlphaMinimum,color.a);") != std::string::npos && fragment.find("discard") == std::string::npos,
           "their alpha test keeps failing fragments with alpha 0 instead of discarding them");
     f.bp(0x41, 0xf429); // Destination factor one.
     draw(); renderer.wait_until_idle();
@@ -2480,7 +2492,7 @@ void direct_batched_zero_alpha() {
         const auto after = renderer.stats().direct;
         fragment = last_batched_fragment(sources);
         check(after.batched_draws == before.batched_draws + 1 && after.zero_alpha_draws == before.zero_alpha_draws &&
-              (fragment.empty() || fragment.find(")) discard;") != std::string::npos), message);
+              (fragment.empty() || fragment.find("uGxTevAlphaMinimum) discard;") != std::string::npos), message);
     };
     f.bp(0x41, 0xf4a9); f.bp(0x40, 0x17); // Depth tested and written.
     discards("a depth-writing draw discards");
@@ -2533,7 +2545,7 @@ void direct_batched_vertex_fog() {
     draw(); renderer.wait_until_idle();
     fragment = last_batched_fragment(sources);
     check(renderer.stats().direct.vertex_fog_draws == s.vertex_fog_draws + 1 && renderer.stats().direct.zero_alpha_draws == 1 &&
-          has(fragment, "gx_fog") && has(fragment, "color.a=0.0"), "vertex fog and zero alpha combine");
+          has(fragment, "gx_fog") && has(fragment, "color.a*=step("), "vertex fog and zero alpha combine");
 
     GlesRenderer plain(batching_limits()); Fixture g; g.bp(0xf1, 4u << 21);
     plain.draw_direct(g.decoder.state(), g.command(), g.memory); plain.wait_until_idle();
@@ -3750,7 +3762,7 @@ int main() {
         state_equality_ignores_padding();
         direct_full_matrix_block();
         direct_lines_with_vertex_matrices();
-        direct_batched_zero_alpha();
+        direct_alpha_minimum_uniform(); direct_batched_zero_alpha();
         direct_batched_vertex_fog();
         direct_clip_culling();
         direct_guard_band_discard();
