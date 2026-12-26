@@ -243,7 +243,10 @@ them, which differs from the console.
 
 `start_gpu` observes `starlet::os::before_dma_read` and `before_dma_write`. A transfer whose range holds a copy that is only on
 the GPU (`Renderer::resident_in`) waits for the commands queued before it. A read then gets the copy's bytes; a write drops the
-copy. Other transfers do not wait.
+copy. Other transfers do not wait. A write also drops the copies that queued commands still make in its range, once the GPU
+thread has run them. Until then such a copy can still write to memory, as on the console.
+
+A game that frees memory and fills it with the CPU can report it with `before_dma_write` when it frees it.
 
 Callers must not hold a lock that the GPU or GL threads take. Work handed to the GPU thread allocates from the host, because the
 game's heap can be gone during a transfer.

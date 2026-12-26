@@ -243,6 +243,8 @@ struct Job {
     std::vector<std::uint8_t> bytes;
     std::size_t used = 0;
     std::function<void()> call;
+    // Reported writes, in the order of the commands around them.
+    std::vector<std::pair<const void*, std::size_t>> writes;
 };
 
 // A fresh command buffer costs the guest an allocation and a clear.
@@ -323,6 +325,23 @@ public:
         jobs_.push_back(std::move(job));
         ++posted_;
         wake_.notify_one();
+    }
+    // Drops the copies the queued commands make in the range. False when none are queued.
+    bool queue_write(const void* data, std::size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (completed_ >= posted_) return false;
+        const std::pair<const void*, std::size_t> range{data, bytes};
+        if (!jobs_.empty() && !jobs_.back().writes.empty()) {
+            auto& writes = jobs_.back().writes;
+            if (writes.back() != range) writes.push_back(range);
+            return true;
+        }
+        Job job;
+        job.writes.push_back(range);
+        jobs_.push_back(std::move(job));
+        ++posted_;
+        wake_.notify_one();
+        return true;
     }
     // The audio DMA's interrupt cannot wait for the whole drain.
     void drain() {
@@ -637,6 +656,8 @@ private:
             } catch (const std::exception& error) {
                 report(std::string("GX call failed: ") + error.what());
             }
+            for (const auto& w : job.writes)
+                if (resident_in(w.first, w.second)) before_dma(w.first, w.second, true);
             pump();
             std::lock_guard<std::mutex> lock(mutex_);
             ++completed_;
@@ -845,8 +866,14 @@ std::string last_failure;
 // Any thread. The GPU and GL threads never wait for a guest or DMA thread, so the wait ends.
 void note_dma(const void* data, std::size_t bytes, bool write) {
     Gpu* g = gpu.get();
-    if (!g || !bytes || !g->resident_in(data, bytes)) return;
+    if (!g || !bytes) return;
     if (g->on_thread()) return g->before_dma(data, bytes, write);
+    if (!g->resident_in(data, bytes)) {
+        if (!write) return;
+        host_allocation_scope host;
+        // With nothing queued, a copy decoded since the first check is resident now.
+        if (g->queue_write(data, bytes) || !g->resident_in(data, bytes)) return;
+    }
     gx::sync_stats::Context ctx(write ? "dma-write-wait" : "dma-read-wait");
     gpu_call([g, data, bytes, write] { g->before_dma(data, bytes, write); });
 }

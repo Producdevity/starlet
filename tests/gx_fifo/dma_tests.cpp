@@ -64,12 +64,16 @@ void bp(std::uint8_t address, std::uint32_t value) {
     GX_WRITE_U32(std::uint32_t{address} << 24 | (value & 0xffffff));
 }
 
-void copy_to(std::uint8_t* destination) {
+void queue_copy_to(std::uint8_t* destination) {
     bp(0x49, 0);
     bp(0x4a, (7u << 10) | 15u);
     bp(0x4d, 256 / 32);
     bp(0x4b, os::native_to_physical(destination) >> 5);
     bp(0x52, (2u << 15) | (6u << 4));
+    GXFlush();
+}
+void copy_to(std::uint8_t* destination) {
+    queue_copy_to(destination);
     GXDrawDone();
 }
 
@@ -220,12 +224,39 @@ int guest_main() {
     raiser.join();
     require(handled_while_waiting, "an interrupt raised while a guest thread waits for the GPU thread runs during the wait");
 
+    // The GPU thread is held in a read while the game copies to w and v and frees both; v gets a new copy afterwards.
+    auto* w = arena + (4u << 20);
+    auto* v = arena + (5u << 20);
+    copy_to(z);
+    const auto before = stats();
+    fake::hold_readbacks = true;
+    std::thread holder([z] { os::before_dma_read(z, copy_bytes); });
+    while (!fake::readback_held) std::this_thread::yield();
+    queue_copy_to(w);
+    queue_copy_to(v);
+    require(!renderer->resident_in(w, copy_bytes), "a queued copy is not resident yet");
+    os::before_dma_write(w, copy_bytes);
+    os::before_dma_write(v, copy_bytes);
+    require(fake::readback_held, "a write over a queued copy does not wait");
+    std::memset(w, 0x33, copy_bytes);
+    queue_copy_to(v);
+    fake::hold_readbacks = false;
+    holder.join();
+    GXDrawDone();
+    require(!renderer->resident_in(w, copy_bytes) && renderer->resident_in(v, copy_bytes) &&
+                stats().dma_overwritten == before.dma_overwritten + 2,
+            "a write drops the copies queued before it and keeps a later one");
+    aram_dma(ARQ_TYPE_MRAM_TO_ARAM, physical(w), 0x800000, copy_bytes);
+    require(all(aram + 0x800000, copy_bytes, 0x33) && stats().materialized == before.materialized + 1,
+            "the dropped copy never reaches memory");
+    const auto overwritten = stats().dma_overwritten;
+
     os::set_game_heap(gone_heap());
     copy_to(z);
     heap_gone = true;
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(z), copy_bytes);
     heap_gone = false;
-    require(game_allocations == 0 && stats().dma_overwritten == 5 && !renderer->resident_in(z, copy_bytes),
+    require(game_allocations == 0 && stats().dma_overwritten == overwritten + 1 && !renderer->resident_in(z, copy_bytes),
             "a transfer over a resident copy allocates nothing from the game's heap");
     require(gx_fifo::gpu_failure()[0] == 0, "no command stream failure");
     return 0;
