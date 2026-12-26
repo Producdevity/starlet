@@ -8,6 +8,7 @@
 #include "named_memory.hpp"
 #include "overlay.hpp"
 #include "rmlui.hpp"
+#include "task_thread.hpp"
 #include "texture_writes.hpp"
 
 #include "aurora_host.hpp"
@@ -33,10 +34,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <exception>
 #include <filesystem>
-#include <future>
 #include <functional>
 #include <map>
 #include <memory>
@@ -256,12 +255,10 @@ TextureWrites& texture_writes() {
   return writes;
 }
 
-// The main thread's part of a report.
 struct MainReport {
   double seconds;
   TextureWriteStats writes;
   std::string unreported;
-  // With the decode thread, since the start.
   bool pipelined = false;
   std::chrono::steady_clock::duration compare{}, wait{};
   std::uint64_t compared_bytes = 0, copied_bytes = 0;
@@ -287,7 +284,7 @@ struct Backend {
   std::atomic<std::uint64_t> feed_us{0};
   starlet::gx::GlesDirectStats last_direct;
   std::uint64_t last_frames = 0, last_feed_us = 0, last_gl_us = 0, last_draws = 0;
-  std::chrono::steady_clock::time_point last_report = std::chrono::steady_clock::now(); // Main thread's.
+  std::chrono::steady_clock::time_point last_report = std::chrono::steady_clock::now();
 
   Backend(starlet::gx::EfbLayout layout, int width, std::unique_ptr<starlet::gx::GlesRenderer> created)
   : efb(layout)
@@ -395,101 +392,12 @@ std::atomic<int> render_divisor{1};
 std::once_flag created;
 
 #if STARLET_AURORA_UPSTREAM
-// Runs tasks in order on a thread of its own.
-class TaskThread {
-public:
-  ~TaskThread() { stop(); }
-
-  // False when begin, which runs on the thread first, fails.
-  bool start(std::function<bool()> begin, std::function<void()> end) {
-    std::promise<bool> ready;
-    auto result = ready.get_future();
-    thread_ = std::thread([this, begin = std::move(begin), end = std::move(end), &ready] {
-      const bool begun = begin();
-      ready.set_value(begun);
-      if (begun) {
-        loop();
-        end();
-      }
-    });
-    if (!result.get()) {
-      thread_.join();
-      return false;
-    }
-    return true;
-  }
-
-  void post(std::function<void()> task) {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      tasks_.push_back(std::move(task));
-    }
-    ready_.notify_one();
-  }
-
-  void run(std::function<void()> task) {
-    std::promise<void> done;
-    post([&] {
-      task();
-      done.set_value();
-    });
-    done.get_future().get();
-  }
-
-  void wait_idle() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    idle_.wait(lock, [this] { return tasks_.empty() && !running_; });
-  }
-
-  void stop() {
-    if (!thread_.joinable()) {
-      return;
-    }
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stopping_ = true;
-    }
-    ready_.notify_one();
-    thread_.join();
-  }
-
-private:
-  void loop() {
-    for (;;) {
-      std::function<void()> task;
-      {
-        std::unique_lock<std::mutex> lock(mutex_);
-        running_ = false;
-        if (tasks_.empty()) {
-          idle_.notify_all();
-        }
-        ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
-        if (tasks_.empty()) {
-          return;
-        }
-        task = std::move(tasks_.front());
-        tasks_.pop_front();
-        running_ = true;
-      }
-      try {
-        task();
-      } catch (const std::exception& e) {
-        Log.error("Starlet task failed: {}", e.what());
-      }
-    }
-  }
-
-  std::thread thread_;
-  std::mutex mutex_;
-  std::condition_variable ready_, idle_;
-  std::deque<std::function<void()>> tasks_;
-  bool running_ = false, stopping_ = false;
-};
+void task_failed(const char* message) { Log.error("Starlet task failed: {}", message); }
 
 struct GlContext {
   SDL_Window* window = nullptr;
   SDL_GLContext context = nullptr;
-  TaskThread thread; // Owns the context from initialize() on; the main thread issues no GL calls.
+  TaskThread thread{task_failed}; // Owns the context from initialize() on; the main thread issues no GL calls.
   std::mutex mutex;
   std::condition_variable idle;
   unsigned presents_pending = 0; // Posted to the GL thread and not yet swapped.
@@ -630,9 +538,7 @@ Backend* backend() {
 }
 
 #if STARLET_AURORA_UPSTREAM
-// AURORA_STARLET_DECODE_THREAD=1: decodes each drained buffer beside the game's next tick, reading a mirror of the
-// memory the buffer names. "verify" waits for each decode and prints mirrored bytes that differ from memory. The
-// members belong to the main thread.
+// AURORA_STARLET_DECODE_THREAD (docs/Aurora-integration.md). The members belong to the main thread.
 struct DecodePipeline {
   static constexpr std::uint32_t fifo_capacity = 64 * 1024;
   static constexpr std::size_t most_held = 4096;
@@ -648,17 +554,17 @@ struct DecodePipeline {
   const bool verify;
   MemoryMirror mirror{[](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; }};
   std::chrono::steady_clock::duration compare{}, wait{};
-  std::vector<std::uint32_t> pointer_writes; // Where in the FIFO, not read yet.
-  // Drained register writes for the next drain. Waiting for the decoder over them would end the overlap: Dusklight
-  // drains 700 bytes of them between its game logic and its drawing.
+  std::vector<std::uint32_t> pointer_writes; // FIFO offsets.
+  // Register writes kept for the next drain: Dusklight drains some between its game logic and its drawing, and waiting
+  // for the decoder there would end the overlap.
   std::vector<std::uint8_t> held;
   // Swapped with Aurora's FIFO buffer at each drain, so malloc's.
   std::uint8_t* spare_fifo = static_cast<std::uint8_t*>(std::malloc(fifo_capacity));
   std::uint32_t spare_capacity = fifo_capacity;
-  TaskThread thread;
+  TaskThread thread{task_failed};
 };
 
-std::atomic<bool> decode_thread_on{false}; // For threads other than the main one.
+std::atomic<bool> decode_thread_on{false}; // For the disc's thread.
 
 std::unique_ptr<DecodePipeline>& pipeline() {
   static std::unique_ptr<DecodePipeline> p = [] {
@@ -671,7 +577,6 @@ std::unique_ptr<DecodePipeline>& pipeline() {
   return p;
 }
 
-// Main thread. Later buffers decode at their drain.
 void stop_pipeline(Backend* b) {
   auto& p = pipeline();
   if (!p) {
@@ -718,7 +623,6 @@ void read_pointer_writes(DecodePipeline& p) {
   p.pointer_writes.clear();
 }
 
-// Main thread, at a drain: gives the decoder this drain's memory and the FIFO's buffer.
 void hand_over(Backend& b, DecodePipeline& p) {
   const auto start = std::chrono::steady_clock::now();
   read_pointer_writes(p);
@@ -738,13 +642,11 @@ void hand_over(Backend& b, DecodePipeline& p) {
   b.memory.set_mirror(&p.mirror);
   b.memory.verify_mirror(p.verify);
   p.mirror.commit();
-  // The drain empties the FIFO's buffer once process() returns.
   std::swap(gx::fifo::detail::sBufferData, p.spare_fifo);
   std::swap(gx::fifo::detail::sBufferCapacity, p.spare_capacity);
 }
 #endif
 
-// Runs a step of the frame after the drained buffers it follows.
 void run_after_feeds(Backend& b, std::function<void()> step) {
 #if STARLET_AURORA_UPSTREAM
   if (auto& p = pipeline()) {
@@ -758,7 +660,6 @@ void run_after_feeds(Backend& b, std::function<void()> step) {
   step();
 }
 
-// Main thread, at the end of the frame. Nothing until a report is due.
 std::optional<MainReport> main_report(Backend& b) {
   const auto now = std::chrono::steady_clock::now();
   const auto passed = now - b.last_report;
@@ -914,7 +815,6 @@ struct Presentation {
   unsigned capture = 0;
 };
 
-// Main thread, at the end of the frame.
 static Presentation prepare_presentation() {
   Presentation p;
   if (SDL_GetWindowSizeInPixels(gl_context().window, &p.surface_width, &p.surface_height) && p.surface_width > 0 &&
@@ -925,7 +825,6 @@ static Presentation prepare_presentation() {
   return p;
 }
 
-// Waits while most_pending frames are posted to the GL thread, so the game cannot run ahead of it.
 static void present_frame(Backend& b, const Presentation& presentation, unsigned most_pending) {
   auto& g = gl_context();
   if (!b.drawn || presentation.surface_width <= 0 || presentation.surface_height <= 0) {
