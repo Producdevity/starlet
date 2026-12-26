@@ -7,7 +7,7 @@
 
 namespace starlet::dsp {
 
-// What the CPU hands the audio DSP and what a model returned, for replay (docs/DSP-replay.md).
+// What the CPU sends the audio DSP and what a model returned, for replay (docs/DSP-replay.md).
 //
 // The file is "SDSPREC1" then events: a type byte and little-endian fields.
 //   MailIn    u32 mail             the CPU wrote the DSP's mailbox
@@ -15,22 +15,22 @@ namespace starlet::dsp {
 //   MailOut   u32 mail, u8 irq     the model posted a mail, with the DSP interrupt or not
 //   Interrupt                      the model raised the DSP interrupt without a mail
 //   Main      u32 address, u32 n, n bytes
-//             main memory as the model read it, where it differs from what the record held
+//             main memory the model read, where it differs from the record so far
 //   Check     u32 address, u32 n   main memory the model touched since the previous CPU event
 //   Result    u32 address, u32 n, n bytes
 //             bytes inside the checked ranges the model changed, with their new value
 //   Aram      u32 address, u32 n, n bytes   ARAM written by the CPU's ARAM DMA
 //   Microcode u32 hash, u32 address, u32 length, u16 entry
 //
-// A step is the model's work between two CPU events (MailIn, Control, Aram). Main precedes the
-// first CPU event of its step; Check and Result close the step, before the next CPU event.
+// A step is the model's work between two CPU events (MailIn, Control, Aram). Main precedes the first CPU event
+// of its step; Check and Result close the step.
 enum class Event : std::uint8_t {
     MailIn = 1, Control, MailOut, Interrupt, Main, Check, Result, Aram, Microcode,
 };
 
 class Recorder {
 public:
-    // Main memory size: physical addresses (masked with 0x3FFFFFFF) at or above it are not recorded.
+    // Physical addresses (masked with 0x3FFFFFFF) at or above main_size are not recorded.
     explicit Recorder(std::uint32_t main_size = 0x01800000);
     ~Recorder();
     bool open(const char* path);
@@ -41,8 +41,7 @@ public:
     void control(std::uint16_t value);
     void mail_out(std::uint32_t mail, bool interrupt);
     void interrupt();
-    // The model is about to read or write [address, address + size) through `data`, which must
-    // stay valid until the next CPU event.
+    // Call before the model reads or writes the range. data must stay valid until the next CPU event.
     void main_access(std::uint32_t address, const std::uint8_t* data, std::uint32_t size);
     void aram_write(std::uint32_t address, const std::uint8_t* data, std::uint32_t size);
     void microcode(std::uint32_t hash, std::uint32_t address, std::uint32_t length, std::uint16_t entry);
@@ -65,8 +64,7 @@ private:
     struct Free {
         void operator()(std::uint8_t* p) const;
     };
-    // Main memory as a replay holds it, and which of its bytes an event has set. From calloc, so that a
-    // large main size costs only the pages the model touches.
+    // The replay's main memory, and which bytes an event has set. From calloc, so only touched pages cost memory.
     std::unique_ptr<std::uint8_t[], Free> image_, known_;
     std::vector<Touch> touched_;
 };

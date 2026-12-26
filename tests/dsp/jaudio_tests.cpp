@@ -141,7 +141,6 @@ void jasystem_protocol() {
 
 constexpr std::uint32_t kLaterTable = 0x100000, kLaterVoices = 20;
 
-// A constant source with no sends.
 void later_voices(FakeHost& host) {
     for (std::uint32_t v = 0; v < kLaterVoices; ++v) {
         std::uint8_t* b = &host.main[kLaterTable + v * 0x180];
@@ -204,8 +203,8 @@ void later_threaded(std::uint32_t hash) {
           "later threaded: same mails and memory as inline");
 }
 
-// The early model reads only the enabled and done words of a voice the microcode skips. The table's
-// last block is read whole, since it stays in data memory; full_reads reads every block whole.
+// The early model reads only the enabled and done words of a skipped voice. The table's last block stays in data
+// memory, so it is read whole.
 void early_skipped_voices() {
     struct ReadHost final : FakeHost {
         std::vector<std::pair<std::uint32_t, std::uint32_t>> voice_reads;

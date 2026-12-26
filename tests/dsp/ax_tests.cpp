@@ -51,7 +51,7 @@ struct FakeHost : Host {
         std::lock_guard<std::mutex> lock(mails_mutex);
         return std::exchange(mails, {});
     }
-    // Waits up to a second for `count` mails.
+    // For up to a second.
     Mails take(std::size_t count) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         for (;;) {
@@ -176,8 +176,7 @@ void workload() {
     check(acks && got == expected && host.lines.empty(), "ax: the workload renders as before");
 }
 
-// Random volumes, ramps and mixers. The delays between the ears also place a voice's input inside the
-// buses it mixes into, where each sample reads what the one before it wrote.
+// Random volumes, ramps and mixers. The delays between the ears also place a voice's input inside its buses.
 void mixing() {
     FakeHost host;
     std::uint32_t state = 0x7531;
@@ -227,8 +226,7 @@ void mixing() {
     check(got == expected && host.lines.empty(), "ax: every mixer renders as before");
 }
 
-// A loop short enough to cross frame headers and reload the loop context several times in eight
-// frames.
+// Short enough to cross frame headers and reload the loop context several times in eight frames.
 void adpcm_loop() {
     FakeHost host;
     std::uint32_t state = 0x1357;
@@ -374,8 +372,7 @@ void wii_voices() {
     check(host.lines.empty(), "ax wii: voices log nothing");
 }
 
-// Full volume into main left, half with a ramp into main right, and aux A left, which comes back
-// into main. Threaded, the results are there once DCD10002 is.
+// Main left, main right with a ramp, and aux A left, which comes back into main.
 void wii_mix(bool render_inline) {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t list = 0x1000, init = 0x1100, pb = 0x2000, send = 0x3000, receive = 0x4000;

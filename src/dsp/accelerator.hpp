@@ -1,4 +1,4 @@
-// The audio accelerator, as in Dolphin's DSPAccelerator.cpp.
+// As in Dolphin's DSPAccelerator.cpp.
 #pragma once
 
 #include "starlet/dsp/microcode.hpp"
@@ -32,7 +32,7 @@ struct Accelerator {
     std::int16_t gain = 0, yn1 = 0, yn2 = 0;
     std::int16_t coefs[16] = {};
     bool stopped = false;
-    // The end-of-sample exception; the caller handles it before the next read.
+    // The caller handles this exception before the next read.
     bool overflow = false;
 
     std::uint8_t read(std::uint32_t address) const { return memory.read(address); }

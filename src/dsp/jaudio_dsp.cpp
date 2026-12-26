@@ -1,9 +1,9 @@
 // Sunshine's variant follows doldecomp/sms (libs/JSystem/src/sms_jdsp.ds), the others the words their
 // games upload.
 //
-// Buses, voice block, effect lines and scratch keep their data memory addresses, so that a send reaches
-// whatever address the CPU names. The microcode saturates in voice mixing, decoding, resampling and
-// master level (40-bit mode) and wraps in bus folds, effect lines and FIR filters (16-bit mode).
+// Buses, voice block, effect lines and scratch keep their data memory addresses, because the CPU names addresses for
+// sends. The microcode saturates in voice mixing, decoding, resampling and master level (40-bit mode) and wraps
+// in bus folds, effect lines and FIR filters (16-bit mode).
 #include "jaudio_dsp.hpp"
 
 #include "jaudio.hpp"
@@ -50,7 +50,7 @@ enum : u16 {
     SCRATCH_A00 = 0xA00, SCRATCH_B00 = 0xB00,
     // Later variants: the fold-down's biquad coefficients and each rear bus's filter state.
     BIQUAD_COEFS = 0x4E8, BIQUAD_LEFT = 0x4EC, BIQUAD_RIGHT = 0x4F4, AFC_RESETS = 0x4FB,
-    // Early: the resampler's coefficient offsets, written on the voice side.
+    // Early: the resampler's coefficient offsets.
     INDEX_SCRATCH = 0xC00,
     // Galaxy's.
     FOUR_CHANNEL = 0x374, SAMPLE_BASE = 0x37D, FX_SCRATCH = 0x580, PCM8_SCRATCH = 0x780,
@@ -79,12 +79,11 @@ constexpr u16 kGalaxyPositionalDestinations[8] = {
     BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX_GALAXY, BUS_REAR_RIGHT_FX_GALAXY,
 };
 
-// 40-bit accumulators are kept sign-extended.
+// 40-bit accumulators, sign-extended.
 inline s64 shl(s64 v, int bits) { return static_cast<s64>(static_cast<u64>(v) << bits); }
 inline s64 wrap40(s64 v) { return static_cast<s64>(static_cast<u64>(v) << 24) >> 24; }
-// Middle word as the register holds it.
 inline s16 mid(s64 acc) { return static_cast<s16>(static_cast<u16>(static_cast<u64>(acc) >> 16)); }
-// Middle word as a 40-bit-mode read gives it: clamped when the value exceeds 32 bits.
+// As a 40-bit-mode read gives it: clamped when the value exceeds 32 bits.
 inline s16 mid_sat(s64 acc) {
     acc = wrap40(acc);
     if (acc > INT32_MAX) return 0x7FFF;
@@ -103,7 +102,7 @@ JaudioDsp::JaudioDsp(Host& host, Variant variant, const Options& options)
 void JaudioDsp::reset() {
     for (auto& w : m_) w = 0;
     if (later()) {
-        // The boot's two coefficient sets; the fold-down uses only the first.
+        // The fold-down uses only the first set.
         static constexpr u16 kFirst[4] = {0x8240, 0x7FFF, 0x7DBF, 0x843F}, kSecond[4] = {0xB23B, 0x7FFF, 0x4DC4, 0xD808};
         std::copy(kFirst, kFirst + 4, &m_[BIQUAD_COEFS]);
         std::copy(kSecond, kSecond + 4, &m_[BIQUAD_COEFS + 8]);
@@ -258,7 +257,7 @@ void JaudioDsp::prepare_buses() {
                 std::fill(&m_[work + 8], &m_[work + 8 + kBlock], u16(0));
             }
     } else {
-        // The previous block's rears, matrixed: the left delayed by 80 samples, the right by 40.
+        // The left delayed by 80 samples, the right by 40.
         copy_scaled(BUS_REAR_LEFT, BUS_FRONT_LEFT, kBlock, kUnity);
         copy_scaled(BUS_REAR_LEFT, BUS_FRONT_RIGHT, kBlock, kRearCross);
         add_scaled(BUS_REAR_RIGHT + 40, BUS_FRONT_LEFT, 40, kRearCross);
@@ -284,7 +283,7 @@ void JaudioDsp::render_voices() {
     if (skip_voices_) return;
     for (u32 i = 0; i < voice_count_; ++i) {
         if (early()) {
-            // The next voice's fetch overwrites the block of a skipped one, so only the last needs all of it.
+            // The next voice's fetch overwrites a skipped voice's block, so only the last needs all of it.
             render_voice(voice_table_ + i * 0x180, full_reads_ || i + 1 == voice_count_);
             host_.checkpoint(m_);
         } else {
@@ -367,15 +366,14 @@ void JaudioDsp::synthesize(Synthesis& s) {
     if (s.finished) finish_buses();
 }
 
-// Whether the bus side owns the bus. The early resampler's scratch belongs to the voice side.
+// The early resampler's scratch belongs to the voice side.
 bool JaudioDsp::separable_bus(u16 bus) const {
     u32 at = bus & 0xFFF;
     if (early() && at < INDEX_SCRATCH + kBlock && at + kBlock > INDEX_SCRATCH) return false;
     return (at >= 0x900 && at + kBlock <= 0xB00) || (at >= 0xC00 && at + kBlock <= 0x1000);
 }
 
-// Whether the voice uses only the voice side's data memory. More than 8 FIR taps would spill the
-// coefficients into the modulated delay's words.
+// More than 8 FIR taps would spill the coefficients into the modulated delay's words.
 bool JaudioDsp::separable_voice() const {
     if (!m_[V_PAUSED]) {
         u16 type = m_[V_TYPE];
@@ -404,8 +402,7 @@ JaudioDsp::s16 JaudioDsp::mix(u16 src, u16 dst, s16 gain, s32 delta) {
 JaudioDsp::u32 JaudioDsp::capture(u16 src) {
     std::vector<s16>& samples = job_->samples;
     if (voice_out_ != kNone) {
-        // The other thread resamples the output. The words before it are copied once per voice, as no send
-        // writes them.
+        // The words before the output are copied once per voice, as no send writes them.
         if (!prefix_taken_) {
             for (u32 n = 0; n < voice_prefix_; ++n)
                 samples[voice_out_ - voice_prefix_ + n] = rs(VOICE_OUT - voice_prefix_ + n);
@@ -459,14 +456,14 @@ void JaudioDsp::add_scaled(u16 src, u16 dst, int count, s16 gain) {
         w = add_rounded(w, doubled(gain, in[n]));
     }
 }
-// Gain steps the microcode has taken before each sample of a mix.
+// Gain steps the microcode takes before each sample of a mix.
 static constexpr u8 kRampSteps[kBlock] = {
     0,  0,  0,  1,  1,  2,  2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,  8,  9,
     9,  10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19,
     19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29,
     29, 30, 30, 31, 31, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
 };
-// Each sample's gain in k; returns the final accumulator. It cannot leave 40 bits in 32 steps.
+// Each sample's gain in k. The accumulator cannot leave 40 bits in 32 steps.
 static s64 ramp(s16 gain, s32 delta, s16* k) {
     const u32 g = static_cast<u32>(s32(gain)) << 16, d = static_cast<u32>(delta);
     for (int n = 0; n < kBlock; ++n) k[n] = static_cast<s16>((g + kRampSteps[n] * d) >> 16);
@@ -482,12 +479,11 @@ JaudioDsp::s16 JaudioDsp::mix_ramp(u16 src, u16 dst, s16 gain, s32 delta) {
     for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat(shl(rs(dst + n), 16) + s64(k[n]) * rs(src + n)));
     return mid_sat(g);
 }
-// `in` may point into data memory, so it is read as the mix proceeds.
+// `in` may point into data memory, so it is read while mixing.
 JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delta) {
     if (gain == 0 && delta == 0) return gain;
 #if defined(__aarch64__)
-    // (dst << 16) + k * src stays inside 40 bits, so its saturated middle word is dst + (k * src >> 16)
-    // saturated to 16 bits.
+    // Inside 40 bits, so the saturated middle word is dst + (k * src >> 16) clamped to 16 bits.
     if ((dst & 0xFFF) + kBlock <= 0x1000) {
         s16* out = reinterpret_cast<s16*>(&m_[dst & 0xFFF]);
         const auto mix8 = [&](int n, int16x4_t k_lo, int16x4_t k_hi) {
@@ -512,8 +508,7 @@ JaudioDsp::s16 JaudioDsp::mix_samples(const s16* in, u16 dst, s16 gain, s32 delt
     for (int n = 0; n < kBlock; ++n) ws(dst + n, mid_sat(shl(rs(dst + n), 16) + s64(k[n]) * in[n]));
     return mid_sat(g);
 }
-// The microcode's mid_sat((x * level) << 4) is (x * level) >> 12 clamped to 16 bits. The product fits
-// 32 bits for a signed level and for the later variants' unsigned one.
+// mid_sat((x * level) << 4). The product fits 32 bits, for a signed level and for the later variants' unsigned one.
 void JaudioDsp::master_gain(u16 bus) {
     u16* out = words(bus, kBlock);
     if (!out) {
@@ -524,8 +519,8 @@ void JaudioDsp::master_gain(u16 bus) {
     for (int n = 0; n < kBlock; ++n)
         out[n] = static_cast<u16>(std::clamp<s32>((s32(s16(out[n])) * level) >> 12, -0x8000, 0x7FFF));
 }
-// data[i] = sum of c[k] * data[i + k], in place. The microcode copies the coefficients to scratch words;
-// a split block's voice side reads them in place, as the scratch belongs to the bus side.
+// data[i] = sum of c[k] * data[i + k], in place. A split block's voice side skips the microcode's scratch copy of
+// the coefficients, as the scratch belongs to the bus side.
 void JaudioDsp::fir(u16 coefs, u16 data, int taps, bool scratch) {
     if (scratch) {
         copy_words(coefs, COEF_SCRATCH, taps);
@@ -631,8 +626,8 @@ void JaudioDsp::finish_effects() {
     }
 }
 
-// Follows the microcode's register flow. The early microcode leaves earlier values in the accumulators'
-// high and low parts, taken here as cleared.
+// Follows the microcode's register flow. The early microcode leaves earlier values in the accumulators' high and
+// low parts, which are cleared here.
 void JaudioDsp::update_patterns() {
     s16 a = rs(PATTERN_2 + 62), b = rs(PATTERN_2 + 63);
     u16 rd = PATTERN_2, wr = PATTERN_2;
@@ -668,8 +663,8 @@ void JaudioDsp::update_patterns() {
     }
 }
 
-// The bus is written into a 160-sample ring in alternating halves and read back at a step of
-// 1 +- 1/128 that flips when the read point nears the write point.
+// The bus goes into a 160-sample ring in alternating halves and is read back at a step of 1 +- 1/128, which flips
+// when the read point nears the write point.
 void JaudioDsp::init_modulated_delay() {
     m_[MD_DIRECTION] = 0xFFFF;
     m_[MD_WRITE] = 0;
@@ -680,7 +675,7 @@ void JaudioDsp::init_modulated_delay() {
     m_[MD_THRESHOLD_1] = 0x10;
     m_[MD_READ] = 0x96;
 }
-// The DSP's address step with wrap register 0x9F, for a forward step.
+// Forward steps with wrap register 0x9F.
 static u16 wrap_ring(u16 at, u32 step) {
     u32 next = at + step;
     if (((next ^ at ^ step) & 0x13E) > 0x9F) next -= 0xA0;
@@ -708,8 +703,7 @@ void JaudioDsp::modulated_delay() {
         frac &= 0xFFFF;
         ws(bus + n, x);
     }
-    // The microcode stores the read point less the step's low word, which its accumulator still holds, so
-    // each block resumes slightly behind.
+    // The microcode stores the read point less the step's low word, so each block resumes slightly behind.
     const u32 next = ((u32(u16(at - ring)) << 16) | frac) - (step & 0xFFFF);
     m_[MD_READ] = static_cast<u16>(next >> 16);
     m_[MD_FRACTION] = static_cast<u16>(next);
@@ -788,8 +782,8 @@ void JaudioDsp::copy_run(u32 from, int count) {
     for (int n = 0; n < count; ++n) m_[ar3_++ & 0xFFF] = m_[(from + n) & 0xFFF];
 }
 
-// A block is a header byte (scale, predictor index) and 16 residuals of 4 or 2 bits. The microcode
-// predicts from the previous sample unsaturated and the one before it saturated.
+// A block is a header byte (scale, predictor index) and 16 residuals of 4 or 2 bits. The previous sample is used
+// unsaturated, the one before it saturated.
 void JaudioDsp::decode_afc(u32 dst) {
     u8 header = accel8();
     int shift = 17 - (header >> 4);
@@ -807,7 +801,7 @@ void JaudioDsp::decode_afc(u32 dst) {
             residual[b * 2 + 1] = static_cast<s16>((x & 0x0F) << 12);
         }
     }
-    // The sum stays inside 34 bits, so sum >> 11 is the accumulator's middle word after its shift by 5.
+    // The sum stays inside 34 bits, so sum >> 11 is the accumulator's middle word after a shift by 5.
     s64 last_raw = rs(V_AFC_NEWER), last = last_raw, before = rs(V_AFC_OLDER);
     u16 out[16];
     for (int k = 0; k < 16; ++k) {
@@ -991,8 +985,7 @@ void JaudioDsp::afc_aligned(int n) {
 void JaudioDsp::decode_afc_blocks(u16 count) {
     accel_ = r32(V_ARAM);
     if (galaxy() && count) {
-        // One access covers the microcode's DMAs of 0x40 aligned bytes per block. Where those would leave
-        // RAM, the blocks' own bytes suffice.
+        // One access covers the microcode's DMAs of 0x40 aligned bytes per block, unless those would leave RAM.
         const u32 base = r32(SAMPLE_BASE), last = accel_ + u32(count - 1) * m_[V_TYPE];
         window_start_ = accel_ & ~0x1Fu;
         window_size_ = (last & ~0x1Fu) + 0x40 - window_start_;
@@ -1084,7 +1077,6 @@ void JaudioDsp::afc_later(u16 n) {
         decode_afc_blocks(blocks);
         if (const u16 left = m_[V_AFC_COUNT]) {
             copy_words(ar3_ - 16, V_AFC_DECODED, 16);
-            // At the end the history is the samples before the kept ones.
             if (r32(V_REMAINING) == 0 && rs(V_END + 1) != 0) {
                 u16 from = u16(V_AFC_DECODED + ((m_[V_END + 1] + 15) & 15)), to = V_AFC_NEWER;
                 for (u16 i = 0; i < left; ++i) ws(to--, rs(from--));
@@ -1106,8 +1098,7 @@ void JaudioDsp::read_pcm(int count, bool wide) {
     if (galaxy()) return read_pcm_main(count, wide);
     for (int k = 0; k < count; ++k) ws(ar3_++, wide ? accel16() : static_cast<s16>(accel8() << 8));
 }
-// Galaxy. The DMAs go to the microcode's addresses, as a long PCM16 read reaches the buses above the raw
-// buffer.
+// Galaxy. Uses the microcode's DMA addresses, as a long PCM16 read reaches the buses above the raw buffer.
 void JaudioDsp::read_pcm_main(int count, bool wide) {
     const u32 address = r32(V_ARAM), source = r32(SAMPLE_BASE) + (address & ~0x1Fu);
     const u16 offset = address & 0x1F;
@@ -1133,7 +1124,7 @@ void JaudioDsp::read_pcm_main(int count, bool wide) {
 void JaudioDsp::pcm_aram(int n, bool wide) {
     if (m_[V_DONE]) return zero_fill(n);
     if (m_[V_RESET]) {
-        // The later microcode keeps the start position the CPU set.
+        // The later microcode keeps the CPU's start position.
         if (!later()) w32(V_POSITION, 0);
         compute_pcm_position(wide);
     }
@@ -1148,8 +1139,8 @@ void JaudioDsp::pcm_aram(int n, bool wide) {
         accel_ = r32(V_ARAM);
         if (wide) accel_ &= ~1u;
         u32 remaining = r32(V_REMAINING);
-        // Sunshine's microcode compares with a stale $ac1.l, so a block that takes exactly the remaining
-        // samples also takes the end path.
+        // Sunshine's microcode compares with a stale $ac1.l, so a block that takes exactly the remaining samples also
+        // ends.
         const s32 left = s32(remaining & 0xFFFF) - n;
         if ((remaining >> 16) == 0 && (variant_ == Variant::Jasystem ? left <= 0 : left < 0)) {
             int k = remaining & 0xFFFF;
@@ -1169,8 +1160,8 @@ void JaudioDsp::pcm_aram(int n, bool wide) {
     report("PCM reader made no progress", 0);
 }
 
-// Main-memory PCM is a ring: the high words of V_END and V_POSITION are its length in samples and the
-// index into it. At its end the reader continues from the loop address.
+// Main-memory PCM is a ring: the high words of V_END and V_POSITION are its length in samples and the index into
+// it. At its end the reader continues from the loop address.
 void JaudioDsp::mram_samples(u16 count) {
     if (!count) return;
     u16 scratch = early() ? SCRATCH_A00 : SCRATCH_B00;
@@ -1254,8 +1245,7 @@ void JaudioDsp::generate(u16 type) {
     }
     m_[V_PHASE] = phase;
 }
-// Steps through 64 entries by a 6.16 phase, 6.10 when stored. Modulation adds pitch * bus / 1024 per
-// sample.
+// 64 entries, by a 6.16 phase stored as 6.10. Modulation adds pitch * bus / 1024 per sample.
 JaudioDsp::u16 JaudioDsp::pattern(u16 table, u16 phase, u16 pitch, bool modulated) {
     u32 index = (phase >> 10) & 63;
     s64 frac = u16(phase << 6);
@@ -1280,9 +1270,9 @@ void JaudioDsp::resample() {
                                  reinterpret_cast<s16*>(&m_[VOICE_OUT]));
     end_resample(phase, pitch, last);
 }
-// 64-phase 4-tap interpolation; from a step of 4.0 the microcode takes the oldest tap unfiltered. raw
-// starts with the four history samples. Returns the last sample unsaturated. From RAW - 4 the taps end
-// below 0xA90, so data memory never wraps.
+// 64-phase 4-tap interpolation; from a step of 4.0 the microcode takes the oldest tap unfiltered. raw starts with
+// the four history samples. Returns the last sample unsaturated. From RAW - 4 the taps end below 0xA90, so
+// data memory never wraps.
 JaudioDsp::s16 JaudioDsp::interpolate(const s16* coefs, const s16* raw, u16 phase, u16 pitch, int from, int to,
                                       s16* out) {
     const u32 step = u32(pitch) << 4;
@@ -1334,11 +1324,10 @@ void JaudioDsp::end_resample(u16 phase, u16 pitch, s16 last) {
     copy_words(RAW - 4 + (pos >> 16), V_RESAMPLE_HISTORY, 4);
 }
 
-// In a split block a voice without filters resamples on the other thread. Only the samples the voice block
-// keeps (held sample, delay history) are computed here; materialize() writes the rest if a later voice
-// reads them.
+// In a split block a voice without filters resamples on the other thread. Only the samples the voice block keeps
+// (held sample, delay history) are computed here.
 void JaudioDsp::resample_voice() {
-    // The early resampler leaves its coefficient offsets in data memory.
+    // The microcode leaves these offsets in data memory.
     if (early() && (m_[V_PITCH] >> 12) < 4)
         for (u32 n = 0, pos = u32(m_[V_PHASE]) << 4, step = u32(m_[V_PITCH]) << 4; n < kBlock; ++n, pos += step)
             m_[INDEX_SCRATCH + n] = static_cast<u16>((pos >> 8) & 0xFC);
@@ -1375,7 +1364,7 @@ void JaudioDsp::resample_voice() {
     end_resample(phase, pitch, last);
 }
 
-// Whether the voice writes all of its output words before reading them.
+// Before reading any of them.
 bool JaudioDsp::writes_voice_out() const {
     if (m_[V_PAUSED]) return true;
     u16 type = m_[V_TYPE];
@@ -1392,7 +1381,7 @@ bool JaudioDsp::writes_voice_out() const {
     }
 }
 
-// The output words resample_voice() left unwritten. No voice has touched the raw buffer since.
+// Writes the output words resample_voice() skipped. No voice has touched the raw buffer since.
 void JaudioDsp::materialize() {
     if (!pending_) return;
     pending_ = false;
@@ -1445,9 +1434,8 @@ void JaudioDsp::filter_voice() {
     }
 }
 
-// Six sends {bus, target gain, current gain, delay}. The delay's low byte, the samples taken from the
-// previous block's tail, steps once per block toward its high byte. After a stop request the voice ends
-// once every gain has faded to zero.
+// Six sends {bus, target gain, current gain, delay}. The delay's low byte, the samples taken from the previous
+// block's tail, steps once per block toward its high byte. A stopped voice ends once every gain is zero.
 void JaudioDsp::mix_sends() {
     u16 kept = m_[V_DELAY_COUNT];
     for (int j = 0; j < kept; ++j) m_[(filtered_ - 1 - j) & 0xFFF] = m_[(V_DELAY_HISTORY_END - j) & 0xFFF];
@@ -1475,8 +1463,8 @@ void JaudioDsp::mix_sends() {
     for (int j = 0; j < kept; ++j) m_[(V_DELAY_HISTORY_END - j) & 0xFFF] = m_[(filtered_ + 79 - j) & 0xFFF];
 }
 
-// Pan (high byte of V_PAN) and front/rear position (low byte) index a quarter sine table. The volume
-// jumps to its target each block while the eight gains ramp across it.
+// Pan (high byte of V_PAN) and front/rear position (low byte) index a quarter sine table. The volume jumps to its
+// target each block; the eight gains ramp across it.
 void JaudioDsp::mix_positional() {
     if (m_[V_STOP]) {
         u16 current = m_[V_AM_CURRENT];

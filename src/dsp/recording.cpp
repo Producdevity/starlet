@@ -8,7 +8,6 @@ namespace starlet::dsp {
 
 namespace {
 
-// What known_ holds for a byte.
 enum : std::uint8_t { byte_unknown, byte_in_replay, byte_touched_in_step };
 
 } // namespace
@@ -96,7 +95,7 @@ void Recorder::microcode(std::uint32_t hash, std::uint32_t address, std::uint32_
     u16(entry);
 }
 
-// Bytes the model already touched in this step are its own work; only the others are inputs.
+// Bytes the model already touched in this step are its own work, not inputs.
 void Recorder::main_access(std::uint32_t address, const std::uint8_t* data, std::uint32_t size) {
     if (!file_ || !data || !size) return;
     address &= 0x3FFFFFFF;

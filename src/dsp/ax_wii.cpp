@@ -1,11 +1,11 @@
 // The Wii SDK's AX microcode, mixed as Dolphin's AX HLE does (AXWii.cpp, AXVoice.h; 0x4cc52064
 // there). The mails are the GameCube AX microcode's (ax.cpp).
 //
-// A list can render while the CPU goes on: the SDK reads the results only after DCD10002, and the aux
-// buffers it hands back belong to an earlier frame.
+// The SDK reads the results only after DCD10002, and the aux buffers it hands back belong to an earlier frame, so a
+// list can render while the CPU goes on.
 //
-// Not modelled: the initial time delay and Dolby Pro Logic II mixing (nor are they in Dolphin), and
-// the voices' Wii Remote mix, so the Wii Remote buses go out with their setup values.
+// Not modelled: the initial time delay and Dolby Pro Logic II mixing (Dolphin lacks them too), and the Wii Remote
+// mix, whose buses keep their setup values.
 #include "../bytes.hpp"
 #include "accelerator.hpp"
 #include "jaudio.hpp"
@@ -78,7 +78,7 @@ s16 clamp16(s64 v) { return static_cast<s16>(std::clamp<s64>(v, -0x8000, 0x7FFF)
 s32 wrap32(s64 v) { return static_cast<s32>(static_cast<u32>(v)); }
 s64 magnitude(s32 v) { return v < 0 ? -s64(v) : v; }
 
-// Float steps, as in Dolphin.
+// As in Dolphin.
 void volume_ramp(u16 (&out)[kSamples], u16 from, u16 to) {
     float current = from;
     for (u32 i = 0; i < kSamples; ++i) {
@@ -103,7 +103,7 @@ public:
     }
 
     void mail(u32 value) override {
-        // The SDK sends nothing before DCD10002, so only a reset waits here.
+        // The SDK sends nothing before DCD10002, so this waits only after a reset.
         thread_.drain();
         switch (wait_) {
         case Wait::list_length:
@@ -411,7 +411,7 @@ private:
         };
         const u16 type = be16(pb + kPbSrcType);
         if (type == kSrcPolyphase || type == kSrcLinear) {
-            // At most four times faster, which bounds the work per frame.
+            // Bounds the work per frame.
             const u32 ratio = std::min<u32>(be32(pb + kPbSrcRatio), 0x40000);
             u32 position = be16(pb + kPbSrcFrac);
             const s16* coefs = coef_ + std::min<u16>(be16(pb + kPbCoefSelect), 2) * 0x200;

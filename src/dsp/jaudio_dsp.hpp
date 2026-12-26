@@ -1,5 +1,4 @@
-// Signal path of the JAudio microcode family; jaudio_early.cpp, jasystem.cpp and jasystem_later.cpp
-// drive it.
+// The JAudio microcode family's signal path, driven by jaudio_early.cpp, jasystem.cpp and jasystem_later.cpp.
 #pragma once
 
 #include "starlet/dsp/microcode.hpp"
@@ -13,14 +12,13 @@ namespace starlet::dsp {
 
 class JaudioDsp {
 public:
-    // Early is Luigi's Mansion's microcode, Jasystem Super Mario Sunshine's.
+    // Early is Luigi's Mansion, Jasystem Super Mario Sunshine.
     enum class Variant { Early, AnimalCrossing, Jasystem, WindWaker, Pikmin2, TwilightPrincess, Galaxy };
 
-    // The bus side of a block, recorded for synthesize() on another thread: buses, effect lines, mixing,
-    // master level and output, and the resampling of voices without filters. The voice side runs at
-    // once, so what the CPU reads back is ready with the block's mails.
-    // The voice side owns data memory 0x000-0x37F, 0x3F8-0x8FF and 0xB00-0xBFF, the bus side the rest.
-    // A voice or a frame whose addresses cross that line ends the recording (undefer).
+    // The bus side of a block, for synthesize() on another thread: buses, effect lines, mixing, master level, output,
+    // and the resampling of voices without filters. The voice side runs at once, as the CPU reads its results back. It
+    // owns data memory 0x000-0x37F, 0x3F8-0x8FF and 0xB00-0xBFF, the bus side the rest. An address across that line
+    // ends the recording (undefer).
     struct Synthesis {
         struct Mix {
             std::uint32_t samples;   // index of 80 samples in `samples`
@@ -29,7 +27,7 @@ public:
             std::int32_t delta;
         };
         struct Resample {
-            std::uint32_t raw, out;   // indices in `samples`: a copy of the raw buffer, the output
+            std::uint32_t raw, out;   // indices in `samples`: raw is a copy of the raw buffer
             std::uint16_t phase, pitch;
         };
         bool frame = false, prepared = false, finished = false;
@@ -48,9 +46,9 @@ public:
     // Main-memory addresses.
     void setup(std::uint16_t voices, std::uint32_t voice_table, std::uint32_t tables, std::uint32_t adpcm,
                std::uint32_t effects);
-    // The level is Q4.12. With a job, recording starts here if the frame's effect lines allow the split.
+    // The level is Q4.12. With a job, recording starts if the frame's effect lines allow the split.
     void begin_frame(std::uint32_t left, std::uint32_t right, std::uint16_t level, Synthesis* job = nullptr);
-    // In this order for each 80-sample block; prepare_block runs before the CPU releases the voices.
+    // Per 80-sample block, in this order. prepare_block runs before the CPU releases the voices.
     void prepare_block();
     void render_voices();
     void finish_block();
@@ -58,19 +56,18 @@ public:
     void set_active_mask(std::uint32_t high, std::uint32_t low);
     // Later variants: the 16 voices from group * 16, the first in bit 15.
     void set_group_map(std::uint16_t group, std::uint16_t map);
-    // Galaxy: the main-memory address that sample addresses are relative to.
+    // Galaxy: the base of sample addresses in main memory.
     void set_sample_base(std::uint32_t address);
     // Twilight Princess and Galaxy: output addresses, zero for stereo.
     void set_four_channel(std::uint32_t front, std::uint32_t rear);
-    // Renders nothing for a voice its group's map leaves out.
     void render_voice_at(std::uint32_t index);
     std::uint32_t voice_count() const { return voice_count_; }
 
-    // The function waits until the other thread has run every job handed to it.
+    // Must wait until the other thread has run every job handed to it.
     void set_drain(std::function<void()>);
     // Records the next block. No effect while one is recorded or when the frame was not split.
     void defer(Synthesis*);
-    // The job if its block has ended, and stops recording.
+    // The job if its block has ended. Stops recording.
     Synthesis* take_finished();
     // Runs the recorded part here and stops recording.
     void undefer();
@@ -192,13 +189,12 @@ private:
     u16 logged_fx_[4][16] = {};
     Synthesis* job_ = nullptr;
     bool frame_split_ = true;
-    // Where the job holds the output of a voice that resamples on the other thread. voice_prefix_ words
-    // from before the output precede it.
+    // The job's copy of the output of a voice that resamples on the other thread. voice_prefix_ words precede it.
     static constexpr u32 kNone = ~0u;
     u32 voice_out_ = kNone;
     u16 voice_prefix_ = 0;
     bool prefix_taken_ = false;
-    // The output words in data memory are not written yet (materialize).
+    // The output words are not in data memory yet (materialize).
     bool pending_ = false;
     u16 pending_phase_ = 0, pending_pitch_ = 0;
     std::function<void()> drain_;

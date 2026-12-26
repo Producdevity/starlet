@@ -1,6 +1,5 @@
-// The GameCube SDK's AX microcode (axDspSlave) and its early version, which MusyX games upload
-// (0x4e8a8b21 in Dolphin). It keeps the 4K-word data memory, so that stale pointers and reads of
-// scratch areas give what the microcode gives.
+// The GameCube SDK's AX microcode (axDspSlave) and its early version, which MusyX games upload (0x4e8a8b21 in
+// Dolphin). It keeps the 4K-word data memory, so stale pointers and reads of scratch areas give the same values.
 //
 // Mails: DCD10000 greets. A list is BABE plus its length in bytes, then its address. DCD10002 ends
 // it and waits for a mail whose low half is 0 (answered with DCD10001, then the next list), 3 (the
@@ -93,7 +92,7 @@ struct Version {
 constexpr Version kAx{"AX", 0xE48, 0x62, 0xBE1, 0x13, {0x069E, 0x0753, 0x0814}, false};
 constexpr Version kAxEarly{"early AX", 0xE44, 0x60, 0xBDD, 0x12, {0x05A8, 0x065D, 0x0707}, true};
 
-// Returns n for a routine outside the table.
+// n for a routine outside the table.
 template <std::size_t n>
 u16 mixer_index(const u16 (&table)[n], u16 routine) {
     for (std::size_t i = 0; i < n; ++i)
@@ -115,7 +114,7 @@ u16 mid40(s64 acc) {
 // Rounds to the high part, ties to even.
 s64 rounded_product(s64 prod) { return (prod & 0x10000) ? (prod + 0x8000) & ~s64(0xFFFF) : (prod + 0x7FFF) & ~s64(0xFFFF); }
 
-// A template so that the version's addresses stay constants in the mixing loops.
+// Keeps the version's addresses constant in the mixing loops.
 template <bool Early>
 class Ax final : public Microcode {
 public:
@@ -381,7 +380,7 @@ private:
         }
     }
 
-    // Left and right are staged over aux A's left bus, as in the microcode.
+    // Staged over aux A's left bus, as in the microcode.
     void output() {
         dma_out(0x280, next_address(), 0x280, DmaData::table);
         u32 out = next_address();
@@ -439,7 +438,7 @@ private:
                 ar0_ = dram_[kListPtr];
                 return;
             }
-            // The microcode keeps this counter and the update pointers in data memory between steps.
+            // The microcode keeps these in data memory between steps.
             dram_[kMsLeft] = 5;
             u16 update_ptr = kUpdates;
             u16 count_ptr = kPbUpdateCounts;
@@ -659,7 +658,7 @@ private:
         dram_[kSrcOut] = out;
     }
 
-    // The early version's linear resampler; it starts from the previous call's last two samples.
+    // Starts from the previous call's last two samples.
     void src_two_tap() {
         load_accelerator();
         const s64 ratio = hilo(dram_[kPbSrcRatio], dram_[kPbSrcRatio + 1]);
@@ -745,7 +744,7 @@ private:
         dram_[kPbLpfY1] = last;
     }
 
-    // The boot ROM's mixing routine. Returns the depop value: the last product's middle word.
+    // The boot ROM's mixing routine. Returns the depop value, the last product's middle word.
     u16 mix(u16 input_field, u16 volume_field, u16 bus_field, bool ramp) {
         const u16 vol = dram_[volume_field];
         if (ramp) {

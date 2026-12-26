@@ -17,7 +17,7 @@ void check(bool ok, const char* what) {
     ++failures;
 }
 
-// Job data has no lock of its own, so ThreadSanitizer sees a job that starts or ends out of turn.
+// Job data has no lock, so ThreadSanitizer sees a job that starts or ends out of turn.
 void ring(bool wake_all) {
     constexpr std::uint32_t slots = 4, jobs = 20000;
     std::uint32_t input[slots] = {}, next = 0;

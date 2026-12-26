@@ -56,14 +56,12 @@ void RenderThread::submit(bool wake_worker) {
 
 void RenderThread::wake() {
     if (!worker_blocked_.load()) return;
-    // Once the lock has been free, a blocked worker waits on wake_. Notifying outside the lock spares it
-    // a second block on the mutex.
+    // Once the lock has been free, a blocked worker waits on wake_. Notifying outside the lock saves it a second block.
     { std::lock_guard<std::mutex> lock(mutex_); }
     wake_.notify_one();
 }
 
 void RenderThread::wait(std::uint32_t count) {
-    // The counters wrap.
     const auto done = [&] { return static_cast<std::int32_t>(completed_.load() - count) >= 0; };
     if (done()) return;
     if (unwoken_) wake();
@@ -84,8 +82,8 @@ void RenderThread::work() {
     }
 #endif
     const auto ready = [this] { return completed_.load() != submitted_.load(); };
-    // Polls for the next job only inside a frame, and only while the previous wait there was shorter than
-    // kRenderPoll: a longer poll costs more than a wake.
+    // Polls only inside a frame, while the previous wait there was shorter than kRenderPoll: a longer poll costs more
+    // than a wake.
     bool frame_end = true, quick = true;
     for (;;) {
         const auto since = Clock::now();

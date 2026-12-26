@@ -6,9 +6,9 @@
 // CPU to DSP: a mail N > 0 is followed by N command words. A mail 0 is followed by the 64-voice mask in
 // two words, which lets the next block's voices render. CDD1xxxx answers a frame end.
 //
-// A block is split between two threads (JaudioDsp::Synthesis). The voice side runs on the guest thread,
-// as the CPU reads the voices back after the block's mails. The bus side runs on the DSP thread, one
-// block behind or more: only the frame-end mail tells the CPU that outputs and effect rings are complete.
+// A block is split between two threads (JaudioDsp::Synthesis). The CPU reads the voices back after the block's
+// mails, so the voice side runs on the guest thread. The bus side runs on the DSP thread, one block behind or
+// more: outputs and effect rings are complete at the frame-end mail.
 //
 // Not modelled: commands 0x84-0x89 (their CPU wrappers are empty) and task switching (Sunshine adds no
 // other DSP task).
@@ -75,8 +75,7 @@ private:
     void apply(Unit unit) {
         switch (unit) {
         case Unit::Mask:
-            // The DSP reads a mail with the mailbox's full flag in bit 31, so voices 0 and 32 are always
-            // selected; their enable and done words decide.
+            // The DSP reads a mail with the mailbox's full flag in bit 31, so voices 0 and 32 are always selected.
             dsp_.set_active_mask(words_[0] | 0x80000000u, words_[1] | 0x80000000u);
             gate_ = false;
             break;
@@ -178,7 +177,6 @@ private:
 
     static constexpr std::uint32_t kJobs = 16;
 
-    // Waits until a job is free.
     JaudioDsp::Synthesis* slot() {
         const std::uint32_t n = thread_.submitted();
         thread_.wait(n - kJobs + 1);

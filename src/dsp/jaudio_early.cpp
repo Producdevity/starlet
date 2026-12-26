@@ -102,7 +102,7 @@ private:
     std::size_t expected_ = 1;
     std::uint32_t subframes_ = 0, next_ = 0;
     bool reported_ = false;
-    // The voice and frame state belongs to it while it has a job.
+    // Owns the voice and frame state while it has a job.
     RenderThread thread_{[this] {
         const bool frame_end = next_ >= subframes_;
         render();

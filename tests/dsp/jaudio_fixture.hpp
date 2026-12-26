@@ -1,7 +1,6 @@
 #pragma once
 
-// Voices of every source type with filters, ramps, stops and an effect line, from a fixed
-// pseudo-random sequence. It holds no game data.
+// Voices of every source type from a fixed pseudo-random sequence. Holds no game data.
 
 #include <cstdint>
 #include <vector>

@@ -77,16 +77,15 @@ private:
         const std::uint32_t first = unit.words[0];
         const bool acknowledged = unit.kind == Unit::Command && ((first >> 24) & 0x3F) != kJasystemRender;
         if (unit.kind == Unit::Command && ((first >> 24) & 0x3F) == kJasystemSetup) voices_ = first & 0xFFFF;
-        // The block cannot end before its last release, and a wake costs the guest about 40 us on a
-        // Cortex-A53, so earlier releases wake nobody.
+        // The block cannot end before its last release, and a wake costs the guest about 40 us on a Cortex-A53.
         const bool wake = unit.kind != Unit::Release || (((first >> 16) & 0xF) + 1u) * 16u >= voices_;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             queue_.push_back(std::move(unit));
         }
         thread_.submit(wake);
-        // The CPU spins on a flag that the acknowledgement's interrupt clears (dspproc.c), and the guest
-        // takes interrupts only where its code calls in, as here.
+        // The CPU spins on a flag that the acknowledgement's interrupt clears (dspproc.c), and the guest takes
+        // interrupts only where its code calls in.
         if (acknowledged) thread_.drain();
     }
 
@@ -230,7 +229,7 @@ private:
     bool cost_started_ = false;
     std::uint32_t frames_ = 0;
     int reported_ = 0;
-    // From the mail thread to the render thread, under the mutex.
+    // Under the mutex.
     std::deque<Unit> queue_;
     std::mutex mutex_;
     RenderThread thread_{[this] { return apply_next(); }, true};
