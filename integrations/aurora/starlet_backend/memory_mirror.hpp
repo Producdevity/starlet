@@ -56,20 +56,29 @@ public:
     friend class MemoryMirror;
     // One takes the next contents while the decoder reads the other.
     std::array<std::unique_ptr<std::uint8_t[]>, 2> storage;
-    std::size_t capacity = 0;
     unsigned front = 0;
-    std::optional<std::uint64_t> stamp;
-    // Of the first hashed bytes, set once a comparison found them unchanged. Hashing reads half as much memory as
-    // comparing.
-    std::uint64_t hash = 0;
-    std::size_t hashed = 0;
-    std::uint64_t used = 0, checked = 0;
+    // The committed drain that named the range, and how much of it.
+    std::uint64_t drain = 0;
+    std::size_t named = 0;
+    // The last comparison of the first size bytes.
+    struct Check {
+      std::size_t size = 0;
+      std::optional<std::uint64_t> stamp;
+      std::uint64_t used = 0, checked = 0;
+      // Set once a comparison found the bytes unchanged. Hashing reads half as much memory as comparing.
+      std::optional<std::uint64_t> hash;
+    };
+    // A shorter use says nothing about the rest, so it has a check of its own.
+    Check whole, part;
+    std::uint64_t used = 0;
     // Changed without a reported write: every drain compares it.
     bool unreported = false;
   };
-  // Decoder: the range holding [data, data + size) of game memory, which starts offset bytes before it. Null when no
-  // command named it.
+  // Decoder: the range holding [data, data + size) of game memory, which starts offset bytes before it. Null when the
+  // committed drain did not name it.
   Range* find(const void* data, std::size_t size, std::size_t& offset);
+  // Decoder: whether the committed drain named the first size bytes.
+  bool named(const Range& range, std::size_t size) const { return range.drain == committed_ && size <= range.named; }
   // Decoder: zero unless the bytes start a mirrored range.
   std::uint64_t generation(const void* mirrored) const;
   // Decoder: ranges from find() stay valid until this advances.
@@ -98,6 +107,7 @@ private:
     const void* data = nullptr;
     std::size_t size = 0;
     std::uint64_t drain = 0;
+    Kind kind = Kind::untracked;
   };
   struct Change {
     const std::uint8_t* source;
@@ -119,20 +129,23 @@ private:
   void use(const void* data, std::size_t size, Kind kind);
   void bind(Binding& binding, const void* data, std::size_t size, Kind kind);
   void compare(const std::uint8_t* source, const Use& use, const Stamp& stamp);
-  bool same(Range& range, const std::uint8_t* source, std::size_t size) const;
+  bool same(const Range& range, Range::Check& check, const std::uint8_t* source) const;
+  void keep(const Binding& binding, const Stamp& stamp);
   void drop_idle_ranges();
 
   // Generations start far above HostMemory's own, which take over when the mirror is given up.
   Hash hash_;
-  std::uint64_t layout_ = 1, drain_ = 1, generations_ = std::uint64_t{1} << 62;
+  std::uint64_t layout_ = 1, drain_ = 1, committed_ = 0, generations_ = std::uint64_t{1} << 62;
   std::array<Binding, 16> arrays_{};
   std::array<Binding, 8> textures_{};
+  std::vector<Binding> replaced_; // Bound in an earlier drain, rebound in this one.
   std::unordered_set<const void*> copy_destinations_;
   std::unordered_map<const std::uint8_t*, Use> uses_;
   std::map<const std::uint8_t*, Range> ranges_;
   std::size_t largest_ = 0;
   std::map<const std::uint8_t*, Range> added_;
   std::vector<Change> changes_;
+  std::vector<std::pair<Range*, std::size_t>> named_;
   std::unordered_map<const std::uint8_t*, const Range*> by_data_;
 };
 
@@ -151,19 +164,31 @@ inline void MemoryMirror::bind(Binding& binding, const void* data, std::size_t s
   if (binding.data == data && binding.size == size && binding.drain == drain_) {
     return;
   }
-  binding = {data, size, drain_};
+  if (binding.data && binding.drain != drain_) {
+    replaced_.push_back(binding);
+  }
+  binding = {data, size, drain_, kind};
   use(data, size, kind);
 }
 
+// A draw may read what an earlier drain bound.
+inline void MemoryMirror::keep(const Binding& binding, const Stamp& stamp) {
+  if (!binding.data || binding.drain == drain_) {
+    return;
+  }
+  if (stamp(binding.data, binding.size)) {
+    use(binding.data, binding.size, binding.kind);
+  } else if (const auto found = ranges_.find(static_cast<const std::uint8_t*>(binding.data)); found != ranges_.end()) {
+    found->second.used = drain_;
+    named_.emplace_back(&found->second, std::min(binding.size, found->second.size));
+  }
+}
+
 inline void MemoryMirror::compare(const Stamp& stamp) {
-  // A draw may still read what an earlier frame bound.
-  const auto keep = [&](const Binding& binding, Kind kind) {
-    if (binding.data && binding.drain != drain_ && stamp(binding.data, binding.size)) {
-      use(binding.data, binding.size, kind);
-    }
-  };
-  for (const auto& binding : arrays_) keep(binding, Kind::untracked);
-  for (const auto& binding : textures_) keep(binding, Kind::texture);
+  for (const auto& binding : replaced_) keep(binding, stamp);
+  for (const auto& binding : arrays_) keep(binding, stamp);
+  for (const auto& binding : textures_) keep(binding, stamp);
+  replaced_.clear();
   ++drain_;
   for (const auto& [source, use] : uses_) {
     compare(source, use, stamp);
@@ -171,15 +196,14 @@ inline void MemoryMirror::compare(const Stamp& stamp) {
   uses_.clear();
 }
 
-inline bool MemoryMirror::same(Range& range, const std::uint8_t* source, std::size_t size) const {
-  if (range.hashed == size) {
-    return hash_(source, size) == range.hash;
+inline bool MemoryMirror::same(const Range& range, Range::Check& check, const std::uint8_t* source) const {
+  if (check.hash) {
+    return hash_(source, check.size) == *check.hash;
   }
-  if (std::memcmp(range.data, source, size)) {
+  if (std::memcmp(range.data, source, check.size)) {
     return false;
   }
-  range.hash = hash_(range.data, size);
-  range.hashed = size;
+  check.hash = hash_(range.data, check.size);
   return true;
 }
 
@@ -187,12 +211,12 @@ inline void MemoryMirror::compare(const std::uint8_t* source, const Use& use, co
   const auto found = ranges_.find(source);
   // Before the bytes are read, so that the next drain finds a write made meanwhile.
   const auto written = stamp(source, use.size);
-  if (found == ranges_.end() || found->second.capacity < use.size) {
+  if (found == ranges_.end() || found->second.size < use.size) {
     auto& range = found == ranges_.end() ? added_[source] : found->second;
-    range.stamp = written;
-    range.hashed = 0;
+    const auto spread = (reinterpret_cast<std::uintptr_t>(source) >> 5) % check_period;
+    range.whole = {use.size, written, drain_, drain_ - spread, std::nullopt};
+    range.part = {};
     range.used = drain_;
-    range.checked = drain_ - (reinterpret_cast<std::uintptr_t>(source) >> 5) % check_period; // Spreads the checks.
     auto storage = allocate(use.size);
     std::memcpy(place(storage.get(), source), source, use.size);
     copied_bytes += use.size;
@@ -200,40 +224,47 @@ inline void MemoryMirror::compare(const std::uint8_t* source, const Use& use, co
     return;
   }
   auto& range = found->second;
-  const bool resumed = drain_ - std::exchange(range.used, drain_) >= check_period;
-  const bool reported = !written || written != range.stamp;
-  const bool grown = use.size > range.size;
-  if (use.kind == Kind::texture && !reported && !range.unreported && !grown && !resumed &&
-      drain_ - range.checked < check_period) {
+  range.used = drain_;
+  named_.emplace_back(&range, use.size);
+  auto& check = use.size == range.size ? range.whole : range.part;
+  if (check.size != use.size) {
+    check = range.whole;
+    check.size = use.size;
+    check.hash.reset();
+  }
+  const bool resumed = drain_ - std::exchange(check.used, drain_) >= check_period;
+  const bool reported = !written || !check.stamp || *written > *check.stamp;
+  if (use.kind == Kind::texture && !reported && !range.unreported && !resumed && drain_ - check.checked < check_period) {
     return;
   }
-  range.stamp = written;
-  range.checked = drain_;
+  check.stamp = written;
+  check.checked = drain_;
+  if (&check == &range.whole) {
+    range.part = {};
+  }
   compared_bytes += use.size;
-  if (!grown && same(range, source, use.size)) {
+  if (same(range, check, source)) {
     return;
   }
-  range.hashed = 0;
-  if (use.kind == Kind::texture && !reported && !grown && !resumed) {
+  range.whole.hash.reset();
+  range.part.hash.reset();
+  if (use.kind == Kind::texture && !reported && !resumed) {
     range.unreported = true;
     unreported.note(starlet::gx::WriteCheck::texture, reinterpret_cast<std::uintptr_t>(source), use.size);
   }
   auto& back = range.storage[range.front ^ 1];
   if (!back) {
-    back = allocate(range.capacity);
+    back = allocate(range.size);
   }
-  // The other buffer needs the whole range, also when this drain uses less of it.
-  const auto size = std::max(use.size, range.size);
   auto* bytes = place(back.get(), source);
   std::memcpy(bytes, source, use.size);
-  if (size > use.size) {
-    std::memcpy(bytes + use.size, range.data + use.size, size - use.size);
-  }
-  copied_bytes += size;
-  changes_.push_back({source, &range, size, nullptr});
+  std::memcpy(bytes + use.size, range.data + use.size, range.size - use.size);
+  copied_bytes += range.size;
+  changes_.push_back({source, &range, range.size, nullptr});
 }
 
 inline void MemoryMirror::commit() {
+  committed_ = drain_;
   for (auto& change : changes_) {
     auto* range = change.range;
     if (const auto added = added_.find(change.source); added != added_.end()) {
@@ -248,17 +279,22 @@ inline void MemoryMirror::commit() {
       }
       range->front = 0;
       range->storage[0] = std::move(change.storage);
-      range->capacity = change.size;
+      range->size = change.size;
       largest_ = std::max(largest_, change.size);
+      named_.emplace_back(range, change.size);
     } else {
       range->front ^= 1;
     }
-    range->size = change.size;
     range->data = place(range->storage[range->front].get(), change.source);
     range->generation = ++generations_;
     by_data_[range->data] = range;
   }
   changes_.clear();
+  for (const auto& [range, size] : named_) {
+    range->named = range->drain == committed_ ? std::max(range->named, size) : size;
+    range->drain = committed_;
+  }
+  named_.clear();
   if (drain_ % idle_drains == 0) {
     drop_idle_ranges();
   }
@@ -287,7 +323,7 @@ inline MemoryMirror::Range* MemoryMirror::find(const void* data, std::size_t siz
     if (offset >= largest_) {
       break;
     }
-    if (offset <= it->second.size && size <= it->second.size - offset) {
+    if (named(it->second, offset + size)) {
       return &it->second;
     }
   }

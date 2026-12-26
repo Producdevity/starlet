@@ -1,7 +1,9 @@
 #include "memory_mirror.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -19,14 +21,36 @@ std::uint64_t hash(const void* data, std::size_t size) {
 }
 
 struct Memory {
+    static constexpr std::size_t block = 1024;
     std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(1 << 16);
-    std::uint64_t stamp = 0;
+    std::vector<std::uint64_t> stamps = std::vector<std::uint64_t>((1 << 16) / block);
+    std::uint64_t clock = 0;
     bool mapped = true;
     MemoryMirror mirror{hash};
 
+    // As HostMemory: the newest write to the blocks of the range.
+    std::optional<std::uint64_t> stamp(const void* data, std::size_t size) const {
+        if (!mapped) return std::nullopt;
+        const auto at = static_cast<std::size_t>(static_cast<const std::uint8_t*>(data) - bytes.data());
+        std::uint64_t latest = 0;
+        for (auto b = at / block; b <= (at + size - 1) / block; ++b) latest = std::max(latest, stamps[b]);
+        return latest;
+    }
+    void write(std::size_t at, std::uint8_t value) {
+        bytes[at] = value;
+        stamps[at / block] = ++clock;
+    }
     void drain() {
-        mirror.compare([this](const void*, std::size_t) { return mapped ? std::optional(stamp) : std::nullopt; });
+        mirror.compare([this](const void* data, std::size_t size) { return stamp(data, size); });
         mirror.commit();
+    }
+    void texture(std::size_t at, std::size_t size) { mirror.use_texture(0, &bytes[at], size); }
+    // One use, with the binding gone after it.
+    void use_once(std::size_t size, std::size_t at = 0) {
+        texture(at, size);
+        drain();
+        texture(32768, 64);
+        drain();
     }
     const MemoryMirror::Range* find(std::size_t at, std::size_t size, std::size_t& offset) {
         return mirror.find(bytes.data() + at, size, offset);
@@ -88,10 +112,13 @@ void hashed_ranges_follow_every_write() {
     drain(256);
     m.bytes[100] = 2;
     drain(128);
-    check(m.read(0, 256)[100] == 2 && m.read(0, 256)[200] == 1, "a shorter use of a hashed range is compared");
+    check(m.read(0, 256) && m.read(0, 256)[100] == 2, "a draw before a shorter use may read the longer one");
+    m.bytes[100] = 4;
+    drain(128);
+    check(m.read(0, 128)[100] == 4 && !m.read(0, 256), "a shorter use of a hashed range is compared, the rest not found");
     m.bytes[100] = 3;
     drain(256);
-    check(m.read(0, 256)[100] == 3, "and the whole range after it");
+    check(m.read(0, 256)[100] == 3 && m.read(0, 256)[200] == 1, "and the whole range after it");
 }
 
 void ranges_grow() {
@@ -106,8 +133,10 @@ void ranges_grow() {
     m.bytes[10] = 3;
     m.mirror.use_array(0, &m.bytes[0], 32);
     m.drain();
-    check(m.read(0, 128)[10] == 3 && m.read(0, 128)[90] == 7 && m.generation(0, 128) != before,
-          "a shorter use keeps the rest");
+    check(m.read(0, 32)[10] == 3 && m.generation(0, 32) != before, "a shorter use updates its part");
+    m.mirror.use_array(0, &m.bytes[0], 128);
+    m.drain();
+    check(m.read(0, 128)[10] == 3 && m.read(0, 128)[90] == 7, "and keeps the rest");
 }
 
 void textures_follow_reported_writes() {
@@ -120,8 +149,7 @@ void textures_follow_reported_writes() {
     m.mirror.use_texture(0, &m.bytes[0], 4096);
     m.drain();
     check(m.mirror.compared_bytes - compared <= 4096, "an unwritten texture is rarely compared");
-    m.bytes[5] = 9;
-    ++m.stamp;
+    m.write(5, 9);
     m.mirror.use_texture(0, &m.bytes[0], 4096);
     m.drain();
     check(m.read(0, 4096)[5] == 9, "a reported write is seen at the next drain");
@@ -150,7 +178,7 @@ void an_unreported_write_is_found_whichever_drains_use_the_texture() {
                     m.mirror.use_texture(0, &m.bytes[4096], 64);
                 }
                 m.drain();
-                found = uses > 1 && uses < 18 && m.read(0, 64)[8] == 1;
+                found = uses > 1 && uses < 18 && m.read(0, 64) && m.read(0, 64)[8] == 1;
             }
             check(found, "found within a period of uses");
         }
@@ -179,6 +207,81 @@ void a_binding_outlives_its_frame() {
     m.bytes[1] = 5;
     m.drain();
     check(m.read(0, 64)[1] == 4, "outside the arena it is not read again");
+    for (unsigned i = 0; i < 3000; ++i) m.drain();
+    check(m.read(0, 64), "and stays while it is bound");
+}
+
+void a_short_use_does_not_hide_a_write_to_the_rest() {
+    Memory m;
+    for (unsigned i = 0; i < 3; ++i) { m.texture(0, 4096); m.drain(); }
+    m.use_once(4096);
+    m.write(3000, 1);
+    m.write(10, 1);
+    m.use_once(1024);
+    m.texture(0, 4096);
+    m.drain();
+    check(m.read(0, 4096)[3000] == 1 && m.read(0, 4096)[10] == 1, "the next whole use finds the write");
+    check(m.unreported() == 0, "as a reported one");
+}
+
+void short_uses_do_not_put_off_the_check_of_the_rest() {
+    // The address decides which drain checks the range.
+    for (std::size_t at = 0; at < 16 * 32; at += 32) {
+        Memory m;
+        m.use_once(8192, at);
+        m.bytes[at + 8000] = 5;
+        unsigned pairs = 0;
+        for (bool found = false; !found && pairs < 64; ++pairs) {
+            m.use_once(1024, at);
+            m.texture(at, 8192);
+            m.drain();
+            found = m.read(at, 8192)[8000] == 5;
+            m.texture(32768, 64);
+            m.drain();
+        }
+        check(pairs <= 5, "an unreported write to the rest is found within a period");
+        check(m.unreported() == 1, "and counted");
+    }
+}
+
+void short_uses_alone_are_rarely_compared() {
+    Memory m;
+    m.use_once(8192);
+    m.write(10, 1);
+    const auto compared = m.mirror.compared_bytes;
+    for (unsigned i = 0; i < 64; ++i) { m.texture(0, 1024); m.drain(); }
+    check(m.read(0, 1024)[10] == 1, "the write is found");
+    check(m.mirror.compared_bytes - compared <= 6 * 1024, "and later uses follow the reports again");
+}
+
+void a_binding_replaced_after_a_draw_is_compared() {
+    const std::function<void(Memory&, std::size_t)> binds[] = {
+        [](Memory& m, std::size_t at) { m.mirror.use_array(0, &m.bytes[at], 4096); },
+        [](Memory& m, std::size_t at) { m.mirror.use_texture(0, &m.bytes[at], 4096); }};
+    for (const auto& bind : binds) {
+        Memory m;
+        bind(m, 0);
+        m.drain();
+        m.write(0, 9);
+        bind(m, 8192);
+        m.drain();
+        check(m.read(0, 4096) && m.read(0, 4096)[0] == 9, "a draw before the new binding reads the drain's bytes");
+        m.drain();
+        check(!m.read(0, 4096), "the drain after it does not name the old binding");
+    }
+}
+
+void memory_the_drain_does_not_name_is_not_found() {
+    Memory m;
+    m.mirror.use_palette(&m.bytes[0], 512);
+    m.drain();
+    check(m.read(0, 512), "found in the drain that names it");
+    m.write(0, 7);
+    m.drain();
+    check(!m.read(0, 512), "not in the next");
+    m.mirror.use_palette(&m.bytes[0], 512);
+    m.drain();
+    check(m.read(0, 512) && m.read(0, 512)[0] == 7, "found again when named again");
 }
 
 void a_copy_destination_is_not_read() {
@@ -249,6 +352,11 @@ int main() {
         an_unreported_write_is_found_whichever_drains_use_the_texture();
         a_texture_used_again_is_compared();
         a_binding_outlives_its_frame();
+        a_short_use_does_not_hide_a_write_to_the_rest();
+        short_uses_do_not_put_off_the_check_of_the_rest();
+        short_uses_alone_are_rarely_compared();
+        a_binding_replaced_after_a_draw_is_compared();
+        memory_the_drain_does_not_name_is_not_found();
         a_copy_destination_is_not_read();
         versions_advance_the_generation();
         the_decoder_overlaps_the_next_comparison();
