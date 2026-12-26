@@ -11,14 +11,12 @@
 
 namespace aurora::starlet_backend {
 
-// Runs tasks in order on a thread of its own.
 class TaskThread {
 public:
   explicit TaskThread(void (*failed)(const char* message)) : failed_(failed) {}
-  // Finishes the posted tasks.
   ~TaskThread() { stop(); }
 
-  // False when begin, which runs on the thread first, fails.
+  // begin and end run on the thread.
   bool start(std::function<bool()> begin, std::function<void()> end) {
     std::promise<bool> ready;
     auto result = ready.get_future();

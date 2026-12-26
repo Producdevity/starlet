@@ -50,7 +50,7 @@ public:
   // mirror_miss() after the feed and stop using the mirror.
   const std::uint8_t* readable(const void* pointer, std::size_t size) const;
   starlet::gx::ByteView mirror_miss() const { return mirror_miss_; }
-  // Prints mirrored bytes that differ from memory. The game must wait for the feed.
+  // The game must wait for the feed.
   void verify_mirror(bool on) { verify_ = on; }
   // The bridge wrote this texture map's tiles into its own buffer, which no mirror holds.
   void note_tiles(unsigned map, const void* pointer, std::size_t size);
@@ -128,7 +128,7 @@ private:
   bool mirrored(const std::uint8_t* p) const {
     return !in_region(p) && std::find(tiles_.begin(), tiles_.end(), p) == tiles_.end();
   }
-  // Behind a GX address, before the mirror. owned: a copy's storage.
+  // owned: a copy's storage.
   std::uint8_t* game_pointer(std::uint32_t address, std::size_t size, bool& owned) const;
   void advance_generations(const std::uint8_t* begin, std::size_t size);
   void verify(const char* what, const std::uint8_t* memory, const std::uint8_t* mirrored, std::size_t size) const;
@@ -178,7 +178,7 @@ private:
     std::uint64_t stamp;
   };
   std::vector<FifoSource> fifo_sources_; // In FIFO order.
-  std::size_t fifo_source_ = 0; // The last one found.
+  std::size_t fifo_source_ = 0;
   struct ArraySlot {
     const void* pointer = nullptr;
     std::size_t size = 0;

@@ -52,23 +52,19 @@ public:
 
   private:
     friend class MemoryMirror;
-    // One takes the next contents while the decoder reads the other.
     std::array<std::unique_ptr<std::uint8_t[]>, 2> storage;
     unsigned front = 0;
-    // The committed drain that named the range, and how much of it.
     std::uint64_t drain = 0;
     std::size_t named = 0;
     struct Check {
       std::size_t size = 0;
       std::optional<std::uint64_t> stamp;
       std::uint64_t used = 0, checked = 0;
-      // Set once a comparison found the bytes unchanged. Hashing reads half as much memory as comparing.
+      // Hashing reads half as much memory as comparing.
       std::optional<std::uint64_t> hash;
     };
-    // A shorter use says nothing about the rest, so it has a check of its own.
     Check whole, part;
     std::uint64_t used = 0;
-    // Changed without a reported write: every drain compares it.
     bool unreported = false;
   };
   // The range starts offset bytes before data. Null when the committed drain did not name the memory.
@@ -82,13 +78,10 @@ public:
   void renew_generations();
 
   std::uint64_t compared_bytes = 0, copied_bytes = 0;
-  // Textures whose old bytes were in use for up to check_period drains, by host address.
   starlet::gx::UnreportedWrites unreported;
 
 private:
   enum class Kind : std::uint8_t { texture, untracked };
-  // Textures are compared when a write was reported, every check_period drains, and when used again after as many
-  // without a use. Other ranges are compared at every drain that uses them.
   static constexpr std::uint64_t check_period = 16, idle_drains = 1024;
   struct Use {
     std::size_t size;
@@ -104,7 +97,7 @@ private:
     const std::uint8_t* source;
     Range* range;
     std::size_t size;
-    std::unique_ptr<std::uint8_t[]> storage; // For a new or grown range.
+    std::unique_ptr<std::uint8_t[]> storage;
   };
 
   static constexpr std::size_t alignment = 64;
@@ -129,7 +122,7 @@ private:
   std::uint64_t layout_ = 1, drain_ = 1, committed_ = 0, generations_ = std::uint64_t{1} << 62;
   std::array<Binding, 16> arrays_{};
   std::array<Binding, 8> textures_{};
-  std::vector<Binding> replaced_; // Earlier drains' bindings.
+  std::vector<Binding> replaced_;
   std::unordered_set<const void*> copy_destinations_;
   std::unordered_map<const std::uint8_t*, Use> uses_;
   std::map<const std::uint8_t*, Range> ranges_;

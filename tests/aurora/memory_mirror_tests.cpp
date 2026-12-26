@@ -45,7 +45,6 @@ struct Memory {
         mirror.commit();
     }
     void texture(std::size_t at, std::size_t size) { mirror.use_texture(0, &bytes[at], size); }
-    // One use, with the binding gone after it.
     void use_once(std::size_t size, std::size_t at = 0) {
         texture(at, size);
         drain();
