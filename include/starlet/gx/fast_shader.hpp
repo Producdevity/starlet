@@ -16,6 +16,9 @@ std::string fast_fragment_source(const TevPipeline&, const IndirectSnapshot&, st
                                  bool early_depth, bool constant_alpha, bool batched = false, std::uint8_t affine = 0,
                                  std::uint8_t fog = 0, std::uint8_t wide_registers = 0, const ZTextureProgram& = {},
                                  bool zero_alpha = false, bool vertex_fog = false, std::uint8_t biased_maps = 0xff);
+// Its uGxIndirectRows. An S row holds the offset's right shift in w, the T row below it the multiplier.
+std::array<std::array<std::int32_t, 4>, 6> fast_indirect_rows(const std::array<std::array<std::int32_t, 4>, 6>& rows);
+
 // The fog factor at window depth z, a highp float expression: statements declare fogX, factor uses it.
 struct FastFogGlsl { std::string statements, factor; };
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z);

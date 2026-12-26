@@ -1,5 +1,6 @@
 #include "draw_fixture.hpp"
 #include "starlet/gx/direct.hpp"
+#include "starlet/gx/fast_shader.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -278,6 +279,23 @@ void indirect_formats_and_lod() {
     }
 }
 
+void fast_indirect_offsets() {
+    std::mt19937 random(1);
+    bool same = true;
+    for (int exponent = -17; exponent <= 46; ++exponent) for (unsigned n = 0; n < 200; ++n) {
+        IndirectMatrix matrix;
+        for (auto& row : matrix.rows) row = {{int(random() % 2048) - 1024, int(random() % 2048) - 1024, int(random() % 2048) - 1024, exponent}};
+        const TevColor sample{0, std::uint8_t(random()), std::uint8_t(random()), std::uint8_t(random())};
+        const auto rows = fast_indirect_rows({matrix.rows[0], matrix.rows[1]});
+        std::array<std::int32_t, 2> offset{};
+        for (unsigned r = 0; r < 2; ++r) {
+            const int dot = rows[r][0] * (sample[3] - 128) + rows[r][1] * (sample[2] - 128) + rows[r][2] * (sample[1] - 128);
+            offset[r] = std::int32_t(std::uint32_t(dot >> rows[0][3]) * std::uint32_t(rows[1][3]) << 8) >> 8;
+        }
+        same = same && offset == evaluate_indirect_offset(matrix, sample, 7);
+    }
+    check(same, "the fast shader's shift and multiplier give the exact offset for every exponent");
+}
 void indirect_lookup_and_offsets() {
     IndirectMatrix matrix;
     matrix.rows = {{{{512,0,0,-2}},{{0,512,0,-2}}}};
@@ -780,7 +798,7 @@ int main(int argc, char** argv) {
         direct_parity_cases();
         fast_program_rebuilds();
         disabled_lookup_draws();
-        clipped_texture_projection(); clip_disabled_draws(); offscreen_clip_disabled_draws(); clip_disabled_depth(); deferred_shader_source(); mipmap_lod_controls(); perspective_integration(); inactive_indirect_inputs(); indirect_formats_and_lod(); indirect_lookup_and_offsets(); rgb8_full_replacement(); rgb8_alpha_update(); rgba6_fetch_boundary(); depth_shader_order(); routing_ownership_and_keys(); automatic_repeat_coordinates(); shared_maps_and_dead_inputs(); rejection_and_limits();
+        clipped_texture_projection(); clip_disabled_draws(); offscreen_clip_disabled_draws(); clip_disabled_depth(); deferred_shader_source(); mipmap_lod_controls(); perspective_integration(); inactive_indirect_inputs(); indirect_formats_and_lod(); fast_indirect_offsets(); indirect_lookup_and_offsets(); rgb8_full_replacement(); rgb8_alpha_update(); rgba6_fetch_boundary(); depth_shader_order(); routing_ownership_and_keys(); automatic_repeat_coordinates(); shared_maps_and_dead_inputs(); rejection_and_limits();
         if (argc == 2) {
             Fixture f; const auto c = f.capture(); const auto p = plan_gles_draw(packet(c));
             std::ofstream(std::string(argv[1]) + ".vert") << pipeline(p).vertex;

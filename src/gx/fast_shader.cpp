@@ -1,5 +1,6 @@
 #include "starlet/gx/fast_shader.hpp"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -73,6 +74,13 @@ std::string alpha_test(TevCompare op, unsigned index) {
     const char* operators[] = {"", "<", "==", "<=", ">", "!=", ">=", ""};
     return "(alpha " + std::string(operators[code(op)]) + " uGxTevAlphaRef[" + std::to_string(index) + "])";
 }
+const char* indirect_offset = R"(
+ivec2 gxIndirectOffset(ivec4 texel, ivec4 rowS, ivec4 rowT, ivec3 bias) {
+    ivec3 v = texel.abg - bias;
+    ivec2 dots = ivec2(rowS.x*v.x + rowS.y*v.y + rowS.z*v.z, rowT.x*v.x + rowT.y*v.y + rowT.z*v.z);
+    return (dots >> rowS.w) * rowT.w;
+}
+)";
 }
 
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
@@ -90,6 +98,16 @@ FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
     const char* factor = fog_type == 2 ? "fogX" : fog_type == 4 ? "1.0-exp2(-8.0*fogX)" : fog_type == 5 ? "1.0-exp2(-8.0*fogX*fogX)"
                          : fog_type == 6 ? "exp2(-8.0*(1.0-fogX))" : "exp2(-8.0*(1.0-fogX)*(1.0-fogX))";
     return {f.str(), factor};
+}
+
+std::array<std::array<std::int32_t, 4>, 6> fast_indirect_rows(const std::array<std::array<std::int32_t, 4>, 6>& rows) {
+    auto out = rows;
+    for (unsigned s = 0; s < 6; s += 2) {
+        const auto exponent = rows[s][3];
+        out[s][3] = 3 + std::max(-exponent, 0);
+        out[s + 1][3] = exponent < 24 ? 1 << std::max(exponent, 0) : 0;
+    }
+    return out;
 }
 
 bool fast_alpha_test(const TevPipeline& tev) {
@@ -133,7 +151,7 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     if (fog_type && (fog & 16) && !vertex_fog) f << "uniform highp float uGxFogCenter;\nuniform highp float uGxFogTable[10];\n";
     if (indirect_coordinates(indirect)) f << "uniform highp vec2 uGxImageSize[16];\n";
     if (indirect.lookup_mask) f << "uniform highp vec4 uGxIndirectScale[4];\n"
-                                   "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset_glsl();
+                                   "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset;
     // GX uses only a register's low 8 bits as an A, B or C operand and as output. gxLow8 turns k/255 into
     // (k&255)/255; 0.5/256 absorbs mediump rounding.
     f << "layout(location=0) out vec4 gxFragmentColor;\n"
@@ -178,8 +196,7 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
                       << ",uGxIndirectRows[" << (s.matrix - 1) * 2 << "],uGxIndirectRows[" << (s.matrix - 1) * 2 + 1 << "],"
                       << indirect_bias_glsl(s) << ");\n";
                 else f << "        ivec2 offset=ivec2(0);\n";
-                f << "        ivec2 fixedUV=(" << indirect_wrap_glsl(s, "base") << "+offset)&ivec2(0xffffff);\n"
-                  << "        fixedUV=(fixedUV&ivec2(0x7fffff))-(fixedUV&ivec2(0x800000));\n";
+                f << "        ivec2 fixedUV=((" << indirect_wrap_glsl(s, "base") << "+offset)<<8)>>8;\n";
                 uv = "vec2(fixedUV)/(128.0*uGxImageSize[" + std::to_string(i) + "])";
             } else uv = uv_of(stage.texture_coord) + "*uGxCoordinateScale[" + std::to_string(i) + "]";
             auto sampled = sample(stage.texture_map, uv);

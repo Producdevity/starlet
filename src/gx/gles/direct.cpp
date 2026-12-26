@@ -3380,8 +3380,9 @@ struct GlesDirect::Impl {
         if ((changes & indirect) && p.plan->indirect.lookup_mask) {
             for (unsigned i = 0; i < 4; ++i) if (p.indirect_scales[i].update(s.indirect_scale[i]))
                 glUniform4f(p.indirect_scales[i].location, s.indirect_scale[i][0], s.indirect_scale[i][1], s.indirect_scale[i][2], s.indirect_scale[i][3]);
-            for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(s.indirect_rows[i]))
-                glUniform4i(p.indirect_rows[i].location, s.indirect_rows[i][0], s.indirect_rows[i][1], s.indirect_rows[i][2], s.indirect_rows[i][3]);
+            const auto rows = fast_indirect_rows(s.indirect_rows);
+            for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(rows[i]))
+                glUniform4i(p.indirect_rows[i].location, rows[i][0], rows[i][1], rows[i][2], rows[i][3]);
         }
         if (changes & lod_bias) for (unsigned map = 0; map < 8; ++map) if ((p.plan->biased_maps & (1u << map)) && p.bias[map].update({{s.sampler_lod[map][0]}}))
             glUniform1f(p.bias[map].location, s.sampler_lod[map][0]);
