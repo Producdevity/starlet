@@ -53,7 +53,7 @@ void register_options() {
     std::lock_guard queue_lock(g_queue_lock);
     queued.swap(g_queue);
   }
-  // The overlay keeps the descriptor's context pointer for the life of the process.
+  // The overlay keeps the descriptor's context pointer until the process ends.
   for (auto& item : queued) {
     auto* option = new QueuedOption(std::move(item));
     spo_id page = 0;
@@ -163,7 +163,7 @@ void frame(int width, int height) {
     }
     g_ready = true;
   }
-  // The overlay assumes this default state; the renderer's last pass leaves another.
+  // The overlay assumes this state.
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   const GLenum back = GL_BACK;
   glDrawBuffers(1, &back);
@@ -200,7 +200,7 @@ bool event(const SDL_Event& e) {
     return false;
   }
   std::lock_guard lock(g_lock);
-  // The second screen's window and touch events; the overlay keeps its own touches from the game.
+  // The second screen's events. The overlay hides its own touches from the game.
   if (spo_handle_sdl3_screen_event(&e) != 0) {
     return true;
   }
@@ -211,7 +211,7 @@ bool event(const SDL_Event& e) {
                          e.gbutton.down ? 1 : 0) != 0) {
       return true;
     }
-    // Aurora's process_event owns the event and reads it next; "Face buttons" rewrites it there.
+    // Aurora's process_event reads the event next. "Face buttons" rewrites it here.
     spo_map_sdl3_event(const_cast<SDL_Event*>(&e));
     return false;
   case SDL_EVENT_GAMEPAD_AXIS_MOTION:

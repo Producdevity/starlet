@@ -160,7 +160,7 @@ public:
       visible = context.GetDocument(i)->IsVisible();
     }
     visible = visible && width > 0 && height > 0;
-    // With effects on, one empty frame after the UI hides lets the GL thread free its targets.
+    // With effects on, an empty frame after the UI hides lets the GL thread free its targets.
     if (!visible && recording_.idle() && (!effects_ || !shown_)) {
       return;
     }

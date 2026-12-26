@@ -3,13 +3,12 @@
 union SDL_Event;
 struct aurora_starlet_option;
 
-// Performance overlay and settings menu (sbc-port-overlay). Without STARLET_WITH_OVERLAY every call
-// does nothing.
+// Performance overlay and settings menu (sbc-port-overlay). Without STARLET_WITH_OVERLAY the calls do nothing.
 namespace aurora::starlet_backend::overlay {
 
 // GL thread, after the frame is drawn into the window and before the swap.
 void frame(int width, int height);
-// Main thread. True when the overlay used the event and the game must not see it.
+// Main thread. True hides the event from the game.
 bool event(const SDL_Event& event);
 // GL thread, before the context is released.
 void shutdown();

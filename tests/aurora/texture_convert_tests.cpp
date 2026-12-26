@@ -86,7 +86,7 @@ std::uint8_t expand5(unsigned n) { return static_cast<std::uint8_t>((n << 3) | (
 std::uint8_t expand6(unsigned n) { return static_cast<std::uint8_t>((n << 2) | (n >> 4)); }
 Color expand565(unsigned n) { return {expand5(n >> 11), expand6((n >> 5) & 63), expand5(n & 31), 255}; }
 
-// Interpolates as S3TC does, like Starlet's decoder.
+// As S3TC does.
 Color bc1_texel(const std::uint8_t* block, unsigned x, unsigned y) {
     const unsigned a = block[0] | block[1] << 8, b = block[2] | block[3] << 8;
     const Color c0 = expand565(a), c1 = expand565(b);

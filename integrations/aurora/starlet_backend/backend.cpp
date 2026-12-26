@@ -47,7 +47,7 @@ namespace aurora::starlet_backend {
 namespace {
 Module Log("aurora::starlet");
 #if !STARLET_AURORA_UPSTREAM
-// Aurora's UI passes can leave a GL error pending, which Starlet's checks would blame on Starlet.
+// Aurora's UI passes can leave a GL error pending, which Starlet's checks would report as Starlet's.
 void clear_aurora_errors() {
   static std::unordered_set<gl::GLenum> reported;
   for (unsigned i = 0; i < 16; ++i) {
@@ -62,7 +62,7 @@ void clear_aurora_errors() {
 
 std::atomic<std::uint64_t> gl_task_us{0};
 
-// One log line per kind of failure, however many draws a frame rejects.
+// Logs each kind of failure once, however many draws a frame rejects.
 class Failures {
 public:
   void note(const char* what, const starlet::gx::State* state = nullptr) {
@@ -201,8 +201,7 @@ public:
     }
   }
 
-  // Like Aurora's own renderer, answers from a readback one frame or more old, so the game never
-  // waits for the GPU.
+  // From a readback at least one frame old, as in Aurora's own renderer, so the game never waits for the GPU.
   bool peek_depth(int x, int y, std::uint32_t& value) {
     try {
       promote_depth();
@@ -288,9 +287,8 @@ struct Backend {
     memory.set_snapshot_pool(texture_writes().pool(), TextureWrites::frame_bytes);
   }
 
-  // Aurora clears colour, alpha and depth to the copy-clear values when a frame begins, whatever
-  // the update masks, and games rely on it. Nothing uses the EFB columns right of the
-  // frame, so the clear covers them too.
+  // Games rely on Aurora clearing colour, alpha and depth when a frame begins, whatever the update masks. The clear
+  // includes the unused EFB columns right of the frame.
   void clear_efb() {
     try {
       auto clear = starlet::gx::plan_copy_clear(decoder.state(), {0, 0, starlet::gx::EfbLayout::width, efb.height});
@@ -355,7 +353,7 @@ std::atomic<int> render_divisor{1};
 std::once_flag created;
 
 #if STARLET_AURORA_UPSTREAM
-// Owns the GL context from initialize() on; Aurora's main thread never issues a GL call.
+// Owns the GL context from initialize() on; the main thread issues no GL calls.
 class GlThread {
 public:
   bool start(SDL_Window* window, SDL_GLContext context) {
@@ -443,7 +441,7 @@ struct GlContext {
   GlThread thread;
   std::mutex mutex;
   std::condition_variable idle;
-  unsigned presents_pending = 0; // Frames posted to the GL thread and not yet swapped.
+  unsigned presents_pending = 0; // Posted to the GL thread and not yet swapped.
 };
 
 GlContext& gl_context() {
@@ -453,9 +451,8 @@ GlContext& gl_context() {
 
 void post_on_gl(std::function<void()> task) { gl_context().thread.post(std::move(task)); }
 void run_on_gl(std::function<void()> task) { gl_context().thread.run(std::move(task)); }
-// Main thread, before the first frame: builds the listed programs the cache lacks behind a progress
-// bar. On Mali, builds beside the running game stall its GL thread for up to seconds each (R36S,
-// Mali-G31 r13p0).
+// Main thread, before the first frame: builds the missing listed programs behind a progress bar. On Mali, builds beside
+// the running game stall its GL thread for up to seconds each (R36S, Mali-G31 r13p0).
 void prepare_programs(starlet::gx::GlesRenderer& renderer) {
   auto s = renderer.program_builder();
   while (s.running && !s.planned) {
@@ -467,7 +464,7 @@ void prepare_programs(starlet::gx::GlesRenderer& renderer) {
     Log.info("Preparing {} shaders", s.to_build);
     auto& g = gl_context();
     for (; s.running && !s.lists_done; s = renderer.program_builder()) {
-      // A quit stays queued for the game, which exits once the builder is in the background.
+      // A quit stays queued for the game.
       SDL_PumpEvents();
       if (SDL_HasEvent(SDL_EVENT_QUIT)) {
         break;
@@ -511,7 +508,7 @@ void run_on_gl(std::function<void()> task) {
 }
 #endif
 
-// The list a package ships beside the executable, then the one this device's runs add to.
+// The package's list beside the executable, then this device's own.
 std::vector<std::string> program_lists(const std::string& cache) {
   std::vector<std::string> lists;
   std::error_code error;
@@ -631,7 +628,6 @@ void process(const std::uint8_t* data, std::size_t size) {
 
 #if STARLET_AURORA_UPSTREAM
 bool set_gl_attributes() {
-  // The window's framebuffer only receives the presented frame.
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -666,7 +662,7 @@ bool initialize() {
   if (!SDL_GL_SetSwapInterval(interval)) {
     Log.warn("Starlet could not set swap interval {}: {}", interval, SDL_GetError());
   }
-  // The GL thread takes the context from here.
+  // The GL thread takes the context.
   if (!SDL_GL_MakeCurrent(g.window, nullptr)) {
     Log.warn("Starlet could not release the OpenGL ES context: {}", SDL_GetError());
   }
@@ -690,7 +686,7 @@ extern "C" __attribute__((weak)) unsigned aurora_bench_take_capture();
 extern "C" __attribute__((weak)) void aurora_bench_present(unsigned framebuffer, unsigned width, unsigned height,
                                                            unsigned tag);
 
-// At most two frames wait for the GL thread, so the game cannot run ahead.
+// The game cannot run more than two frames ahead of the GL thread.
 static void present_frame(Backend& b) {
   auto& g = gl_context();
   if (!b.drawn) {
@@ -769,8 +765,7 @@ void end_frame() {
     present_frame(*b);
   }
 #else
-  // Aurora's own passes this frame run after Starlet's work on the same context and must not trust
-  // their state shadow.
+  // Aurora's own passes follow on the same context and must not trust their state shadow.
   gfx::render_worker::enqueue_work([] {
     gl::reset_state_cache();
     gl::invalidate_texture_bindings();

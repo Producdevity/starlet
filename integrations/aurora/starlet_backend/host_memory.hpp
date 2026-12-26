@@ -14,19 +14,19 @@
 
 namespace aurora::starlet_backend {
 
-// Gives host pointers the 32-bit GX addresses Starlet's decoder works in. The game's MEM1 arena
-// maps linearly below window_base; other ranges get window addresses as the command stream names
-// them. Every address keeps its pointer's alignment modulo 32.
+// Gives host pointers the 32-bit GX addresses Starlet's decoder works in. The game's MEM1 arena maps linearly below
+// window_base; other ranges get window addresses when the stream names them. Addresses keep their pointer's alignment
+// modulo 32.
 class HostMemory final : public starlet::gx::MemoryReader {
 public:
   HostMemory(const void* arena, std::size_t arena_size);
 
-  // 0 for null or when no address space is left. aligned asks for a 32-byte aligned address, as
-  // texture and TLUT registers hold them, even for a misaligned pointer.
+  // 0 for null or when no address space is left. aligned: 32-byte aligned even for a misaligned pointer, as texture and
+  // TLUT registers need.
   std::uint32_t address(const void* pointer, std::size_t size, bool aligned = false);
-  // An EFB copy's destination. Aurora names each copy by its destination pointer and keeps it as a
-  // texture of its own, so each gets private addresses and storage and never writes game memory.
-  // replaced names a range given up because the copy outgrew it.
+  // An EFB copy's destination. Aurora keeps each copy as a texture named by its destination pointer, so copies get
+  // private addresses and storage and never write game memory. replaced: a range given up because the copy outgrew
+  // it.
   struct CopyTarget {
     std::uint32_t address = 0;
     std::size_t size = 0;
@@ -37,57 +37,54 @@ public:
   CopyTarget copy_target(const void* pointer, std::size_t size);
   // host_order is Aurora's `le` flag.
   void set_array(std::uint32_t address, std::size_t size, bool host_order);
-  // Call before decoding a drained FIFO buffer. The game does not run during a feed, so host-order
-  // arrays, whose writes nobody reports, are hashed once per feed.
+  // Before decoding a drained FIFO buffer. The game does not run during a feed, so host-order arrays, whose writes
+  // nobody reports, are hashed once per feed.
   void begin_feed() {
     ++feed_;
     fifo_sources_.clear();
   }
-  // During a feed: [fifo, fifo + size) holds the arena bytes at source, copied when their write
-  // stamp was stamp.
+  // During a feed: [fifo, fifo + size) holds the arena bytes at source, copied at this write stamp.
   void note_fifo_source(const std::uint8_t* fifo, std::size_t size, const void* source, std::uint64_t stamp);
   bool in_arena(const void* pointer, std::size_t size) const;
-  // Any thread. Equal stamps of one arena range mean no write was reported in between.
+  // Any thread. Between equal stamps of a range no write was reported.
   std::uint64_t stamp(const void* pointer, std::size_t size) const;
-  // Names bytes that note_fifo_source() covers by their source and stamp.
+  // By source and stamp, for bytes note_fifo_source() covers.
   SourceIdentity source_identity(const void* bytes, std::size_t size) override;
-  // Any thread: the game stored or flushed this range of its data cache. Advances the generation of
-  // every big-endian array and loaded texture it touches.
+  // Any thread: the game stored or flushed this range. Advances the generation of the big-endian arrays and loaded
+  // textures in it.
   void note_write(const void* pointer, std::size_t size);
-  // The generation advances when version, the texture object's data version (GXInitTexObjData),
-  // changes or the range grows.
+  // version: the texture object's data version (GXInitTexObjData). The generation advances when it changes or the range
+  // grows.
   void note_texture(const void* pointer, std::size_t size, std::uint32_t version);
-  // Zero when no load names the pointer; Starlet then hashes the texture.
+  // Zero makes Starlet hash the texture.
   std::uint64_t source_generation(const void* pointer) override;
   // The pool is reused every frame, so its textures keep no generation.
   void set_snapshot_pool(const std::uint8_t* pool, std::size_t size) { pool_ = pool; pool_size_ = size; }
   // Null when the address is unmapped.
   std::uint8_t* pointer(std::uint32_t address, std::size_t size) const;
-  // snapshot holds the bytes a texture load found at source. The load is recorded before the copies
-  // ahead of it in the stream have run.
+  // snapshot holds the bytes a texture load found at source, before earlier copies in the stream ran.
   void note_snapshot(const void* snapshot, const void* source);
-  // Once the frame that recorded them has been decoded.
+  // After decoding the frame that recorded them.
   void forget_snapshots();
-  // What a texture load of pointer reads: the copy at a snapshot's source, if one has run by now.
+  // The copy at a snapshot's source, if one has run by now.
   const void* texture_source(const void* pointer);
-  // Whether a feed might run out of addresses for memory it names first.
+  // A feed might run out of addresses for new memory.
   bool window_nearly_full() const { return next_ - window_start() > (copies_start_ - window_start()) / 4 * 3; }
-  // Between feeds. Frees every address outside the arena but the copies' and the region's; registers
-  // that hold one must be written again.
+  // Between feeds. Frees every address outside the arena except the copies' and the region's. Registers that hold one
+  // must be written again.
   void reset_window();
-  // Gives the range linear addresses, so pointers inside it need no registering. Once, before any
-  // address() call names it.
+  // Gives the range linear addresses, so pointers inside it need no registering. Call once, before any address() call
+  // names it.
   void map_region(const std::uint8_t* data, std::size_t size);
   bool copy_destination(const void* pointer) const { return copy_targets_.count(pointer) != 0; }
-  // 0 when no copy has this destination. Unlike address(), this finds a copy keyed by null.
+  // 0 when no copy has this destination. Also finds a copy keyed by null.
   std::uint32_t copy_address(const void* pointer) const;
-  // Results cached under one epoch stay valid: it advances whenever an address or array description
-  // could change.
+  // Results cached under one epoch stay valid.
   std::uint64_t epoch() const { return epoch_; }
 
   bool copy(std::uint32_t address, std::uint8_t* destination, std::size_t size) override;
   starlet::gx::ByteView view(std::uint32_t address, std::size_t size) override;
-  // Every counter a generation derives from only grows, so their sum names the memory's state.
+  // All counters behind the generations only grow, so their sum identifies the memory's state.
   std::uint64_t write_epoch() override {
     return block_clock_.load(std::memory_order_relaxed) + writes_.load(std::memory_order_relaxed) + epoch_ + feed_;
   }
@@ -103,12 +100,12 @@ private:
     bool host_order;
     const std::uint8_t* data;
     std::uint64_t generation;
-    std::uint64_t digest = 0, feed = 0; // Host-order content hash and the feed it was taken in.
+    std::uint64_t digest = 0, feed = 0; // digest: a host-order array's content hash. feed: when it was taken.
   };
-  // Host-order arrays larger than this keep generation zero.
+  // Larger host-order arrays keep generation zero.
   static constexpr std::size_t max_digest_bytes = 8 << 20;
-  // A null or unset GX address must read nothing, so the arena starts at arena_base. A 256 MiB MEM1
-  // fits below window_base; GX texture registers hold 29-bit addresses, hence window_end.
+  // The arena starts at arena_base because a null GX address must read nothing. A 256 MiB MEM1 fits below window_base.
+  // GX texture registers hold 29-bit addresses, hence window_end.
   static constexpr std::uint32_t arena_base = 0x1000, window_base = 0x10002000, window_end = 0x20000000;
   const std::uint8_t* arena_;
   std::size_t arena_size_;
@@ -129,7 +126,7 @@ private:
     std::uint64_t generation = 0;
   };
   std::map<const std::uint8_t*, TextureRange> textures_; // By data pointer.
-  // The span of the pointers in textures_; source_generation takes no lock outside it.
+  // source_generation takes no lock outside this span of the pointers in textures_.
   std::atomic<std::uintptr_t> texture_low_{UINTPTR_MAX}, texture_high_{0};
   std::size_t largest_texture_ = 0;
   const std::uint8_t* pool_ = nullptr;

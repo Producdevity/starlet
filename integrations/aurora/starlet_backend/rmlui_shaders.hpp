@@ -69,7 +69,7 @@ void main() {
 }
 )";
 
-// Full-target quads for compositing and filters; a_position is already in clip space.
+// a_position is already in clip space.
 inline constexpr const char* kQuad = R"(#version 300 es
 uniform vec2 u_uv_offset;
 uniform vec2 u_uv_scale;

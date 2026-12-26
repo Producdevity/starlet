@@ -14,8 +14,8 @@
 
 namespace aurora::starlet_backend {
 
-// The bridge's own Aurora subcommand: u64 display-list pointer, u32 size, u64 write stamp when
-// copied (note_display_list). The next size bytes of the FIFO are that copy.
+// The bridge's own subcommand: u64 display-list pointer, u32 size, u64 write stamp when copied (note_display_list).
+// The copy follows in the FIFO.
 constexpr std::uint16_t list_source_command = 0x0f00;
 
 class EfbTarget {
@@ -23,13 +23,13 @@ public:
   virtual ~EfbTarget() = default;
   virtual void copy_texture(const starlet::gx::TextureCopy&, std::uint8_t* destination, std::size_t capacity,
                             std::uint32_t address) = 0;
-  // A copy replaces every earlier one in its destination range.
+  // A copy replaces earlier ones in its destination range.
   virtual void release(std::uint32_t address, std::size_t size) = 0;
-  // GXCreateFrameBuffer to GXRestoreFrameBuffer: draws and copies use a separate cleared target.
+  // Draws and copies use a separate cleared target.
   virtual void begin_offscreen() = 0;
   virtual void end_offscreen() = 0;
   virtual void clear(const starlet::gx::EfbClear&) = 0;
-  // For GXPeekZ: reads the EFB depth back as of this point in the stream.
+  // For GXPeekZ, as of this point in the stream.
   virtual void request_depth() = 0;
 };
 
@@ -38,8 +38,7 @@ struct StreamStats {
   std::uint64_t ignored = 0, unmapped = 0, repaired = 0, failed_copies = 0, clears = 0;
 };
 
-// Translates Aurora's GX command stream into the hardware stream Starlet decodes. Aurora's
-// extensions become the register writes they stand for; copies and offscreen passes go to the EFB
+// Translates Aurora's GX commands into the hardware stream Starlet decodes. Copies and offscreen passes go to the EFB
 // target.
 class AuroraStream {
 public:
@@ -50,7 +49,7 @@ public:
   bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
   bool filter_bp(std::uint8_t address, std::uint32_t& value);
   const StreamStats& stats() const { return stats_; }
-  // Not empty once the stream could not be followed; later buffers are skipped.
+  // Set once the stream could not be followed; later buffers are skipped.
   const std::string& failure() const { return failure_; }
 
 private:
@@ -65,7 +64,7 @@ private:
   bool vertex_size(std::uint8_t vat, std::size_t& size);
   bool aurora_command(std::size_t& pos);
   void set_array(unsigned slot_index, const void* pointer, std::uint32_t size, bool host_order);
-  // Frees the addresses of memory the stream no longer names.
+  // Of memory the stream no longer names.
   void recycle_addresses();
   void load_texture(const std::uint8_t* payload);
   void load_tlut(const std::uint8_t* payload);
@@ -83,7 +82,7 @@ private:
   StreamStats stats_;
   std::string failure_;
   const std::uint8_t* data_ = nullptr;
-  std::size_t size_ = 0; // The host command being handled.
+  std::size_t size_ = 0; // Of the host command being handled.
   std::array<std::uint8_t, 20> tlut_formats_{};
   // As GXSetTexCopySrc/Dst would have written them.
   std::uint32_t copy_source_ = 0x49000000, copy_size_ = 0x4a000000, copy_stride_ = 0x4d000000, copy_command_ = 0;
@@ -92,11 +91,9 @@ private:
   // Aurora names a copy by any pointer, null included.
   const void* copy_destination_ = nullptr;
   bool copy_destination_set_ = false;
-  // The last texture object each map loaded.
   struct TextureSlot {
     std::array<std::uint8_t, 34> payload{};
     std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
-    // What the image address names.
     const void* image = nullptr;
     std::size_t image_size = 0;
     starlet::gx::TextureExtent extent{};

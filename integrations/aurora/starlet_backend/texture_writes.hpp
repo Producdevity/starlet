@@ -12,16 +12,14 @@
 
 namespace aurora::starlet_backend {
 
-// Decides which texture loads are copied (texture_data): those of pages the game reported writing
-// this frame, or seen rewritten while in use. A copy serves later loads of the pointer until a
-// reported write reaches its bytes.
+// Decides which texture loads are copied (texture_data): those of pages the game reported writing this frame, or that
+// were seen rewritten while in use. A copy serves later loads until a reported write reaches its bytes.
 class TextureWrites {
 public:
   static constexpr unsigned page_bits = 12;
   // Copies for one frame, then the kept ones.
   static constexpr std::size_t frame_bytes = 4 << 20, kept_bytes = 12 << 20, pool_bytes = frame_bytes + kept_bytes;
-  // A texture whose kept copy was replaced max_refreshes times is copied each frame instead, until
-  // quiet_frames have passed without a write.
+  // After max_refreshes replaced copies a texture is copied every frame, until quiet_frames pass without a write.
   static constexpr unsigned verify_period = 16, max_refreshes = 4, quiet_frames = 32;
 
   TextureWrites() : pool_(static_cast<std::uint8_t*>(::operator new(pool_bytes, std::align_val_t(32)))) {}
@@ -40,8 +38,7 @@ public:
       if (it->first + it->second.size > first) it->second.rewritten(frames_);
   }
 
-  // The bytes to read for this load: data itself, or a copy of them as they are now.
-  // copy_destination: data already is a copy Starlet owns.
+  // data itself, or a copy of it as it is now. copy_destination: data already is a copy Starlet owns.
   const void* load(const void* data, std::size_t size, bool copy_destination) {
     ++loads;
     if (!data || !size || copy_destination) return data;
@@ -55,7 +52,7 @@ public:
     if (kept != kept_.end() && kept->second.size == size) {
       auto& k = kept->second;
       const auto* bytes = pool_ + frame_bytes + k.offset;
-      // Finds writes the game did not report, on a staggered period.
+      // Finds unreported writes, on a staggered period.
       if (!k.stale && ((frames_ + k.phase) % verify_period != 0 || !std::memcmp(data, bytes, size))) {
         ++hits;
         return bytes;
@@ -89,8 +86,8 @@ public:
     return pool_ + offset;
   }
 
-  // Main thread, after the frame's FIFO drained. True when the kept copies were dropped to make
-  // room; the caller then reports their range as written.
+  // Main thread, after the frame's FIFO drained. True when the kept copies were dropped to make room; the caller then
+  // reports their range as written.
   bool end_frame() {
     used_ = 0;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -111,7 +108,7 @@ private:
   struct Kept {
     std::size_t offset = 0, size = 0;
     unsigned refreshes = 0;
-    std::uint64_t written = 0; // Frame of the last write or load with another size.
+    std::uint64_t written = 0; // The frame of the last write, or of a load with another size.
     bool stale = false;
     std::uint8_t phase = 0;
     bool settled(std::uint64_t frame) const { return frame - written >= quiet_frames; }

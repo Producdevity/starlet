@@ -5,10 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// The Aurora subcommands the bridge decodes, and their payload bytes after the 3-byte header
-// (GX_AURORA, u16 id). The build checks the ids against GXAurora.h; payload sizes must be kept in
-// step by hand. Aurora trees differ in the commands they have and use 0x38 for two different ones,
-// so each optional command is compiled in when GXAurora.h defines its macro. Only the GLES fork
+// The Aurora subcommands the bridge decodes, and their payload bytes after the 3-byte header (GX_AURORA, u16 id). The
+// build checks the ids against GXAurora.h, but not the payload sizes. Aurora trees differ in their commands and use
+// 0x38 for two different ones, so optional commands are compiled in when GXAurora.h defines them. Only the GLES fork
 // (bmdhacks/aurora) has lib/gl and owns its GL context through its render worker.
 #if __has_include("gl/gl_core.hpp")
 #define STARLET_AURORA_UPSTREAM 0

@@ -67,13 +67,13 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
     return static_cast<std::uint32_t>(p - arena_) + arena_bias_;
   }
   const auto found = named_.find(pointer);
-  // Memory that held a vertex array may hold a texture now.
+  // Memory that held a vertex array may now hold a texture.
   if (found != named_.end() && !(aligned && (found->second & 31))) {
     auto& range = window_.at(found->second);
     if (range.size >= size) {
       return found->second;
     }
-    // The next range starts behind it, unless it is the last.
+    // The next range starts behind it.
     if (found->second + range.size == next_ && size <= copies_start_ - found->second) {
       range.size = size;
       next_ = found->second + static_cast<std::uint32_t>(size);
@@ -95,7 +95,7 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
     return 0;
   }
   if (found != named_.end()) {
-    ++epoch_; // The memory gets another address.
+    ++epoch_;
   }
   window_[start] = {p, size};
   named_[pointer] = start;
@@ -187,7 +187,7 @@ void HostMemory::set_array(std::uint32_t address, std::size_t size, bool host_or
   }
   const bool fresh = array.data != data || array.size != size || array.host_order != host_order;
   if (fresh && array.data) {
-    ++epoch_; // A description others may have cached changes.
+    ++epoch_; // Others may have cached the old description.
   }
   array.size = size;
   array.host_order = host_order;
@@ -322,7 +322,7 @@ void HostMemory::reset_window() {
   for (auto it = arrays_by_pointer_.begin(); it != arrays_by_pointer_.end();) {
     it = it->second >= next_ ? arrays_by_pointer_.erase(it) : std::next(it);
   }
-  // The renderer takes an address and a generation it knows for the bytes it knows.
+  // The renderer trusts an address and generation it has seen.
   for (auto& [pointer, texture] : textures_) {
     texture.generation = ++writes_;
   }

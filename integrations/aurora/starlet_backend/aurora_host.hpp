@@ -1,6 +1,6 @@
 #pragma once
 
-// Aurora's own headers, found through its lib/ on the include path.
+// Found through Aurora's lib/ on the include path.
 #include "aurora_commands.hpp"
 
 #include "dolphin/os/internal.hpp"

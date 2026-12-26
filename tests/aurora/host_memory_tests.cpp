@@ -17,7 +17,7 @@ struct Fixture {
     HostMemory memory{arena, sizeof arena};
 };
 
-// Names memory that no test reads.
+// No test reads this memory.
 void fill(HostMemory& memory, std::uintptr_t& next, std::size_t bytes) {
     for (std::size_t done = 0; done < bytes; done += mib, next += mib) {
         check(memory.address(pointer(next), mib) != 0, "address space is left within a feed");

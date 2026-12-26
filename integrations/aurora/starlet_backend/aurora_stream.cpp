@@ -97,8 +97,8 @@ void AuroraStream::write_xf(std::uint16_t address, const std::uint32_t* values, 
   write(bytes.data(), 5 + count * 4);
 }
 
-// GXCreateFrameBuffer stands in for the GameCube code's GXSetViewport(0, 0, w, h, 0, 1) and
-// GXSetScissor(0, 0, w, h); GXRestoreFrameBuffer puts the frame's own back.
+// Stands in for the GameCube code's GXSetViewport(0, 0, w, h, 0, 1) and GXSetScissor(0, 0, w, h). end_offscreen puts
+// the frame's own back.
 void AuroraStream::begin_offscreen(std::uint32_t width, std::uint32_t height) {
   const auto& state = decoder_.state();
   if (!suspended_view_) {
@@ -130,8 +130,8 @@ void AuroraStream::end_offscreen() {
   }
 }
 
-// These give render-target pixels. In an offscreen pass the target is EFB-sized here; outside one
-// Aurora's target is the window, which has no EFB position.
+// In render-target pixels. In an offscreen pass the target is EFB-sized; otherwise it is Aurora's window, which has no
+// EFB position.
 void AuroraStream::set_render_viewport(const std::uint8_t* payload) {
   if (!suspended_view_) {
     issues::report("render-target viewport outside an offscreen pass: ignored", &decoder_.state());
@@ -190,7 +190,7 @@ bool AuroraStream::vertex_size(std::uint8_t vat, std::size_t& size) {
 void AuroraStream::configure(starlet::gx::Limits& limits) {
   limits.host_opcodes.set(0x40);
   limits.host_opcodes.set(GX_AURORA);
-  // Indexed XF loads resolve the matrix array they read first (see matrix_arrays_).
+  // An indexed XF load first resolves the matrix array it reads (see matrix_arrays_).
   for (unsigned op : {0x20u, 0x28u, 0x30u, 0x38u}) {
     limits.host_opcodes.set(op);
   }
@@ -198,8 +198,8 @@ void AuroraStream::configure(starlet::gx::Limits& limits) {
   if (commands::upstream) {
     limits.filtered_bp.set(0x59);
   }
-  // TLUT loads replay with the palette's address when LOAD_TLUT arrives. Image and TLUT addresses
-  // come from LOAD_TEXOBJ: J3D's display lists still write TMEM offsets and truncated pointers.
+  // J3D's display lists still write TMEM offsets and truncated pointers, so TLUT loads replay when LOAD_TLUT arrives
+  // and addresses come from LOAD_TEXOBJ.
   limits.dropped_bp.set(0x64);
   limits.dropped_bp.set(0x65);
   for (unsigned i = 0; i < 8; ++i) {
@@ -218,8 +218,8 @@ void AuroraStream::feed(const std::uint8_t* data, std::size_t size) {
   }
   if (!initialized_) {
     initialized_ = true;
-    // The GLES fork never writes BP 0x59. The console's field for offset 0 is 342 halved, matching
-    // what GXSetScissor and GXSetViewport add.
+    // The GLES fork never writes BP 0x59. The console's field for offset 0 is 342 halved, as GXSetScissor and
+    // GXSetViewport add it.
     write_bp(0x59000000u | 171u << 10 | 171u);
   }
   if (memory_.window_nearly_full()) {
@@ -235,7 +235,7 @@ void AuroraStream::feed(const std::uint8_t* data, std::size_t size) {
 
 void AuroraStream::recycle_addresses() {
   memory_.reset_window();
-  // Draws may still read what an earlier feed bound.
+  // Draws may still read these.
   for (unsigned i = 0; i < array_slots_.size(); ++i) {
     if (const auto slot = array_slots_[i]; slot.address) {
       set_array(i, slot.pointer, slot.size, slot.host_order);
@@ -270,7 +270,7 @@ bool AuroraStream::host_command(starlet::gx::ByteView input, std::size_t& consum
     return failure_.empty();
   }
   if (input.data[0] == 0x40) {
-    // GXCallDisplayList copies the list into the FIFO; a nested call names a host pointer.
+    // GXCallDisplayList copies the list into the FIFO, so this is a nested call with a host pointer.
     consumed = 9;
     ++stats_.ignored;
     return true;
@@ -287,8 +287,7 @@ bool AuroraStream::host_command(starlet::gx::ByteView input, std::size_t& consum
 
 bool AuroraStream::filter_bp(std::uint8_t address, std::uint32_t& value) {
   if (address == 0x59) {
-    // Upstream Aurora encodes each half as (offset - 342) >> 1 in ten bits; the console's field is
-    // (offset + 342) >> 1.
+    // Upstream Aurora encodes each half as (offset - 342) >> 1 in ten bits, the console as (offset + 342) >> 1.
     const auto console_field = [](std::uint32_t field) {
       const int half = static_cast<int>(field & 0x3ff);
       return static_cast<std::uint32_t>((half >= 512 ? half - 1024 : half) + 342) & 0x3ff;
@@ -297,16 +296,14 @@ bool AuroraStream::filter_bp(std::uint8_t address, std::uint32_t& value) {
     return true;
   }
   if (address == 0x52) {
-    // Bit 14 selects a display copy. The frame is presented from the EFB, so only texture copies
-    // are planned.
+    // Bit 14 selects a display copy, which is not planned because the frame is presented from the EFB.
     if (!(value & 0x4000)) {
       copy_texture(value);
     }
     return false;
   }
   if ((value >> 17) == 0x7f) {
-    // Texture mode 0 with a negative LOD bias sign-extended over bits 17-23: the PC build does not
-    // truncate it to the console's 8-bit field.
+    // The PC build does not truncate a negative LOD bias to the console's 8-bit field.
     value &= 0x1ffff;
     ++stats_.repaired;
   }
@@ -336,8 +333,7 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
     const bool host_order = payload[12] == 1;
     const unsigned slot_index = sub - commands::arraybase;
     if (slot_index >= 12) {
-      // J3D sets matrix arrays far more often than an indexed XF load reads one, so the address
-      // resolves when a load needs it.
+      // J3D sets matrix arrays far more often than an indexed XF load reads one.
       matrix_arrays_[slot_index - 12] = {pointer, size, host_order, true};
     } else {
       set_array(slot_index, pointer, size, host_order);
@@ -407,7 +403,7 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
     case commands::set_tex_img_ptr: set_texture_image_pointer(payload); break;
 #endif
 #ifdef GX_AURORA_LOAD_DISP_COPY_SRC
-    // The source rectangle only matters to Aurora's XFB.
+    // Only for Aurora's XFB.
     case commands::load_disp_copy_src: ++stats_.ignored; break;
 #endif
 #ifdef GX_AURORA_SET_DRAWS_BLOCKING
@@ -423,7 +419,7 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
       if (available < commands::readback_header) {
         return truncated();
       }
-      // Aurora's asynchronous readback streams are not implemented, and nothing answers them.
+      // Aurora's asynchronous readback streams are not implemented; nothing answers them.
       length = commands::readback_header;
       if (sub == commands::readback_copies) {
         length += std::size_t{be32(payload + 16)} * commands::readback_copy_entry;
@@ -479,7 +475,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   const std::uint8_t map = payload[0];
   const auto width = be32(payload + 9), height = be32(payload + 13), format = be32(payload + 17);
   const auto tlut = be32(payload + 21);
-  // A repeated load needs only the registers something else rewrote since.
+  // Restores only the registers something else rewrote.
   const auto tlut_name = std::min<std::uint32_t>(tlut, 19);
   if (map < 8) {
     auto& slot = texture_slots_[map];
@@ -498,7 +494,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   const bool mips = payload[25] != 0;
   const void* pointer = memory_.texture_source(host_pointer(be64(payload + 1)));
   auto size = (format & _GX_TF_PC) ? 0 : GXGetTexBufferSize(static_cast<u16>(width), static_cast<u16>(height), format, mips, 11);
-  // Aurora's PC formats hold linear data where the image register reads GX tiles.
+  // Aurora's PC formats are linear, GX's are tiled.
   if (format & _GX_TF_PC) {
     std::size_t (*tiled_size)(std::uint32_t, std::uint32_t) = nullptr;
     void (*tile)(const std::uint8_t*, std::uint32_t, std::uint32_t, std::uint8_t*) = nullptr;
@@ -523,7 +519,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     pointer = aligned;
     memory_.note_write(pointer, size);
   }
-  // A null data pointer names the copy Aurora keyed by null, if there is one.
+  // Aurora can key a copy by null.
   const auto address = pointer ? memory_.address(pointer, size, true) : memory_.copy_address(nullptr);
   if (!address || (address & 31) || map >= 8) {
     issues::report("texture not loaded: draws on this map sample the previous texture", &decoder_.state(),
@@ -537,8 +533,8 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   slot.image_size = size;
   write_bp(slot.writes[0]);
   memory_.note_texture(pointer, size, be32(payload + 30));
-  // Aurora's textures may pass GX's 1024 texels (a font's pages joined into one, for example), and
-  // the image register keeps only the low ten bits of each size.
+  // Aurora's textures may exceed GX's 1024 texels (a font's pages joined into one, for example), and the image
+  // register keeps only the low ten bits of each size.
   slot.extent = {};
   if (width > 1024 || height > 1024) {
     slot.extent = {static_cast<std::uint16_t>(width), static_cast<std::uint16_t>(height)};
@@ -581,7 +577,7 @@ void AuroraStream::load_tlut(const std::uint8_t* payload) {
   }
   tlut_formats_[name] = static_cast<std::uint8_t>(format & 3);
   const auto control = static_cast<std::uint32_t>((bytes + 31) / 32) << 10 | tlut_line(name);
-  // BP 0x64 holds a 32-byte aligned address below 64 MiB. Palettes elsewhere load from their bytes.
+  // BP 0x64 holds a 32-byte aligned address below 64 MiB.
   const auto address = memory_.address(pointer, bytes, true);
   if (!address || (address & 31) || address >> 5 >= 1u << 21) {
     const auto* palette = static_cast<const std::uint8_t*>(pointer);
@@ -603,7 +599,7 @@ void AuroraStream::load_tlut(const std::uint8_t* payload) {
 
 void AuroraStream::set_copy_destination_format(std::uint32_t width, std::uint32_t height, std::uint32_t format,
                                                bool mipmap) {
-  // Aurora ignores the box-filter flag and sizes a copy by its destination, as copy_texture does.
+  // As Aurora does: the destination decides a copy's size (copy_texture).
   (void)mipmap;
   copy_width_ = width;
   copy_height_ = height;
@@ -626,8 +622,7 @@ void AuroraStream::copy_texture(std::uint32_t command) {
     ++stats_.ignored;
     return;
   }
-  // The console copies at the source size or, through its box filter, at half of it; Aurora scales
-  // to any size.
+  // The console copies at the source size or half of it, Aurora at any size.
   const std::uint32_t source_width = (copy_size_ & 1023) + 1, source_height = (copy_size_ >> 10 & 1023) + 1;
   const auto halves = [](std::uint32_t source, std::uint32_t destination) {
     return destination * 2 + 1 >= source && destination * 2 <= source + 1;
@@ -683,7 +678,7 @@ void AuroraStream::copy_texture(std::uint32_t command) {
   ++stats_.copies;
 }
 
-// GDSetTexImgPtr: the image address of a map whose size and format the stream wrote as registers.
+// GDSetTexImgPtr: the stream wrote the map's size and format as registers.
 void AuroraStream::set_texture_image_pointer(const std::uint8_t* payload) {
   const std::uint8_t map = payload[0];
   const void* pointer = host_pointer(be64(payload + 1));
@@ -794,7 +789,7 @@ bool AuroraStream::draw_indexed(const std::uint8_t* payload, std::size_t availab
     fail("truncated indexed draw");
     return false;
   }
-  // Indices are host-endian. A GX draw's vertex count has 16 bits.
+  // Host-endian indices. A GX draw's vertex count has 16 bits.
   for (std::size_t first = 0; first < indices; first += 65535) {
     const std::size_t count = std::min<std::size_t>(indices - first, 65535);
     scratch_.resize(3 + count * vertex);

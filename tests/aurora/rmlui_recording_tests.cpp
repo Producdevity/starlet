@@ -49,8 +49,7 @@ template <typename Op> bool is(const Frame& frame, std::size_t i) {
     return std::holds_alternative<Op>(frame.commands.at(i).op);
 }
 
-// RmlUi's box-shadow: a layer with the element's background and a blurred inner layer under a
-// clip mask, saved as a texture.
+// The element's background and a blurred inner layer under a clip mask, saved as a texture.
 void box_shadow(Recording& r) {
     r.enable_scissor(true);
     r.set_scissor({10, 10, 110, 60});
@@ -236,7 +235,7 @@ void unpresented_frames_keep_saved_layers() {
     check(recording.idle(), "the frame was taken");
 }
 
-// A layer saved as a texture that copies the window first, so it renders in the window's pass.
+// The layer copies the window first, so it renders in the window's pass.
 std::shared_ptr<Texture> save_backdrop(Recording& r) {
     r.enable_scissor(true);
     r.set_scissor({0, 0, 50, 50});

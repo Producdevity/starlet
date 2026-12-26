@@ -87,7 +87,7 @@ struct Gl {
   int width = 0, height = 0;
   std::vector<Target> targets;
   std::vector<Use> uses;
-  std::vector<std::pair<const MaskImage*, int>> masks; // target of each mask image saved this frame
+  std::vector<std::pair<const MaskImage*, int>> masks; // by mask image, this frame
   std::vector<int> held; // targets hoisted composites into the window leave for the window's pass, in order
   std::size_t peak = 0;
   GLuint stencil = 0;
@@ -160,7 +160,7 @@ bool link(Program& program, const ProgramSource& source) {
   return true;
 }
 
-// Links on first use; a program that fails is not tried again.
+// Links on first use, once.
 const Program* program(ProgramId id) {
   Program& p = gl.programs[id];
   if (p.name == 0 && !p.failed && !link(p, kProgramSources[id])) {
@@ -195,8 +195,7 @@ void ready() {
   gl.ready = true;
 }
 
-// Restores the GL state the UI changes. extend() saves what only offscreen layers, clip masks and
-// mask images change.
+// Restores the GL state the UI changes. extend() saves what only offscreen layers, clip masks and mask images change.
 class SavedState {
 public:
   SavedState() {
@@ -465,8 +464,7 @@ enum class Phase : std::uint8_t { Prelude, Prepare, Window };
 
 constexpr int kWindow = -1, kUnbound = -2, kSavedTexture = -3;
 
-// Layer targets are the size of the UI viewport with row 0 at the bottom; a saved texture has row 0
-// at the top.
+// Layer targets have the UI viewport's size and row 0 at the bottom; saved textures have row 0 at the top.
 class Pass {
 public:
   Pass(SavedState& state, int width, int height, int left, int bottom)
@@ -585,7 +583,7 @@ private:
   // r is in the target's pixels with row 0 at the bottom.
   void scissor_pixels(const Rect& r) { scissor_box(r.left, r.top, r.width(), r.height()); }
 
-  // In target pixels; the whole target when the composite has no scissor.
+  // The whole target when the composite has no scissor.
   Rect pixels_of(const Composite& c) const {
     if (!c.scissor) return {0, 0, width_, height_};
     const Rect& s = *c.scissor;
@@ -615,7 +613,7 @@ private:
     glDrawElements(GL_TRIANGLES, g.index_count, GL_UNSIGNED_INT, nullptr);
   }
 
-  // Renders the mask into the bound target's stencil buffer only when that holds another.
+  // Into the bound target's stencil buffer, unless that holds the mask already.
   void clip(int target, const std::shared_ptr<const ClipMask>& mask) {
     if (!mask) {
       stencil_test(false);

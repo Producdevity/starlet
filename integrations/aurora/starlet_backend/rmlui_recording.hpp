@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-// What RmlUi draws, recorded on the main thread for the GL thread. Uses no RmlUi or GL types.
+// Recorded on the main thread for the GL thread, without RmlUi or GL types.
 namespace aurora::starlet_backend::rmlui {
 
 // Defined by the GL side.
@@ -40,12 +40,12 @@ struct ClipStep {
 };
 using ClipMask = std::vector<ClipStep>;
 
-// The stencil value a clip mask leaves where it passes.
+// The stencil value where the mask passes.
 int clip_depth(const ClipMask& mask);
 
 enum class FilterKind : std::uint8_t { Opacity, Blur, DropShadow, ColorMatrix, Mask };
 
-// Filters refer to a mask image by identity.
+// Filters refer to it by identity.
 struct MaskImage {};
 
 struct Filter {
@@ -119,13 +119,13 @@ struct Frame {
   std::vector<std::shared_ptr<Texture>> dead_textures;
 };
 
-// Turns the frame into what effects off would have recorded, for when layers cannot be composited.
+// To what effects off would have recorded, for when layers cannot be composited.
 void flatten(Frame& frame);
 
 // Main thread.
 class Recording {
 public:
-  // Targets kept past their layer's pop in one frame, by hoisted layers and mask images.
+  // Kept past their layer's pop by hoisted layers and mask images.
   static constexpr int kMaxHeldTargets = 2;
 
   explicit Recording(bool effects) : effects_(effects) {}
@@ -147,15 +147,15 @@ public:
 
   void draw(std::shared_ptr<Geometry> geometry, Vec2 translation, std::shared_ptr<Texture> texture,
             std::shared_ptr<const Gradient> gradient);
-  // The handle of the new layer, 0 outside a frame.
+  // 0 outside a frame.
   int push_layer();
   void composite(int source, int destination, bool replace, std::vector<Filter> filters);
   void pop_layer();
-  // What a texture saved from the top layer now would hold: the scissor, when a layer is pushed.
+  // What a texture saved from the top layer would hold: the scissor, when a layer is pushed.
   std::optional<Rect> saveable_region() const;
   // Requires saveable_region().
   void save_texture(std::shared_ptr<Texture> texture);
-  // Null when the layer cannot be saved as a mask; its draws then stay in the layer.
+  // Null when the layer cannot be a mask; its draws then stay in the layer.
   std::shared_ptr<MaskImage> save_mask();
 
 private:
@@ -171,8 +171,8 @@ private:
   std::size_t last_commands_ = 0;
   int depth_ = 0;
   int held_ = 0;                    // targets held this frame, at most kMaxHeldTargets
-  std::vector<std::size_t> saves_;  // SaveTexture commands this frame
-  std::vector<std::size_t> starts_; // command index where each live layer starts: its Push, if it has one
+  std::vector<std::size_t> saves_;  // SaveTexture commands
+  std::vector<std::size_t> starts_; // index of each live layer's Push, or of its first command
   std::vector<bool> folded_;        // the layer has no Push and its draws go to its parent
   Rect scissor_;
   bool scissored_ = false;
