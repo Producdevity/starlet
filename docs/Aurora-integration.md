@@ -74,7 +74,8 @@ Every change is active only when `starlet_backend::enabled()` is true.
 
 ### RmlUi under Starlet
 
-RmlUi renders on the main thread into a recording, and the GL thread draws it over the game's frame.
+This needs an Aurora build with `AURORA_ENABLE_RMLUI`. RmlUi renders on the main thread into a recording, and the GL thread draws
+it over the game's frame.
 
 `AURORA_STARLET_UI_EFFECTS=0` turns off layers, filters and clip masks:
 
