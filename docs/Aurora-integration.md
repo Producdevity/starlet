@@ -65,6 +65,7 @@ Every change except the two for the LOD bias is active only when `starlet_backen
 | `GXTexture.cpp`, `GXInitTexObjLOD` and `GXInitTexObjLODBias` | Keeps a negative LOD bias inside its 8 bits (`3227d76`, `5179721`; fixed upstream in `26371ce`) |
 | `GDTexture.cpp`, `GDSetTexLookupMode` | The same for a negative LOD bias in display lists the game builds |
 | `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
+| `THPDec.cpp`, `THPVideoDecode` | Reports the planes it writes (`3227d76`) |
 | `lib/gx/dl.cpp`, `optimize` | Returns nullopt, so Starlet gets the original display lists |
 
 - The bridge creates the GL context on the main thread. A thread of the bridge then owns it, draws and swaps.
