@@ -658,11 +658,14 @@ struct DecodePipeline {
   TaskThread thread;
 };
 
+std::atomic<bool> decode_thread_on{false}; // For threads other than the main one.
+
 std::unique_ptr<DecodePipeline>& pipeline() {
   static std::unique_ptr<DecodePipeline> p = [] {
     const char* value = std::getenv("AURORA_STARLET_DECODE_THREAD");
     const bool on = enabled() && value && *value && *value != '0';
     texture_writes().overlap_frames(on);
+    decode_thread_on = on;
     return on ? std::make_unique<DecodePipeline>(std::strcmp(value, "verify") == 0) : nullptr;
   }();
   return p;
@@ -680,6 +683,7 @@ void stop_pipeline(Backend* b) {
     b->memory.set_mirror(nullptr);
   }
   p.reset();
+  decode_thread_on = false;
   texture_writes().overlap_frames(false);
 }
 
@@ -1187,6 +1191,14 @@ void note_display_list(const void* data, std::size_t size) {
 extern "C" void aurora_starlet_note_write(const void* pointer, unsigned size) {
   aurora::starlet_backend::note_write(pointer, size);
 }
+
+#if STARLET_AURORA_UPSTREAM
+extern "C" void aurora_starlet_note_loaded(const void* pointer, unsigned size) {
+  if (aurora::starlet_backend::decode_thread_on) {
+    aurora::starlet_backend::note_write(pointer, size);
+  }
+}
+#endif
 
 extern "C" void aurora_starlet_skip_frame(void) {
   if (aurora::starlet_backend::enabled()) {

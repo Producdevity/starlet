@@ -65,6 +65,8 @@ void note_display_list(const void* data, std::size_t size);
 extern "C" {
 // For the game's DCStoreRange and DCFlushRange stubs.
 void aurora_starlet_note_write(const void* pointer, unsigned size);
+// Any thread: Aurora filled this range from the disc or ARAM. Ignored without a decode thread.
+void aurora_starlet_note_loaded(const void* pointer, unsigned size);
 
 // Game thread, after aurora_begin_frame and before the frame's first draw. The frame is not presented. It is rendered
 // only if it copies or reads the EFB or fills a segment, since later frames may sample the copy.

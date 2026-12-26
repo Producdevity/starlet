@@ -1102,45 +1102,84 @@ index 8c9db49..0728506 100644
 -- 
 2.54.0 (Apple Git-157)
 
-From 99ead44889a665fa24e6b17821ecaf47d3b6dccb Mon Sep 17 00:00:00 2001
+From 570f341b725d699c59b0a5d0a8c77c98c8eb3878 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
-Date: Sat, 26 Dec 2026 05:05:21 +0100
+Date: Sat, 26 Dec 2026 06:01:36 +0100
 Subject: [PATCH 10/10] Report the memory GX commands name to the Starlet bridge
 
 AURORA_STARLET_DECODE_THREAD=1 decodes a drained FIFO beside the next tick from copies of the arrays, textures and
 palettes reported here.
 ---
- lib/dolphin/AR.cpp                           | 1 +
- lib/dolphin/dvd/dvd.cpp                      | 2 ++
+ cmake/aurora_dvd.cmake                       | 4 ++++
+ lib/dolphin/AR.cpp                           | 7 +++++++
+ lib/dolphin/dvd/dvd.cpp                      | 8 ++++++++
  lib/dolphin/gx/GXFrameBuffer.cpp             | 1 +
  lib/dolphin/gx/GXGeometry.cpp                | 2 ++
  lib/dolphin/gx/GXTexture.cpp                 | 2 ++
  lib/dolphin/gx/GXVert.cpp                    | 6 +++++-
  lib/starlet_stub/starlet_backend/backend.hpp | 5 +++++
- 7 files changed, 18 insertions(+), 1 deletion(-)
+ 8 files changed, 34 insertions(+), 1 deletion(-)
 
+diff --git a/cmake/aurora_dvd.cmake b/cmake/aurora_dvd.cmake
+index 7cfd2ed..090db7c 100644
+--- a/cmake/aurora_dvd.cmake
++++ b/cmake/aurora_dvd.cmake
+@@ -9,3 +9,7 @@ target_compile_definitions(aurora_dvd PUBLIC AURORA TARGET_PC)
+ target_include_directories(aurora_dvd PUBLIC include)
+ target_link_libraries(aurora_dvd PUBLIC aurora::core nod::nod fmt::fmt ${AURORA_SDL3_TARGET} Threads::Threads)
+ target_link_libraries(aurora_dvd PRIVATE Tracy::TracyClient)
++if (AURORA_STARLET_DIR)
++    target_compile_definitions(aurora_dvd PRIVATE AURORA_STARLET=1)
++    target_link_libraries(aurora_dvd PRIVATE aurora_gx)
++endif ()
 diff --git a/lib/dolphin/AR.cpp b/lib/dolphin/AR.cpp
-index ab9306b..1fb05fc 100644
+index ab9306b..583b47d 100644
 --- a/lib/dolphin/AR.cpp
 +++ b/lib/dolphin/AR.cpp
-@@ -99,6 +99,7 @@ void ARQPostRequest(ARQRequest* request, u32 owner, u32 type, u32 priority, uint
+@@ -2,6 +2,10 @@
+ #include "../internal.hpp"
+ #include "dolphin/os.h"
+ 
++#if AURORA_STARLET
++extern "C" void aurora_starlet_note_loaded(const void* pointer, unsigned size);
++#endif
++
+ static aurora::Module Log("aurora::ar");
+ 
+ static u32 AR_StackPointer;
+@@ -99,6 +103,9 @@ void ARQPostRequest(ARQRequest* request, u32 owner, u32 type, u32 priority, uint
      u8* hostDst = (u8*)(uintptr_t)dest;
      if (aramSrc && hostDst) {
        memcpy(hostDst, aramSrc, length);
-+      DCInvalidateRange(hostDst, length);
++#if AURORA_STARLET
++      aurora_starlet_note_loaded(hostDst, length);
++#endif
      }
    }
  
 diff --git a/lib/dolphin/dvd/dvd.cpp b/lib/dolphin/dvd/dvd.cpp
-index 94481a4..5f29e19 100644
+index 94481a4..6f1d4ea 100644
 --- a/lib/dolphin/dvd/dvd.cpp
 +++ b/lib/dolphin/dvd/dvd.cpp
-@@ -249,6 +249,8 @@ s32 readFromHandle(CommandDataBase* handle, void* out, s32 length, s32 offset, u
+@@ -25,6 +25,10 @@
+ 
+ #include "../../internal.hpp"
+ 
++#if AURORA_STARLET
++extern "C" void aurora_starlet_note_loaded(const void* pointer, unsigned size);
++#endif
++
+ using namespace aurora::dvd::impl;
+ 
+ namespace aurora::dvd::impl {
+@@ -249,6 +253,10 @@ s32 readFromHandle(CommandDataBase* handle, void* out, s32 length, s32 offset, u
      remaining -= static_cast<s32>(read);
    }
  
++#if AURORA_STARLET
 +  // The game invalidates the range before the read, not after it.
-+  DCInvalidateRange(out, static_cast<u32>(totalRead));
++  aurora_starlet_note_loaded(out, static_cast<unsigned>(totalRead));
++#endif
    if (transferredOut != nullptr) {
      *transferredOut = static_cast<u32>(totalRead);
    }
