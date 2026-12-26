@@ -648,7 +648,6 @@ struct DecodePipeline {
   const bool verify;
   MemoryMirror mirror{[](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; }};
   std::chrono::steady_clock::duration compare{}, wait{};
-  std::unordered_set<const void*> copy_destinations;
   std::vector<std::uint32_t> pointer_writes; // Where in the FIFO, not read yet.
   // Drained register writes for the next drain. Waiting for the decoder over them would end the overlap: Dusklight
   // drains 700 bytes of them between its game logic and its drawing.
@@ -1122,7 +1121,7 @@ const void* texture_data(const void* data, std::size_t size) {
 #if STARLET_AURORA_UPSTREAM
   // The hooks report a copy before its first load, so no snapshot stands in for one.
   if (const auto& p = pipeline()) {
-    return texture_writes().load(data, size, p->copy_destinations.count(data) != 0);
+    return texture_writes().load(data, size, p->mirror.copy_destination(data));
   }
 #endif
   const void* bytes = texture_writes().load(data, size, b->memory.copy_destination(data));
@@ -1154,7 +1153,7 @@ void use_palette(const void* data, std::size_t size) {
 
 void use_copy_destination(const void* data) {
   if (auto& p = pipeline()) {
-    p->copy_destinations.insert(data);
+    p->mirror.use_copy_destination(data);
   }
 }
 

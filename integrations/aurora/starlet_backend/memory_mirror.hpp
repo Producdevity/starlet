@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -33,9 +34,13 @@ public:
     bind(arrays_[slot % arrays_.size()], data, size, Kind::untracked);
   }
   void use_texture(unsigned map, const void* data, std::size_t size) {
-    bind(textures_[map % textures_.size()], data, size, Kind::texture);
+    // An EFB copy's destination only names the copy: Dusklight copies to address 1.
+    bind(textures_[map % textures_.size()], copy_destination(data) ? nullptr : data, size, Kind::texture);
   }
   void use_palette(const void* data, std::size_t size) { use(data, size, Kind::untracked); }
+
+  void use_copy_destination(const void* data) { copy_destinations_.insert(data); }
+  bool copy_destination(const void* data) const { return copy_destinations_.count(data) != 0; }
 
   void compare(const Stamp& stamp);
   void commit();
@@ -122,6 +127,7 @@ private:
   std::uint64_t layout_ = 1, drain_ = 1, generations_ = std::uint64_t{1} << 62;
   std::array<Binding, 16> arrays_{};
   std::array<Binding, 8> textures_{};
+  std::unordered_set<const void*> copy_destinations_;
   std::unordered_map<const std::uint8_t*, Use> uses_;
   std::map<const std::uint8_t*, Range> ranges_;
   std::size_t largest_ = 0;

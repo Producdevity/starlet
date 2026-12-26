@@ -181,6 +181,19 @@ void a_binding_outlives_its_frame() {
     check(m.read(0, 64)[1] == 4, "outside the arena it is not read again");
 }
 
+void a_copy_destination_is_not_read() {
+    Memory m;
+    auto* key = reinterpret_cast<const void*>(std::uintptr_t{1});
+    m.mirror.use_copy_destination(key);
+    m.mirror.use_copy_destination(&m.bytes[1024]);
+    m.mapped = false;
+    m.mirror.use_texture(0, key, 304 * 224 * 4);
+    m.mirror.use_texture(1, &m.bytes[1024], 256);
+    m.drain();
+    check(!m.read(1024, 256) && m.mirror.copied_bytes == 0, "a texture named by a copy is not mirrored");
+    check(m.mirror.copy_destination(key) && !m.mirror.copy_destination(&m.bytes[0]), "copies are told from memory");
+}
+
 void versions_advance_the_generation() {
     Memory m;
     m.mirror.use_texture(0, &m.bytes[0], 64);
@@ -236,6 +249,7 @@ int main() {
         an_unreported_write_is_found_whichever_drains_use_the_texture();
         a_texture_used_again_is_compared();
         a_binding_outlives_its_frame();
+        a_copy_destination_is_not_read();
         versions_advance_the_generation();
         the_decoder_overlaps_the_next_comparison();
     } catch (const std::exception& e) {
