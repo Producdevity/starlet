@@ -18,6 +18,12 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace starlet::host {
 namespace {
 
@@ -27,6 +33,14 @@ constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
 constexpr unsigned alsa_log_tick = 600;  // 3 s
 
 enum class Mode { closed, pull, push };
+
+// SDL_SetThreadPriority can crash here: without the right to raise it, SDL 2.0.14 sets up D-Bus with no lock,
+// at the same moment as its own audio thread.
+void raise_priority() noexcept {
+#if defined(__linux__)
+    setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), -10);
+#endif
+}
 
 std::string read_text(const char* path) {
     std::string text;
@@ -307,7 +321,7 @@ struct AudioOutput::Impl {
 
     void feed() noexcept {
         os::name_thread("starlet-audio");
-        SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+        raise_priority();
         const std::size_t size = rate / 200;
         const std::size_t high = device_frames.load() + 8 * size;
         std::vector<std::int16_t> slice(size * 2);

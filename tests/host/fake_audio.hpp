@@ -112,7 +112,6 @@ void AudioClock::sleep_until(time_point when) noexcept {
 extern "C" {
 int SDLCALL SDL_InitSubSystem(Uint32) { return 0; }
 void SDLCALL SDL_QuitSubSystem(Uint32) {}
-int SDLCALL SDL_SetThreadPriority(SDL_ThreadPriority) { return 0; }
 const char* SDLCALL SDL_GetError() { return "no fake device"; }
 const char* SDLCALL SDL_GetCurrentAudioDriver() { return "fake"; }
 SDL_AudioDeviceID SDLCALL SDL_OpenAudioDevice(const char*, int, const SDL_AudioSpec* desired, SDL_AudioSpec* obtained, int) {
