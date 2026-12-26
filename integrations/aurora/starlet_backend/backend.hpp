@@ -48,6 +48,14 @@ void note_write(const void* pointer, std::size_t size);
 // Game thread, from GXLoadTexObj: the data pointer for the command stream. The stream is decoded when the frame's FIFO
 // drains, so memory rewritten during the frame (a font's glyph page) is copied.
 const void* texture_data(const void* data, std::size_t size);
+// Upstream trees with AURORA_STARLET_DECODE_THREAD, on the game thread, as the command that names the memory is written:
+// what the next drained buffer reads. use_texture takes the pointer texture_data returned.
+void use_array(unsigned slot, const void* data, std::size_t size);
+void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips);
+void use_palette(const void* data, std::size_t size);
+void use_copy_destination(const void* data);
+// Before GXCmd1u64 writes a pointer: J3D writes its array commands byte by byte.
+void note_pointer_write();
 // Game thread, before GXCallDisplayList copies the list into the FIFO, so draws from an unchanged list are recognised
 // without reading its bytes.
 void note_display_list(const void* data, std::size_t size);

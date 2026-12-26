@@ -57,6 +57,27 @@ void a_reported_write_replaces_the_copy() {
     check(same(writes.load(data.data(), data.size(), false), data), "the next load sees the write");
 }
 
+void overlapping_frames_keep_their_copies_apart() {
+    TextureWrites writes;
+    writes.overlap_frames(true);
+    // Too large for the kept copies, so each frame copies it.
+    auto data = texture(TextureWrites::frame_bytes - 64, 5);
+    auto filler = texture(TextureWrites::kept_bytes - 64, 6);
+    writes.note(filler.data(), filler.size());
+    writes.load(filler.data(), filler.size(), false);
+    writes.note(data.data(), data.size());
+    const auto* first = writes.load(data.data(), data.size(), false);
+    check(first != data.data() && writes.in_pool(first) && writes.reset_pending(), "the texture is copied for one frame");
+    const auto before = data;
+    writes.end_frame();
+    writes.note(filler.data(), filler.size());
+    writes.load(filler.data(), filler.size(), false);
+    data[9] ^= 0x55;
+    writes.note(data.data(), data.size());
+    const auto* second = writes.load(data.data(), data.size(), false);
+    check(second != first && same(second, data) && same(first, before), "the next frame leaves the copy alone");
+}
+
 void an_unreported_write_is_found_by_the_comparison() {
     TextureWrites writes;
     auto data = texture(4096, 4);
@@ -169,6 +190,7 @@ int main() {
         unwritten_textures_are_read_in_place();
         written_textures_are_copied_once();
         a_reported_write_replaces_the_copy();
+        overlapping_frames_keep_their_copies_apart();
         an_unreported_write_is_found_by_the_comparison();
         neighbours_do_not_replace_a_copy();
         textures_rewritten_every_frame_stop_being_kept();

@@ -1,7 +1,7 @@
 From 9a8f957a5622816212f62f8bd4f1dcaa6d96a1a5 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 14:52:49 +0100
-Subject: [PATCH 1/5] Add an AURORA_RENDERER=starlet path without Dawn
+Subject: [PATCH 1/6] Add an AURORA_RENDERER=starlet path without Dawn
 
 With AURORA_STARLET_DIR set, AURORA_RENDERER=starlet makes Aurora create
 its SDL3 window with SDL_WINDOW_OPENGL and OpenGL ES 3.1 attributes,
@@ -420,7 +420,7 @@ index f0674e1..5f94832 100644
 From bdc41aa839032527dcd9e55e45906d71e98e64ef Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Tue, 17 Nov 2026 21:24:53 +0100
-Subject: [PATCH 2/5] Offer SDL events to the Starlet overlay and build it when
+Subject: [PATCH 2/6] Offer SDL events to the Starlet overlay and build it when
  STARLET_OVERLAY_DIR is set
 
 ---
@@ -499,7 +499,7 @@ index 5f94832..bbeada3 100644
 From 40f9b4b3a73c61d23b09b7a30693e6ccaba9972b Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Thu, 26 Nov 2026 23:08:38 +0100
-Subject: [PATCH 3/5] Draw RmlUi through the Starlet bridge under
+Subject: [PATCH 3/6] Draw RmlUi through the Starlet bridge under
  AURORA_RENDERER=starlet
 
 ---
@@ -665,7 +665,7 @@ index feb7b98..d01fc04 100644
 From 0e5739c413d4b3136703cb4e2289cd2a2da2e818 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Sat, 5 Dec 2026 01:12:53 +0100
-Subject: [PATCH 4/5] Report the console EFB model to game code
+Subject: [PATCH 4/6] Report the console EFB model to game code
 
 AuroraConsoleEfb() is true under AURORA_RENDERER=starlet, which reproduces the console EFB: game code takes its console EFB and copy paths, and dl::optimize leaves display lists unchanged for Starlet to decode.
 ---
@@ -751,7 +751,7 @@ index eb5b137..2d1a815 100644
 From 34ad057dc11fe1524594c9c28fc6ec5caefcc6d3 Mon Sep 17 00:00:00 2001
 From: Producdevity <y.gherbi.dev@gmail.com>
 Date: Sat, 26 Dec 2026 02:41:44 +0100
-Subject: [PATCH 5/5] Write the console's scissor box offset and LOD bias
+Subject: [PATCH 5/6] Write the console's scissor box offset and LOD bias
 
 Aurora encodes the scissor box offset as (offset - 342) >> 1, the SDK as
 (offset + 342) >> 1. Starlet reads the console's value. Converting a
@@ -798,6 +798,91 @@ index e884c51..8492ab0 100644
    SET_REG_FIELD(0, reg, 10, 0, hx);
    SET_REG_FIELD(0, reg, 10, 10, hy);
    SET_REG_FIELD(0, reg, 8, 24, 0x59);
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 15460cbff7601df418d3456351575127f7202360 Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Sat, 26 Dec 2026 05:05:22 +0100
+Subject: [PATCH 6/6] Report the memory GX commands name to the Starlet bridge
+
+AURORA_STARLET_DECODE_THREAD=1 decodes a drained FIFO beside the next tick from copies of the arrays, textures and
+palettes reported here.
+---
+ lib/dolphin/gx/GXFrameBuffer.cpp             | 1 +
+ lib/dolphin/gx/GXGeometry.cpp                | 2 ++
+ lib/dolphin/gx/GXTexture.cpp                 | 2 ++
+ lib/starlet_stub/starlet_backend/backend.hpp | 4 ++++
+ 4 files changed, 9 insertions(+)
+
+diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
+index 10ba9b9..1a7523d 100644
+--- a/lib/dolphin/gx/GXFrameBuffer.cpp
++++ b/lib/dolphin/gx/GXFrameBuffer.cpp
+@@ -264,6 +264,7 @@ void GXCopyDisp(void* dest, GXBool clear) {
+ }
+ 
+ void GXCopyTex(void* dest, GXBool clear) {
++  aurora::starlet_backend::use_copy_destination(dest);
+   GX_WRITE_AURORA(GX_AURORA_LOAD_COPY_DEST);
+   GX_WRITE_U64(reinterpret_cast<u64>(dest));
+ 
+diff --git a/lib/dolphin/gx/GXGeometry.cpp b/lib/dolphin/gx/GXGeometry.cpp
+index fc0e27e..9251c73 100644
+--- a/lib/dolphin/gx/GXGeometry.cpp
++++ b/lib/dolphin/gx/GXGeometry.cpp
+@@ -1,6 +1,7 @@
+ #include "gx.hpp"
+ #include "__gx.h"
+ #include "dolphin/gd/GDGeometry.h"
++#include <starlet_backend/backend.hpp>
+ 
+ static inline void SETVCDATTR(GXAttr attr, GXAttrType type) {
+   switch (attr) {
+@@ -223,6 +224,7 @@ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le) {
+   u32 cpIdx = cpAttr - GX_VA_POS;
+ 
+   assert((cpIdx & ~0xF) == 0);
++  aurora::starlet_backend::use_array(cpIdx, data, size);
+ 
+   // Write array base
+   GX_WRITE_AURORA(GX_AURORA_LOAD_ARRAYBASE | cpIdx);
+diff --git a/lib/dolphin/gx/GXTexture.cpp b/lib/dolphin/gx/GXTexture.cpp
+index d9c3e21..c42c727 100644
+--- a/lib/dolphin/gx/GXTexture.cpp
++++ b/lib/dolphin/gx/GXTexture.cpp
+@@ -86,6 +86,7 @@ void emit_loaded_texobj_metadata(const GXTexObj_& obj, GXTexMapID id) {
+     data = aurora::starlet_backend::texture_data(
+         data, GXGetTexBufferSize(static_cast<u16>(obj.width()), static_cast<u16>(obj.height()), obj.format(),
+                                  obj.has_mips(), 11));
++    aurora::starlet_backend::use_texture(id, data, obj.width(), obj.height(), obj.format(), obj.has_mips());
+   }
+   GX_WRITE_AURORA(GX_AURORA_LOAD_TEXOBJ);
+   GX_WRITE_U8(static_cast<u8>(id));
+@@ -100,6 +101,7 @@ void emit_loaded_texobj_metadata(const GXTexObj_& obj, GXTexMapID id) {
+ }
+ 
+ void emit_loaded_tlut_metadata(const GXTlutObj_& obj, u32 idx) {
++  aurora::starlet_backend::use_palette(obj.data, obj.numEntries * sizeof(u16));
+   GX_WRITE_AURORA(GX_AURORA_LOAD_TLUT);
+   GX_WRITE_U8(static_cast<u8>(idx));
+   GX_WRITE_U64(reinterpret_cast<u64>(obj.data));
+diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
+index d01fc04..b175604 100644
+--- a/lib/starlet_stub/starlet_backend/backend.hpp
++++ b/lib/starlet_stub/starlet_backend/backend.hpp
+@@ -18,6 +18,10 @@ inline bool set_gl_attributes() { return false; }
+ inline bool initialize() { return false; }
+ inline void shutdown() {}
+ inline const void* texture_data(const void* data, std::size_t) { return data; }
++inline void use_array(unsigned, const void*, std::size_t) {}
++inline void use_texture(unsigned, const void*, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
++inline void use_palette(const void*, std::size_t) {}
++inline void use_copy_destination(const void*) {}
+ inline void note_display_list(const void*, std::size_t) {}
+ inline bool overlay_event(union SDL_Event&) { return false; }
+ inline Rml::RenderInterface* rmlui_interface() { return nullptr; }
 -- 
 2.54.0 (Apple Git-157)
 

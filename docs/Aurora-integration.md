@@ -65,6 +65,9 @@ Every change except the two for the LOD bias is active only when `starlet_backen
 | `GXTexture.cpp`, `GXInitTexObjLOD` and `GXInitTexObjLODBias` | Keeps a negative LOD bias inside its 8 bits (`3227d76`, `5179721`; fixed upstream in `26371ce`) |
 | `GDTexture.cpp`, `GDSetTexLookupMode` | The same for a negative LOD bias in display lists the game builds |
 | `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
+| `GXGeometry.cpp`, `GXTexture.cpp`, `GXCopyTex` | Report the arrays, textures, palettes and copy destinations a command names (see Decode thread) |
+| `GXVert.cpp`, `GXCmd1u64` | Reports array commands the game writes itself, as J3D does (`3227d76`) |
+| `dvd.cpp`, `AR.cpp` | Report finished disc and ARAM reads as writes (`3227d76`) |
 | `THPDec.cpp`, `THPVideoDecode` | Reports the planes it writes (`3227d76`) |
 | `lib/gx/dl.cpp`, `optimize` | Returns nullopt, so Starlet gets the original display lists |
 
@@ -165,6 +168,24 @@ AURORA_RENDERER=starlet ./game
 - Programs named in `programs.list`, beside the executable or in the cache directory, are built before the first frame behind a
   progress bar (upstream trees). Others are built in the background, and their draws are skipped until then.
 - Upstream Aurora's own renderer has no surface on KMS/DRM or muOS's SDL, so on those handhelds only Starlet works.
+
+### Decode thread
+
+Upstream trees only. By default Starlet decodes a frame's commands on the game thread. `AURORA_STARLET_DECODE_THREAD=1` decodes
+them on another thread while the game runs its next tick.
+
+At the end of a frame the game thread copies the arrays, textures and palettes that changed, and the decoder reads only the
+copies. The game may then rewrite or free its memory at once. The next frame waits for the decoder. At most three frames are
+under way, as without the thread.
+
+- It needs memory for the copies: about the size of the arrays and textures in use.
+- `[starlet] decode thread per frame:` logs the time to compare the memory, the wait for the decoder and the bytes compared and
+  copied. `feed_ms` is then the time of the decode thread.
+- A texture that changes without a reported write is found within 16 frames. `unreported writes` in the log counts them.
+- If a command names memory that no hook reported, the log says so and the game thread decodes for the rest of the run.
+- Display lists are searched for arrays and textures up to their first draw. Name memory before it.
+- `AURORA_STARLET_DECODE_THREAD=verify` waits for each decode and prints `mirrored ... differs` when a copy differs from the
+  game's memory. Use it to test a port. It is slower than no thread.
 
 ### Half resolution
 
