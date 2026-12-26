@@ -12,6 +12,15 @@ target_include_directories(starlet_aurora_texture_writes_tests PRIVATE
                            "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME starlet_aurora_texture_writes COMMAND starlet_aurora_texture_writes_tests)
 
+add_executable(starlet_aurora_memory_mirror_tests memory_mirror_tests.cpp)
+target_compile_features(starlet_aurora_memory_mirror_tests PRIVATE cxx_std_17)
+target_include_directories(starlet_aurora_memory_mirror_tests PRIVATE
+                           "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend"
+                           "${PROJECT_SOURCE_DIR}/include")
+find_package(Threads REQUIRED)
+target_link_libraries(starlet_aurora_memory_mirror_tests PRIVATE Threads::Threads)
+add_test(NAME starlet_aurora_memory_mirror COMMAND starlet_aurora_memory_mirror_tests)
+
 add_executable(starlet_aurora_host_memory_tests host_memory_tests.cpp
                "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend/host_memory.cpp")
 target_include_directories(starlet_aurora_host_memory_tests PRIVATE
