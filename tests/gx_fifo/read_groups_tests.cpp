@@ -295,6 +295,29 @@ int guest_main() {
     VIFlush();
     GXDrawDone();
     require(renderer.held() == 0, "tokens that stop release their snapshots");
+
+    const auto picture = [](int flushes) {
+        token(1);
+        const u32 z = peek_z(100, 200);
+        for (int i = 0; i < flushes; ++i) VIFlush();
+        token(1);
+        peek_z_elsewhere(300, 50);
+        for (int i = 0; i < flushes; ++i) VIFlush();
+        return z;
+    };
+    picture(1);
+    live = renderer.live_peeks;
+    picture(1);
+    require(renderer.live_peeks == live + 2, "a flush inside the picture separates its groups from the last picture's");
+    gx_fifo::end_picture();
+    const u32 first = picture(2);
+    gx_fifo::end_picture();
+    live = renderer.live_peeks;
+    require(picture(3) == first && renderer.live_peeks == live, "with end_picture the number of flushes does not matter");
+    gx_fifo::end_picture();
+    gx_fifo::end_picture();
+    GXDrawDone();
+    require(renderer.held() == 0, "end_picture releases old groups");
     require(gx_fifo::gpu_failure()[0] == 0, "no command stream failure");
     return 0;
 }

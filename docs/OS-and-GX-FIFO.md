@@ -206,7 +206,8 @@ Draw done (BP 0x45) and tokens (BP 0x47/0x48) raise their interrupts on the GPU 
 
 - A 59.94 Hz retrace latches the frame buffer registers and calls the presenter, which queues presentation behind the
   commands written so far. A presenter must not block.
-- A display copy ends the frame for draw-sync snapshots, `VIFlush` for peek groups.
+- A display copy ends the frame for draw-sync snapshots, `VIFlush` for peek groups. A game that does not call `VIFlush` once
+  per picture calls `end_picture()` instead. JUTVideo, for example, flushes at every retrace.
 - `GpuSetup::frame_ahead` or `STARLET_GX_FRAME_AHEAD=1` lets the renderer queue a second frame before the first completes. The GL
   thread waits less, and the picture is one frame later. Off by default.
 

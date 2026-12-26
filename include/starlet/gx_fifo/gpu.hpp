@@ -63,6 +63,9 @@ std::uint32_t peek_depth(int x, int y);
 std::uint32_t peek_color(int x, int y);
 // Guest CPU. Call after each GXPokeARGB or GXPokeZ, so that later peeks in this frame see it.
 void note_efb_poke();
+// Guest CPU. For a game that calls VIFlush more or less than once per picture: call at each picture's end.
+// After the first call VIFlush no longer ends the frame for peeks.
+void end_picture();
 // Guest CPU: the EFB's depth as of every command written so far, without waiting for the GPU. -1 when the
 // renderer only has live reads.
 int request_depth_readback();

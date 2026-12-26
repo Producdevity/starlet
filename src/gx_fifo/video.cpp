@@ -92,7 +92,7 @@ void VIFlush() {
     const BOOL enabled = OSDisableInterrupts();
     flush_pending = true;
     OSRestoreInterrupts(enabled);
-    end_peek_frame();
+    end_peek_frame_at_flush();
 }
 
 void VISetNextFrameBuffer(void* fb) {

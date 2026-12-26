@@ -133,6 +133,7 @@ struct PeekGroup {
 PeekGroup peek_history[2][peek_groups];  // By frame parity.
 std::uint32_t frame_number = 0;
 std::uint32_t poked_frame = ~0u;
+bool game_ends_pictures = false;
 struct CurrentGroup {
     std::uint32_t frame = ~0u;
     std::uint64_t submissions = 0;
@@ -201,6 +202,17 @@ bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& val
     return answered;
 }
 
+void end_peek_frame() {
+    const std::uint32_t next = ++frame_number;
+    for (int g = 0; g < peek_groups; ++g) {
+        PeekGroup& old = peek_history[next & 1][g];
+        if (old.frame == ~0u) continue;
+        old = PeekGroup{};
+        const int slot = int(next & 1) * peek_groups + g;
+        gpu_post([slot] { gpu_release_group_snapshot(slot); });
+    }
+}
+
 }
 
 // A guest thread stopped by an asynchronous interrupt may hold starlet_gx_stage.cur in a register, so a flush
@@ -228,15 +240,13 @@ void flush_stage(bool make_room) {
     point_stage_at_chunk();
 }
 
-void end_peek_frame() {
-    const std::uint32_t next = ++frame_number;
-    for (int g = 0; g < peek_groups; ++g) {
-        PeekGroup& old = peek_history[next & 1][g];
-        if (old.frame == ~0u) continue;
-        old = PeekGroup{};
-        const int slot = int(next & 1) * peek_groups + g;
-        gpu_post([slot] { gpu_release_group_snapshot(slot); });
-    }
+void end_peek_frame_at_flush() {
+    if (!game_ends_pictures) end_peek_frame();
+}
+
+void end_picture() {
+    game_ends_pictures = true;
+    end_peek_frame();
 }
 
 void note_efb_poke() {

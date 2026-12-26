@@ -90,6 +90,6 @@ void flush_dirty_state();
 void flush_stage(bool make_room = false);
 
 // Guest side, at VIFlush.
-void end_peek_frame();
+void end_peek_frame_at_flush();
 
 }
