@@ -598,9 +598,10 @@ DecodePipeline* recording_pipeline() { return gx::fifo::in_display_list() ? null
 struct RecordUses {
   void array(unsigned slot, const void* data, std::size_t size) { p.mirror.use_array(slot, data, size); }
   void texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
-    if (!texture_writes().in_pool(data)) {
-      p.mirror.use_texture(map, data, texture_bytes(width, height, format, mips));
-    }
+    p.mirror.use_texture(map, texture_writes().in_pool(data) ? nullptr : data, texture_bytes(width, height, format, mips));
+  }
+  void mipmaps(unsigned map, std::uint32_t width, std::uint32_t height, std::uint32_t format) {
+    texture(map, p.mirror.bound_texture(map), width, height, format, true);
   }
   void palette(const void* data, std::size_t size) {
     // GX loads an arena's palettes in 32-byte lines.

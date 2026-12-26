@@ -22,10 +22,15 @@ void visit_named_memory(std::uint16_t id, const std::uint8_t* payload, Visitor&&
   }
 }
 
-// The memory a display list names before its first draw. J3D sets a shape's arrays in one list and draws from others.
-template <typename Visitor>
-void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& visitor) {
+struct TextureRegisters {
   std::array<std::uint32_t, 8> modes{}, images{};
+  std::array<bool, 8> named{};
+  bool mipmapped(unsigned map) const { return (modes[map] >> 5 & 3) != 0; }
+};
+
+template <typename Visitor>
+void walk_display_list(const std::uint8_t* list, std::size_t size, Visitor&& visitor, TextureRegisters& registers) {
+  auto& [modes, images, named] = registers;
   std::size_t at = 0;
   while (at < size) {
     const auto* command = list + at;
@@ -69,7 +74,8 @@ void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& vi
         const unsigned map = command[3];
         const auto image = images[map];
         visitor.texture(map, host_pointer(be64(command + 4)), (image & 1023) + 1, (image >> 10 & 1023) + 1,
-                        image >> 20 & 15, (modes[map] >> 5 & 3) != 0);
+                        image >> 20 & 15, registers.mipmapped(map));
+        named[map] = true;
       }
 #endif
       break;
@@ -78,6 +84,20 @@ void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& vi
     }
     if (left < length) return;
     at += length;
+  }
+}
+
+// The memory a display list names before its first draw. J3D sets a shape's arrays in one list and draws from others.
+// visitor.mipmaps(map, width, height, format) gets the maps whose registers ask for mipmaps of a texture bound before.
+template <typename Visitor>
+void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& visitor) {
+  TextureRegisters registers;
+  walk_display_list(list, size, visitor, registers);
+  for (unsigned map = 0; map < registers.images.size(); ++map) {
+    const auto image = registers.images[map];
+    if (image && !registers.named[map] && registers.mipmapped(map)) {
+      visitor.mipmaps(map, (image & 1023) + 1, (image >> 10 & 1023) + 1, image >> 20 & 15);
+    }
   }
 }
 

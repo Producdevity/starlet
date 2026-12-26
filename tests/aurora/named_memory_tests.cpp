@@ -30,6 +30,9 @@ struct Named {
         text += "t" + std::to_string(map) + ":" + number(data) + " " + std::to_string(width) + "x" + std::to_string(height) +
                 "/" + std::to_string(format) + (mips ? "m " : " ");
     }
+    void mipmaps(unsigned map, std::uint32_t width, std::uint32_t height, std::uint32_t format) {
+        text += "m" + std::to_string(map) + ":" + std::to_string(width) + "x" + std::to_string(height) + "/" + std::to_string(format) + " ";
+    }
     void palette(const void* data, std::size_t size) { text += "p" + number(data) + "+" + std::to_string(size) + " "; }
     static std::string number(const void* data) { return std::to_string(reinterpret_cast<std::uintptr_t>(data)); }
 };
@@ -77,6 +80,16 @@ void a_texture_image_pointer_takes_its_size_from_the_registers() {
     check(named(list.bytes) == "t0:4096 64x32/14 t5:8192 16x8/1m ", "maps 0 and 5, not 6 without a size");
 }
 #endif
+
+void registers_ask_for_mipmaps_of_a_bound_texture() {
+    List list;
+    list.be(0x61, 1).be(0x88000000 | 14 << 20 | 63 << 10 | 63, 4).be(0x61, 1).be(0x800000d0, 4);
+    list.be(0x61, 1).be(0x89000000 | 14 << 20 | 31 << 10 | 31, 4).be(0x61, 1).be(0x81000090, 4);
+    list.be(0x61, 1).be(0x820000d0, 4);
+    check(named(list.bytes) == "m0:64x64/14 ", "map 0, not 1 without mipmaps or 2 without a size");
+    list.be(0x90, 1).be(1, 2);
+    check(named(list.bytes) == "m0:64x64/14 ", "before a draw");
+}
 
 void the_first_draw_ends_the_walk() {
     List list;
@@ -135,6 +148,7 @@ int main() {
 #ifdef GX_AURORA_SET_TEX_IMG_PTR
         a_texture_image_pointer_takes_its_size_from_the_registers();
 #endif
+        registers_ask_for_mipmaps_of_a_bound_texture();
         the_first_draw_ends_the_walk();
         a_cut_list_is_not_read_past_its_end();
         register_writes_are_told_from_the_rest();

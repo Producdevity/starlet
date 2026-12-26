@@ -35,6 +35,7 @@ public:
     // An EFB copy's destination only names the copy: Dusklight copies to address 1.
     bind(textures_[map % textures_.size()], copy_destination(data) ? nullptr : data, size, Kind::texture);
   }
+  const void* bound_texture(unsigned map) const { return textures_[map % textures_.size()].data; }
   void use_palette(const void* data, std::size_t size) { use(data, size, Kind::untracked); }
 
   void use_copy_destination(const void* data) { copy_destinations_.insert(data); }
