@@ -206,6 +206,8 @@ void HostMemory::set_array(std::uint32_t address, std::size_t size, bool host_or
   const bool fresh = array.data != data || array.size != size || array.host_order != host_order;
   if (fresh && array.data) {
     ++epoch_; // Others may have cached the old description.
+  } else if (auto& view = view_slots_[slot_of(address)]; fresh && view.address == address) {
+    view = {};
   }
   array.size = size;
   array.host_order = host_order;
@@ -334,7 +336,7 @@ void HostMemory::verify(const char* what, const std::uint8_t* memory, const std:
 const std::uint8_t* HostMemory::readable(const void* pointer, std::size_t size) const {
   const auto* p = static_cast<const std::uint8_t*>(pointer);
   auto* m = mirror();
-  if (!m || !p || !mirrored(p)) {
+  if (!m || !p || !size || !mirrored(p)) {
     return p;
   }
   std::size_t offset = 0;
@@ -432,7 +434,8 @@ starlet::gx::MemoryArrayView HostMemory::array_view(std::uint32_t address) {
     return slot.view;
   }
   auto* m = mirror();
-  if (!m || slot.address != address || !slot.range || slot.memory_epoch != epoch_ || slot.layout != m->layout()) {
+  if (!m || slot.address != address || !slot.range || slot.memory_epoch != epoch_ || slot.layout != m->layout() ||
+      !m->named(*slot.range, slot.offset + slot.view.bytes.size)) {
     slot = {};
     slot.address = address;
     slot.memory_epoch = epoch_;

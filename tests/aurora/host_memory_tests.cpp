@@ -4,6 +4,7 @@
 #include <xxhash.h>
 
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -144,6 +145,42 @@ void memory_the_mirror_lacks_is_reported() {
     check(f.memory.mirror_miss().data == bytes.data() && f.memory.mirror_miss().size == 64, "and reported");
 }
 
+void an_empty_read_is_not_missing() {
+    Fixture f;
+    std::vector<std::uint8_t> bytes(64, 1);
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    check(f.memory.readable(bytes.data(), 0) == bytes.data() && !f.memory.mirror_miss().data, "no byte is read");
+}
+
+void an_array_the_drain_does_not_name_is_reported() {
+    Fixture f;
+    std::vector<std::uint8_t> bytes(64, 1);
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    const auto drain = [&] {
+        mirror.compare([](const void*, std::size_t) { return std::optional<std::uint64_t>(0); });
+        mirror.commit();
+        f.memory.begin_feed();
+        f.memory.array_view(f.memory.array_address(bytes.data(), 64, false));
+        return f.memory.mirror_miss().data != nullptr;
+    };
+    mirror.use_array(0, bytes.data(), 64);
+    check(!drain(), "a named array is mirrored");
+    mirror.use_array(0, nullptr, 0);
+    check(!drain(), "also in the drain that replaces its binding");
+    check(drain(), "its cached view is not used after that");
+}
+
+void a_view_before_the_array_is_registered_is_not_kept() {
+    Fixture f;
+    f.memory.begin_feed();
+    const auto address = f.memory.address(f.arena, 32);
+    check(!f.memory.array_view(address).bytes.data, "an unregistered array has no bytes");
+    f.memory.array_address(f.arena, 32, true);
+    check(f.memory.array_view(address).bytes.data == f.arena, "registering it gives it some");
+}
+
 void a_load_recorded_before_the_first_copy_reads_the_copy() {
     Fixture f;
     const auto *target = pointer(4096), *snapshot = pointer(65536);
@@ -170,6 +207,9 @@ int main() {
         a_load_recorded_before_the_first_copy_reads_the_copy();
         an_array_view_follows_the_mirror();
         memory_the_mirror_lacks_is_reported();
+        an_empty_read_is_not_missing();
+        an_array_the_drain_does_not_name_is_reported();
+        a_view_before_the_array_is_registered_is_not_kept();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;
