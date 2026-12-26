@@ -15,6 +15,7 @@ endif()
 
 find_package(Threads REQUIRED)
 add_library(starlet_host STATIC
+    audio_clock.cpp
     audio_output.cpp
     controllers.cpp
     pad.cpp

@@ -1,8 +1,10 @@
 #include "audio_ring.hpp"
+#include "fake_audio.hpp"
 #include "starlet/host/audio_output.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,10 +13,12 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace starlet::host;
-using Clock = std::chrono::steady_clock;
+using fake::Clock;
+using std::chrono::milliseconds;
 
 namespace {
 
@@ -102,16 +106,16 @@ void ring_threads() {
     require(!failed, "the consumer reads every frame once, in order");
 }
 
-void wait_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-
 void push(bool with_device) {
+    fake::device.missing = !with_device;
+    const std::size_t threads = with_device ? 0 : 1;
     AudioOutput output;
     constexpr unsigned rate = 48000;
     output.open_push(rate, 100);
     const AudioStats opened = output.stats();
     require(output.is_open() && output.sample_rate() == rate && opened.sample_rate == rate, "push opens at the rate");
     require(opened.device == with_device && output.device_error().empty() == with_device,
-            with_device ? "the dummy driver opens: " + output.device_error() : "no device, and why");
+            with_device ? "the device opens: " + output.device_error() : "no device, and why");
     require(!with_device || opened.device_frames > 0, "the device buffer SDL granted");
     require(opened.ring_frames >= rate / 10, "the ring holds the 100 ms asked for");
 
@@ -121,7 +125,7 @@ void push(bool with_device) {
     unsigned peak = 0;
     std::uint64_t nonzero = 0;
     const auto started = Clock::now();
-    while (Clock::now() - started < std::chrono::milliseconds(800)) {
+    while (Clock::now() - started < milliseconds(800)) {
         fill(block, 240, written);
         if (output.write(block.data(), 240)) {
             for (std::int16_t sample : block) {
@@ -133,7 +137,7 @@ void push(bool with_device) {
         } else {
             ++refused;
             refused_frames += 240;
-            wait_ms(2);
+            fake::advance(milliseconds(2), threads);
         }
     }
     const AudioStats full = output.stats();
@@ -141,15 +145,14 @@ void push(bool with_device) {
             "kept and dropped writes are counted");
     require(full.peak == peak && full.nonzero_samples == nonzero, "peak and audible samples of the kept frames");
     require(full.underruns == 0, "no underrun while the producer keeps up: " + std::to_string(full.underruns));
-    // 0.8 s at the rate plus the ring that was full at the end.
-    const double played = double(kept - full.ring_frames) / rate;
-    require(played > 0.5 && played < 1.1, "the device consumes at its rate: " + std::to_string(played) + " s in 0.8 s");
+    const double played = double(kept - output.queued()) / rate;
+    require(std::abs(played - 0.8) < 0.012, "the device consumes at its rate: " + std::to_string(played) + " s in 0.8 s");
 
-    wait_ms(300);
+    fake::advance(milliseconds(300), threads);
     const AudioStats dry = output.stats();
     require(dry.underruns > 0 && dry.underrun_frames > 0, "an empty ring underruns");
     require(output.write(block.data(), 240), "writes resume after an underrun");
-    output.close();
+    fake::release([&] { output.close(); });
     require(!output.is_open() && !output.write(block.data(), 240), "no write after close");
 }
 
@@ -157,12 +160,17 @@ struct PullCounter {
     std::atomic<std::uint64_t> frames{0}, pulls{0};
     std::atomic<bool> inside{false}, overlapped{false};
     std::atomic<std::size_t> size{0};
+    std::atomic<unsigned> together{0}, most_together{0};
+    Clock::time_point last{};
 };
 
 void pull_slices(void* context, std::int16_t* frames, std::size_t count) noexcept {
     auto& counter = *static_cast<PullCounter*>(context);
     if (counter.inside.exchange(true)) counter.overlapped = true;
     for (std::size_t i = 0; i < count * 2; ++i) frames[i] = std::int16_t(i % 7 ? 1000 : 0);
+    counter.together = Clock::now() == counter.last ? counter.together + 1 : 1;
+    counter.most_together = std::max(counter.most_together.load(), counter.together.load());
+    counter.last = Clock::now();
     counter.size = count;
     counter.frames += count;
     ++counter.pulls;
@@ -170,26 +178,30 @@ void pull_slices(void* context, std::int16_t* frames, std::size_t count) noexcep
 }
 
 void pull(bool with_device) {
+    fake::device.missing = !with_device;
+    const std::size_t threads = with_device ? 1 : 2;
     PullCounter counter;
     AudioOutput output;
     constexpr unsigned rate = 32028;
     output.open_pull(rate, pull_slices, &counter);
     require(output.stats().device == with_device, "pull opens with the expected device");
-    wait_ms(1000);
-    output.close();
+    fake::advance(milliseconds(0), threads);  // The queued start.
+    counter.most_together = 0;
+    fake::advance(milliseconds(1000), threads);
+    require(counter.most_together == 1, "one slice at a time");
     const AudioStats stats = output.stats();
-    const std::uint64_t after_close = counter.pulls;
-    wait_ms(50);
-    require(counter.pulls == after_close, "no pull after close returns");
+    const std::uint64_t frames = counter.frames, pulls = counter.pulls;
+    fake::release([&] { output.close(); });
+    require(!output.is_open(), "close closes");
     require(!counter.overlapped, "pulls are serial");
     constexpr std::size_t slice = rate / 200;
     require(counter.size == slice, "5 ms slices");
-    require(stats.frames == counter.frames, "pulled frames are counted");
+    require(stats.frames == frames, "pulled frames are counted");
     // One second at the rate plus the queued start: the device buffer and four slices.
-    const double seconds = double(counter.frames - stats.device_frames - 4 * slice) / rate;
-    require(seconds > 0.75 && seconds < 1.25, "pulls follow the playback rate: " + std::to_string(seconds) + " s in 1 s");
+    const double seconds = double(frames - stats.device_frames - 4 * slice) / rate;
+    require(std::abs(seconds - 1) < 0.02, "pulls follow the playback rate: " + std::to_string(seconds) + " s in 1 s");
     constexpr std::uint64_t silent_per_slice = (slice * 2 + 6) / 7;
-    require(stats.peak == 1000 && stats.nonzero_samples == counter.pulls * (slice * 2 - silent_per_slice),
+    require(stats.peak == 1000 && stats.nonzero_samples == pulls * (slice * 2 - silent_per_slice),
             "peak and audible samples of the pulled frames");
     require(stats.underruns == 0, "no underrun while pulls keep up: " + std::to_string(stats.underruns));
     require(stats.dropped_writes == 0, "the ring never refuses the feeder");
@@ -224,8 +236,13 @@ void push_level() {
     require(output.write(block.data(), 240) && output.write(block.data(), 240) && output.queued() == 480, "the frames written so far");
 }
 
+std::string temporary(const char* name) {
+    const char* const directory = std::getenv("TMPDIR");
+    return std::string(directory ? directory : "/tmp") + "/starlet-audio-" + name + "-" + std::to_string(getpid()) + ".wav";
+}
+
 void probe_dump() {
-    const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-test.wav";
+    const std::string path = temporary("probe");
     std::remove(path.c_str());
     setenv("STARLET_AUDIO_PROBE", path.c_str(), 1);
     constexpr unsigned rate = 32000;
@@ -235,13 +252,13 @@ void probe_dump() {
         std::vector<std::int16_t> block;
         std::uint32_t written = 0;
         const auto started = Clock::now();
-        while (Clock::now() - started < std::chrono::milliseconds(1500)) {
+        while (Clock::now() - started < milliseconds(1500)) {
             fill(block, 160, written);
             if (output.write(block.data(), 160)) written += 160;
-            wait_ms(3);
+            fake::advance(milliseconds(3), 1);
         }
-        wait_ms(900);
-        output.close();
+        fake::advance(milliseconds(900), 1);
+        fake::release([&] { output.close(); });
     }
     unsetenv("STARLET_AUDIO_PROBE");
     std::FILE* file = std::fopen(path.c_str(), "rb");
@@ -271,7 +288,7 @@ void probe_dump() {
 }
 
 void probe_limit() {
-    const std::string path = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") + "/starlet-audio-probe-limit.wav";
+    const std::string path = temporary("limit");
     std::remove(path.c_str());
     setenv("STARLET_AUDIO_PROBE", path.c_str(), 1);
     setenv("STARLET_AUDIO_PROBE_SECONDS", "1", 1);
@@ -281,12 +298,12 @@ void probe_limit() {
         std::vector<std::int16_t> block;
         std::uint32_t written = 0;
         const auto started = Clock::now();
-        while (Clock::now() - started < std::chrono::milliseconds(1800)) {
+        while (Clock::now() - started < milliseconds(1800)) {
             fill(block, 160, written);
             if (output.write(block.data(), 160)) written += 160;
-            wait_ms(3);
+            fake::advance(milliseconds(3), 1);
         }
-        output.close();
+        fake::release([&] { output.close(); });
     }
     unsetenv("STARLET_AUDIO_PROBE");
     unsetenv("STARLET_AUDIO_PROBE_SECONDS");
@@ -311,8 +328,6 @@ int main() {
     pull(true);
     probe_dump();
     probe_limit();
-    // Stands in for a handheld without an audio device.
-    setenv("SDL_AUDIODRIVER", "starlet-missing", 1);
     push(false);
     pull(false);
     std::puts("audio: ring order and bounds, push and pull pacing with and without a device");

@@ -1,5 +1,6 @@
 #include "starlet/host/audio_output.hpp"
 
+#include "audio_clock.hpp"
 #include "audio_ring.hpp"
 #include "starlet/os/thread_name.hpp"
 
@@ -20,7 +21,7 @@
 namespace starlet::host {
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Clock = AudioClock;
 
 constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
 constexpr unsigned alsa_log_tick = 600;  // 3 s
@@ -207,7 +208,7 @@ struct AudioOutput::Impl {
             }
         };
         while (probe.running.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            Clock::sleep_until(Clock::now() + std::chrono::milliseconds(20));
             flush();
             if (Clock::now() < next_line) continue;
             next_line += std::chrono::seconds(1);
@@ -324,7 +325,7 @@ struct AudioOutput::Impl {
         auto next = Clock::now() + tick;
         unsigned ticks = 0;
         while (running.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_until(next);
+            Clock::sleep_until(next);
             if (++ticks == alsa_log_tick && !probing.load(std::memory_order_relaxed)) probe_alsa(true);
             const auto now = Clock::now();
             next = now - next > 4 * tick ? now + tick : next + tick;
@@ -346,7 +347,7 @@ struct AudioOutput::Impl {
         const auto period = std::chrono::nanoseconds(std::uint64_t(size) * 1000000000u / rate);
         auto next = Clock::now() + period;
         while (running.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_until(next);
+            Clock::sleep_until(next);
             consume(buffer.data(), size);
             next += period;
             if (Clock::now() - next > 8 * period) next = Clock::now() + period;
