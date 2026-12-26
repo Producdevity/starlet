@@ -11,10 +11,11 @@ extern "C" {
 
 static inline int __cntlzw(uint32_t x) { return x ? __builtin_clz(x) : 32; }
 
-/* Bit 0 of mb and me is the most significant. */
-static inline uint32_t __rlwimi(uint32_t target, uint32_t value, int shift, int mb, int me)
+/* Bit 0 of mb and me is the most significant. value is signed as in Metrowerks: the SDK passes negative floats. */
+static inline uint32_t __rlwimi(uint32_t target, int32_t value, int shift, int mb, int me)
 {
-    uint32_t rotated = shift ? (value << shift) | (value >> (32 - shift)) : value;
+    uint32_t bits = (uint32_t)value;
+    uint32_t rotated = shift ? (bits << shift) | (bits >> (32 - shift)) : bits;
     uint32_t begin = 0xffffffffu >> mb;
     uint32_t end = me == 31 ? 0xffffffffu : ~(0xffffffffu >> (me + 1));
     uint32_t mask = mb <= me ? begin & end : begin | end;
@@ -37,7 +38,7 @@ static inline void __dcbz(void* base, int offset)
 static inline void __dcbt(void* base, int offset) { (void)base; (void)offset; }
 static inline void __dcbtst(void* base, int offset) { (void)base; (void)offset; }
 
-static inline uint32_t __rlwinm(uint32_t value, int shift, int mb, int me) { return __rlwimi(0, value, shift, mb, me); }
+static inline uint32_t __rlwinm(int32_t value, int shift, int mb, int me) { return __rlwimi(0, value, shift, mb, me); }
 
 static inline uint32_t __lwbrx(const void* base, int offset)
 {
