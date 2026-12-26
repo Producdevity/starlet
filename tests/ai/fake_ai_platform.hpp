@@ -13,8 +13,7 @@ namespace fake_ai {
 extern bool immediate;
 extern unsigned output_rate;
 extern int opens;
-// Hardware address 0x80000000 is its first byte. 32-byte aligned like the console's DMA buffers
-// (a vector's storage is not, on glibc).
+// 32-byte aligned like the console's DMA buffers, which a vector's storage is not on glibc.
 struct GuestMemory {
     alignas(32) std::uint8_t bytes[1 << 20];
     std::uint8_t* data() { return bytes; }

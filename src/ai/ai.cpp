@@ -19,7 +19,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// How long the DMA waits for a newly programmed block before it replays the last one.
+// Then the last block is replayed.
 constexpr auto late_wait = std::chrono::milliseconds(12);
 
 [[noreturn]] void fail(const char* message, unsigned a = 0, unsigned b = 0) {
@@ -93,8 +93,8 @@ struct State {
     std::uint32_t address = 0, length = 0;
     Block blocks[3];
     int active = -1, pending = -1;
-    bool fresh = false;  // programmed since the last latch
-    // AIINT: set by a finished block, cleared when the interrupt handler starts.
+    bool fresh = false;
+    // AIINT.
     bool interrupt_flag = false;
     bool latch_interrupts = false;
     std::size_t offset = 0;

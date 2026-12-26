@@ -1,4 +1,4 @@
-// Ports whose SDK takes host pointers bind the model themselves (starlet::ai_model).
+// Ports whose SDK takes host pointers bind starlet::ai_model themselves.
 #include "starlet/ai/ai.hpp"
 
 #include "starlet/ai/platform.hpp"
