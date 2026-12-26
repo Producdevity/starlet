@@ -1,0 +1,89 @@
+#include "named_memory.hpp"
+
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace aurora::starlet_backend;
+
+namespace {
+void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+
+struct List {
+    std::vector<std::uint8_t> bytes;
+    List& be(std::uint64_t value, unsigned size) {
+        while (size--) bytes.push_back(size < 8 ? static_cast<std::uint8_t>(value >> (8 * size)) : 0);
+        return *this;
+    }
+    List& array(unsigned slot, std::uint64_t data, std::uint32_t size) {
+        return be(GX_AURORA, 1).be(GX_AURORA_LOAD_ARRAYBASE + slot, 2).be(data, 8).be(size, 4).be(1, 1);
+    }
+};
+
+struct Named {
+    std::string text;
+    void array(unsigned slot, const void* data, std::size_t size) {
+        text += "a" + std::to_string(slot) + ":" + number(data) + "+" + std::to_string(size) + " ";
+    }
+    void texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
+        text += "t" + std::to_string(map) + ":" + number(data) + " " + std::to_string(width) + "x" + std::to_string(height) +
+                "/" + std::to_string(format) + (mips ? "m " : " ");
+    }
+    void palette(const void* data, std::size_t size) { text += "p" + number(data) + "+" + std::to_string(size) + " "; }
+    static std::string number(const void* data) { return std::to_string(reinterpret_cast<std::uintptr_t>(data)); }
+};
+
+std::string named(const std::vector<std::uint8_t>& bytes) {
+    Named result;
+    // An exact allocation, so that a sanitizer finds a read past the list.
+    const std::vector<std::uint8_t> list(bytes);
+    visit_display_list(list.data(), list.size(), result);
+    return result.text;
+}
+
+void state_commands_are_walked() {
+    List list;
+    list.be(0x08, 1).be(0x50, 1).be(0x1234, 4);      // CP
+    list.be(0x10, 1).be(2, 2).be(0x1040, 2).be(0, 12); // XF, three words
+    list.be(0x61, 1).be(0x28000000, 4);               // BP
+    list.be(0x20, 1).be(0, 4).be(0, 1);               // Indexed XF, NOP
+    list.array(0, 4096, 120).array(11, 8192, 64);
+    list.be(GX_AURORA, 1).be(GX_AURORA_LOAD_TEXOBJ, 2).be(3, 1).be(12288, 8).be(64, 4).be(32, 4).be(14, 4).be(1, 4).be(1, 1).be(7, 8);
+    list.be(GX_AURORA, 1).be(GX_AURORA_LOAD_TLUT, 2).be(1, 1).be(16384, 8).be(2, 4).be(16, 2).be(7, 8);
+    check(named(list.bytes) == "a0:4096+120 a11:8192+64 t3:12288 64x32/14m p16384+32 ", "every named range, in order");
+}
+
+void the_first_draw_ends_the_walk() {
+    List list;
+    list.array(0, 4096, 12).be(0x90, 1).be(1, 2).array(1, 8192, 12);
+    check(named(list.bytes) == "a0:4096+12 ", "vertex data is not read as commands");
+}
+
+void a_cut_list_is_not_read_past_its_end() {
+    List list;
+    list.be(0x10, 1).be(15, 2).be(0x0000, 2).be(0, 60).be(0x10, 1).be(0, 1).array(2, 4096, 12);
+    List arrays;
+    arrays.array(1, 4096, 12).array(2, 8192, 12);
+    for (std::size_t size = 0; size <= arrays.bytes.size(); ++size) {
+        const auto got = named({arrays.bytes.begin(), arrays.bytes.begin() + static_cast<std::ptrdiff_t>(size)});
+        const std::size_t whole = size / 16;
+        check(got == (whole == 0 ? "" : whole == 1 ? "a1:4096+12 " : "a1:4096+12 a2:8192+12 "), "only whole commands");
+    }
+    for (std::size_t size = 0; size <= 67 && size <= list.bytes.size(); ++size) {
+        check(named({list.bytes.begin(), list.bytes.begin() + static_cast<std::ptrdiff_t>(size)}).empty(), "a cut XF load");
+    }
+}
+} // namespace
+
+int main() {
+    try {
+        state_commands_are_walked();
+        the_first_draw_ends_the_walk();
+        a_cut_list_is_not_read_past_its_end();
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << '\n';
+        return 1;
+    }
+    std::cout << "named memory tests passed\n";
+}
