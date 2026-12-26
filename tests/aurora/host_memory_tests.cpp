@@ -1,10 +1,14 @@
 #include "host_memory.hpp"
+#include "memory_mirror.hpp"
+
+#include <xxhash.h>
 
 #include <iostream>
 #include <stdexcept>
 #include <vector>
 
 using aurora::starlet_backend::HostMemory;
+using aurora::starlet_backend::MemoryMirror;
 
 namespace {
 void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
@@ -87,6 +91,59 @@ void a_reused_address_is_not_taken_for_the_old_memory() {
     const auto before = f.memory.source_generation(bytes.data());
     f.memory.reset_window();
     check(before && f.memory.source_generation(bytes.data()) != before, "a texture's generation advances");
+
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    mirror.use_texture(0, bytes.data(), 64);
+    mirror.compare([](const void*, std::size_t) { return std::nullopt; });
+    mirror.commit();
+    f.memory.set_mirror(&mirror);
+    const auto* mirrored = f.memory.readable(bytes.data(), 64);
+    const auto first = f.memory.source_generation(mirrored);
+    f.memory.reset_window();
+    check(first && f.memory.source_generation(mirrored) != first, "so does a mirrored one's");
+}
+
+void an_array_view_follows_the_mirror() {
+    Fixture f;
+    std::vector<std::uint8_t> bytes(256, 1);
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    const auto feed = [&](std::size_t used) {
+        mirror.use_array(0, bytes.data(), used);
+        mirror.compare([](const void*, std::size_t) { return std::nullopt; });
+        mirror.commit();
+        f.memory.begin_feed();
+        const auto address = f.memory.address(bytes.data(), 64);
+        f.memory.set_array(address, 64, false);
+        return f.memory.array_view(address);
+    };
+    const auto first = feed(64);
+    check(first.bytes.data != bytes.data() && first.bytes.size == 64 && first.bytes.data[0] == 1, "the view reads the mirror");
+    check(feed(64).generation == first.generation, "unchanged bytes keep their generation");
+    bytes[0] = 2;
+    const auto changed = feed(64);
+    check(changed.bytes.data[0] == 2 && changed.generation != first.generation, "a change reaches the view");
+    bytes[0] = 3;
+    const auto grown = feed(256);
+    check(grown.bytes.data[0] == 3 && grown.bytes.size == 64 && grown.generation != changed.generation,
+          "so does a new, larger copy");
+    f.memory.set_mirror(nullptr);
+    f.memory.begin_feed();
+    const auto address = f.memory.address(bytes.data(), 64);
+    f.memory.set_array(address, 64, false);
+    check(f.memory.array_view(address).bytes.data == bytes.data(), "without the mirror it reads the memory itself");
+}
+
+void memory_the_mirror_lacks_is_reported() {
+    Fixture f;
+    std::vector<std::uint8_t> bytes(64, 1);
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    alignas(32) std::uint8_t pool[64]{};
+    f.memory.map_region(pool, sizeof pool);
+    check(f.memory.readable(pool, 32) == pool && !f.memory.mirror_miss().data, "the pool is read in place");
+    check(f.memory.readable(bytes.data(), 64) == bytes.data(), "other memory is still read");
+    check(f.memory.mirror_miss().data == bytes.data() && f.memory.mirror_miss().size == 64, "and reported");
 }
 
 void a_load_recorded_before_the_first_copy_reads_the_copy() {
@@ -113,6 +170,8 @@ int main() {
         a_texture_where_an_array_was_gets_an_aligned_address();
         a_reused_address_is_not_taken_for_the_old_memory();
         a_load_recorded_before_the_first_copy_reads_the_copy();
+        an_array_view_follows_the_mirror();
+        memory_the_mirror_lacks_is_reported();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;

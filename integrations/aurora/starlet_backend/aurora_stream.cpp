@@ -18,19 +18,23 @@
 extern "C" u32 GXGetTexBufferSize(u16 width, u16 height, u32 fmt, GXBool mips, u8 maxLod);
 
 namespace aurora::starlet_backend {
-namespace {
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
-std::uint32_t be32(const std::uint8_t* p) {
-  return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
+std::size_t texture_bytes(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
+  switch (format) {
+  case GX_TF_R8_PC: return std::size_t{width} * height;
+  case GX_TF_RGBA8_PC: return std::size_t{width} * height * 4;
+  case GX_TF_BC1_PC: return std::size_t{(width + 3) / 4} * ((height + 3) / 4) * 8;
+  default:
+    return format & _GX_TF_PC ? 0 : GXGetTexBufferSize(static_cast<u16>(width), static_cast<u16>(height), format, mips, 11);
+  }
 }
-std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)} << 32 | be32(p + 4); }
+
+namespace {
 void put32(std::uint8_t* p, std::uint32_t v) {
   p[0] = static_cast<std::uint8_t>(v >> 24);
   p[1] = static_cast<std::uint8_t>(v >> 16);
   p[2] = static_cast<std::uint8_t>(v >> 8);
   p[3] = static_cast<std::uint8_t>(v);
 }
-const void* host_pointer(std::uint64_t value) { return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(value)); }
 
 // TMEM line (512 bytes) of a TLUT name: GX_TLUT0..15 hold 256 entries each, GX_BIGTLUT0..3 16384.
 std::uint32_t tlut_line(std::uint32_t name) { return name < 16 ? name : 64 + (name - 16) * 64; }
@@ -469,7 +473,7 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
   }
   const bool mips = payload[25] != 0;
   const void* pointer = memory_.texture_source(host_pointer(be64(payload + 1)));
-  auto size = (format & _GX_TF_PC) ? 0 : GXGetTexBufferSize(static_cast<u16>(width), static_cast<u16>(height), format, mips, 11);
+  auto size = texture_bytes(width, height, format, mips);
   // Aurora's PC formats are linear, GX's are tiled.
   if (format & _GX_TF_PC) {
     std::size_t (*tiled_size)(std::uint32_t, std::uint32_t) = nullptr;
@@ -480,20 +484,21 @@ void AuroraStream::load_texture(const std::uint8_t* payload) {
     case GX_TF_BC1_PC: tiled_size = cmpr_tiled_size; tile = tile_bc1_as_cmpr; break;
     default: break;
     }
-    if (!tile || !pointer || mips || map >= 8 || !width || !height) {
+    const auto* linear = memory_.readable(pointer, size);
+    if (!tile || !linear || mips || map >= 8 || !width || !height) {
       issues::report(tile ? "mipmapped or invalid PC texture not loaded: draws on this map sample the previous texture"
                           : "PC texture format has no GX equivalent: draws on this map sample the previous texture",
                      &decoder_.state(), fmt::format("map {} format {:#x} {}x{} mips {}", map, format, width, height, mips));
       ++stats_.unmapped;
       return;
     }
-    size = static_cast<decltype(size)>(tiled_size(width, height));
+    size = tiled_size(width, height);
     auto& tiles = linear_tiles_[map];
     tiles.resize(std::size_t{size} + 31);
     auto* aligned = reinterpret_cast<std::uint8_t*>((reinterpret_cast<std::uintptr_t>(tiles.data()) + 31) & ~std::uintptr_t{31});
-    tile(static_cast<const std::uint8_t*>(pointer), width, height, aligned);
+    tile(linear, width, height, aligned);
     pointer = aligned;
-    memory_.note_write(pointer, size);
+    memory_.note_tiles(map, pointer, size);
   }
   // Aurora can key a copy by null.
   const auto address = pointer ? memory_.address(pointer, size, true) : memory_.copy_address(nullptr);
@@ -556,7 +561,7 @@ void AuroraStream::load_tlut(const std::uint8_t* payload) {
   // BP 0x64 holds a 32-byte aligned address below 64 MiB.
   const auto address = memory_.address(pointer, bytes, true);
   if (!address || (address & 31) || address >> 5 >= 1u << 21) {
-    const auto* palette = static_cast<const std::uint8_t*>(pointer);
+    const auto* palette = memory_.readable(pointer, bytes);
     const std::size_t loaded = (bytes + 31) / 32 * 32;
     if (loaded != bytes) {
       tlut_bytes_.assign(palette, palette + bytes);

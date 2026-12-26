@@ -59,7 +59,7 @@ std::uint32_t HostMemory::address(const void* pointer, std::size_t size, bool al
     return copy->second.address;
   }
   const auto* p = static_cast<const std::uint8_t*>(pointer);
-  if (region_ && p >= region_ && p < region_ + region_size_ && size <= std::size_t(region_ + region_size_ - p)) {
+  if (in_region(p) && size <= std::size_t(region_ + region_size_ - p)) {
     return region_address_ + static_cast<std::uint32_t>(p - region_);
   }
   const bool misaligned = aligned && (reinterpret_cast<std::uintptr_t>(p) & 31);
@@ -180,7 +180,8 @@ std::uint32_t HostMemory::copy_address(const void* pointer) const {
 
 void HostMemory::set_array(std::uint32_t address, std::size_t size, bool host_order) {
   std::lock_guard<std::mutex> lock(mutex_);
-  const auto* data = pointer(address, size);
+  bool owned = false;
+  const auto* data = game_pointer(address, size, owned);
   auto& array = arrays_[address];
   if (array.data && !array.host_order && (array.data != data || array.size != size || host_order)) {
     arrays_by_pointer_.erase(array.data);
@@ -211,6 +212,13 @@ void HostMemory::note_texture(const void* pointer, std::size_t size, std::uint32
   if (!p || !size || (pool_ && p >= pool_ && p < pool_ + pool_size_)) {
     return;
   }
+  if (auto* m = mirror(); m && mirrored(p)) {
+    std::size_t offset = 0;
+    if (auto* range = m->find(p, size, offset)) {
+      m->set_version(*range, version);
+      return;
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   auto& texture = textures_[static_cast<const std::uint8_t*>(pointer)];
   texture_low_.store(std::min(texture_low_.load(std::memory_order_relaxed), reinterpret_cast<std::uintptr_t>(p)), std::memory_order_relaxed);
@@ -224,6 +232,11 @@ void HostMemory::note_texture(const void* pointer, std::size_t size, std::uint32
 }
 
 std::uint64_t HostMemory::source_generation(const void* pointer) {
+  if (const auto* m = mirror()) {
+    if (const auto generation = m->generation(pointer)) {
+      return generation;
+    }
+  }
   const auto at = reinterpret_cast<std::uintptr_t>(pointer);
   if (at < texture_low_.load(std::memory_order_relaxed) || at >= texture_high_.load(std::memory_order_relaxed)) {
     return 0;
@@ -243,10 +256,20 @@ void HostMemory::note_write(const void* pointer, std::size_t size) {
       block_stamps_[b].store(stamp, std::memory_order_relaxed);
     }
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!begin || !size) {
+  // A mirror carries changes outside the region to the next feed.
+  if (!begin || !size || (mirror() && !in_region(begin))) {
     return;
   }
+  advance_generations(begin, size);
+}
+
+void HostMemory::note_tiles(unsigned map, const void* pointer, std::size_t size) {
+  tiles_[map] = static_cast<const std::uint8_t*>(pointer);
+  advance_generations(tiles_[map], size);
+}
+
+void HostMemory::advance_generations(const std::uint8_t* begin, std::size_t size) {
+  std::lock_guard<std::mutex> lock(mutex_);
   if (!textures_.empty()) {
     const auto generation = ++writes_;
     auto it = textures_.lower_bound(begin + size);
@@ -277,13 +300,53 @@ void HostMemory::note_write(const void* pointer, std::size_t size) {
   }
 }
 
+void HostMemory::set_mirror(MemoryMirror* mirror) {
+  if (mirror_.exchange(mirror) != mirror) {
+    ++epoch_;
+  }
+}
+
+void HostMemory::verify(const char* what, const std::uint8_t* memory, const std::uint8_t* mirrored, std::size_t size) const {
+  if (std::memcmp(memory, mirrored, size)) {
+    const auto at = std::mismatch(memory, memory + size, mirrored).first - memory;
+    std::fprintf(stderr, "[starlet] mirrored %s %p differs at %td of %zu bytes\n", what, static_cast<const void*>(memory),
+                 at, size);
+  }
+}
+
+const std::uint8_t* HostMemory::readable(const void* pointer, std::size_t size) const {
+  const auto* p = static_cast<const std::uint8_t*>(pointer);
+  auto* m = mirror();
+  if (!m || !p || !mirrored(p)) {
+    return p;
+  }
+  std::size_t offset = 0;
+  if (const auto* range = m->find(p, size, offset)) {
+    if (verify_) {
+      verify("memory", p, range->data + offset, size);
+    }
+    return range->data + offset;
+  }
+  if (!mirror_miss_.data) {
+    mirror_miss_ = {p, size};
+  }
+  return p;
+}
+
 std::uint8_t* HostMemory::pointer(std::uint32_t address, std::size_t size) const {
+  bool owned = false;
+  auto* p = game_pointer(address, size, owned);
+  return owned ? p : const_cast<std::uint8_t*>(readable(p, size));
+}
+
+std::uint8_t* HostMemory::game_pointer(std::uint32_t address, std::size_t size, bool& owned) const {
   if (address >= window_base && !copy_addresses_.empty()) {
     auto copy = copy_addresses_.upper_bound(address);
     if (copy != copy_addresses_.begin()) {
       --copy;
       const std::size_t offset = address - copy->first;
       if (offset < copy->second->size) {
+        owned = true;
         return size <= copy->second->size - offset ? copy->second->data() + offset : nullptr;
       }
     }
@@ -326,6 +389,9 @@ void HostMemory::reset_window() {
   for (auto& [pointer, texture] : textures_) {
     texture.generation = ++writes_;
   }
+  if (auto* m = mirror()) {
+    m->renew_generations();
+  }
 }
 
 bool HostMemory::copy(std::uint32_t address, std::uint8_t* destination, std::size_t size) {
@@ -352,6 +418,15 @@ starlet::gx::MemoryArrayView HostMemory::array_view(std::uint32_t address) {
     return {};
   }
   auto& array = found->second;
+  if (const auto* m = mirror()) {
+    if (const auto generation = m->generation(data)) {
+      starlet::gx::MemoryArrayView view;
+      view.bytes = {data, array.size};
+      view.host_order = array.host_order;
+      view.generation = generation;
+      return view;
+    }
+  }
   if (array.host_order && array.feed != feed_ && array.size <= max_digest_bytes) {
     const auto digest = XXH3_64bits(data, array.size);
     if (digest != array.digest || !array.generation) {

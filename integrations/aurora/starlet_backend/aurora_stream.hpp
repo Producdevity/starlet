@@ -18,6 +18,9 @@ namespace aurora::starlet_backend {
 // The copy follows in the FIFO.
 constexpr std::uint16_t list_source_command = 0x0f00;
 
+// The bytes a load of this texture object reads. Zero for a PC format without a GX equivalent.
+std::size_t texture_bytes(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips);
+
 class EfbTarget {
 public:
   virtual ~EfbTarget() = default;

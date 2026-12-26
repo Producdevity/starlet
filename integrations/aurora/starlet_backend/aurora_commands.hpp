@@ -15,6 +15,16 @@
 #define STARLET_AURORA_UPSTREAM 1
 #endif
 
+namespace aurora::starlet_backend {
+// Command payloads are big-endian.
+inline std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
+inline std::uint32_t be32(const std::uint8_t* p) {
+  return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
+}
+inline std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)} << 32 | be32(p + 4); }
+inline const void* host_pointer(std::uint64_t value) { return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(value)); }
+} // namespace aurora::starlet_backend
+
 namespace aurora::starlet_backend::commands {
 
 struct Fixed {

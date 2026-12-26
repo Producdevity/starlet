@@ -1,7 +1,11 @@
 #pragma once
 
+#include "memory_mirror.hpp"
+
 #include "starlet/gx/decoder.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
@@ -37,6 +41,18 @@ public:
   CopyTarget copy_target(const void* pointer, std::size_t size);
   // host_order is Aurora's `le` flag.
   void set_array(std::uint32_t address, std::size_t size, bool host_order);
+  // Between feeds. With a mirror a feed reads the game's memory from it and may run beside the game, and note_write only
+  // stamps. Null reads the memory itself again.
+  void set_mirror(MemoryMirror* mirror);
+  // The pointer itself or its mirrored bytes. What the mirror lacks is read in place, beside the game: check
+  // mirror_miss() after the feed and stop using the mirror.
+  const std::uint8_t* readable(const void* pointer, std::size_t size) const;
+  // The first memory a feed read that the mirror lacked.
+  starlet::gx::ByteView mirror_miss() const { return mirror_miss_; }
+  // For debugging, while the game waits for the feed: prints mirrored bytes that differ from memory.
+  void verify_mirror(bool on) { verify_ = on; }
+  // The bridge wrote this texture map's tiles into its own buffer, which no mirror holds.
+  void note_tiles(unsigned map, const void* pointer, std::size_t size);
   // Before decoding a drained FIFO buffer. The game does not run during a feed, so host-order arrays, whose writes
   // nobody reports, are hashed once per feed.
   void begin_feed() {
@@ -84,9 +100,11 @@ public:
 
   bool copy(std::uint32_t address, std::uint8_t* destination, std::size_t size) override;
   starlet::gx::ByteView view(std::uint32_t address, std::size_t size) override;
-  // All counters behind the generations only grow, so their sum identifies the memory's state.
+  // All counters behind the generations only grow, so their sum identifies the memory's state. A mirror changes only
+  // between feeds.
   std::uint64_t write_epoch() override {
-    return block_clock_.load(std::memory_order_relaxed) + writes_.load(std::memory_order_relaxed) + epoch_ + feed_;
+    const auto blocks = mirror() ? 0 : block_clock_.load(std::memory_order_relaxed);
+    return blocks + writes_.load(std::memory_order_relaxed) + epoch_ + feed_;
   }
   starlet::gx::MemoryArrayView array_view(std::uint32_t address) override;
 
@@ -102,6 +120,15 @@ private:
     std::uint64_t generation;
     std::uint64_t digest = 0, feed = 0; // digest: a host-order array's content hash. feed: when it was taken.
   };
+  MemoryMirror* mirror() const { return mirror_.load(std::memory_order_relaxed); }
+  bool in_region(const std::uint8_t* p) const { return region_ && p >= region_ && p < region_ + region_size_; }
+  bool mirrored(const std::uint8_t* p) const {
+    return !in_region(p) && std::find(tiles_.begin(), tiles_.end(), p) == tiles_.end();
+  }
+  // Behind a GX address, before the mirror. owned: a copy's storage.
+  std::uint8_t* game_pointer(std::uint32_t address, std::size_t size, bool& owned) const;
+  void advance_generations(const std::uint8_t* begin, std::size_t size);
+  void verify(const char* what, const std::uint8_t* memory, const std::uint8_t* mirrored, std::size_t size) const;
   // Larger host-order arrays keep generation zero.
   static constexpr std::size_t max_digest_bytes = 8 << 20;
   // The arena starts at arena_base because a null GX address must read nothing. A 256 MiB MEM1 fits below window_base.
@@ -110,6 +137,10 @@ private:
   const std::uint8_t* arena_;
   std::size_t arena_size_;
   std::uint32_t arena_bias_;
+  std::atomic<MemoryMirror*> mirror_{nullptr};
+  mutable starlet::gx::ByteView mirror_miss_;
+  bool verify_ = false;
+  std::array<const std::uint8_t*, 8> tiles_{}; // By texture map.
   // Named memory takes addresses upwards, copies downwards from the end.
   std::uint32_t next_ = window_base, copies_start_ = window_end;
   const std::uint8_t* region_ = nullptr;
