@@ -537,9 +537,9 @@ struct GlesDirect::Impl {
     std::vector<std::unique_ptr<Program>> programs;
     // GL thread.
     std::unique_ptr<GlesProgramCache> program_cache, internal_cache;
-    // Declared after the cache it fills, so it stops first.
+    std::unique_ptr<ProgramList> program_list;
+    // Declared after the cache and the list it fills, so it stops first.
     std::unique_ptr<GlesProgramBuilder> builder;
-    std::unique_ptr<ProgramList> program_list; // GL thread.
     std::atomic<std::uint64_t> link_us{0}, unready_draws{0};
     std::array<std::atomic<std::uint64_t>, 5> program_waits{};
     std::atomic<std::uint64_t> program_wait_max_ms{0}, fallback_links{0}, fallback_link_max_ms{0};
@@ -930,7 +930,8 @@ struct GlesDirect::Impl {
             gl_check("direct renderer initialization");
             if (limits.shading == DirectShading::fast && program_cache->enabled() && limits.background_programs)
                 builder = std::make_unique<GlesProgramBuilder>(*program_cache, limits.program_lists, fetch, 2u, limits.builder_policy,
-                    GlesInternalPrograms{internal_cache.get(), [this](const auto& words) { return internal_sources(words); }});
+                    GlesInternalPrograms{internal_cache.get(), [this](const auto& words) { return internal_sources(words); }},
+                    program_list.get());
         }, true);
     }
     ~Impl() {
@@ -1245,7 +1246,7 @@ struct GlesDirect::Impl {
             // Linking here would repeat a compile that a worker has started.
             if (!link_unready_program(p.requested, waited, limits.unready_link_ms, since_link, limits.unready_link_interval_ms) ||
                 !builder->claim(v, f)) {
-                if (!p.requested) { p.requested = true; p.requested_at = now; builder->request(v, f); }
+                if (!p.requested) { p.requested = true; p.requested_at = now; builder->request(v, f, p.words); }
                 p.unbuilt_segment = gl_segments;
                 return false;
             }

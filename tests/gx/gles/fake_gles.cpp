@@ -2,6 +2,7 @@
 #include <GLES3/gl32.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <set>
 #include <thread>
 #include <deque>
@@ -89,6 +90,7 @@ GLboolean binary_links = GL_TRUE, last_link = GL_TRUE, links = GL_TRUE;
 GLenum binary_format = 0x1234;
 std::vector<unsigned char> program_binary{1, 2, 3, 4, 5}, loaded_binary;
 unsigned retrievable_hints = 0;
+std::chrono::milliseconds link_time{0};
 const char* renderer_name = "private dispatch fixture";
 // In compile order.
 std::vector<std::string> shader_sources;
@@ -477,7 +479,10 @@ GLint glGetUniformLocation(GLuint program, const GLchar *name) {
 }
 void glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) { uniform(l,{a,b,c,d}); }
 void glUniform1f(GLint l, GLfloat a) { uniform(l,{a,0,0,0}); }
-void glLinkProgram(GLuint program) { fake::last_link = fake::links; }
+void glLinkProgram(GLuint program) {
+    std::this_thread::sleep_for(fake::link_time);
+    fake::last_link = fake::links;
+}
 void glPixelStorei(GLenum pname, GLint param) {
     if (pname == 0xffffffffu)
         fake::error = GL_INVALID_ENUM;

@@ -198,6 +198,20 @@ bool GlesProgramCache::contains(std::uint64_t key) const {
     return entries_.count(key) != 0;
 }
 
+std::size_t GlesProgramCache::remove_unlisted(const std::unordered_set<std::uint64_t>& listed, const std::atomic<bool>& stop) {
+    std::size_t removed = 0;
+    for (const auto entry : keys()) {
+        if (stop) break;
+        if (listed.count(entry)) continue;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (used_.count(entry) || !entries_.erase(entry)) continue;
+        }
+        removed += !std::remove(path(entry).c_str());
+    }
+    return removed;
+}
+
 std::vector<std::uint64_t> GlesProgramCache::keys() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return {entries_.begin(), entries_.end()};
@@ -250,6 +264,10 @@ bool GlesProgramCache::read_ahead(std::uint64_t key) {
 unsigned GlesProgramCache::load(const std::string& vertex, const std::string& fragment) {
     if (!enabled_) return 0;
     const auto id = key(vertex, fragment);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        used_.insert(id);
+    }
     auto binary = kept(id);
     if (!binary && !(binary = read(id))) return 0;
     if (binary->check != source_check(vertex, fragment)) {
@@ -308,6 +326,7 @@ void GlesProgramCache::store(unsigned program, const std::string& vertex, const 
     {
         std::lock_guard<std::mutex> lock(mutex_);
         entries_.insert(id);
+        used_.insert(id);
     }
     binary.resize(static_cast<std::size_t>(written));
     keep(id, std::make_shared<Binary>(Binary{source_check(vertex, fragment), format, std::move(binary)}));

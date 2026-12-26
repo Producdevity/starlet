@@ -104,8 +104,8 @@ void lower_priority() {
 } // namespace
 
 GlesProgramBuilder::GlesProgramBuilder(GlesProgramCache& cache, std::vector<std::string> lists, FramebufferFetch fetch, unsigned workers,
-                                       GlesProgramBuilderPolicy policy, GlesInternalPrograms internal)
-    : cache_(cache), lists_(std::move(lists)), fetch_(fetch), policy_(policy), internal_(std::move(internal)), start_(std::chrono::steady_clock::now()) {
+                                       GlesProgramBuilderPolicy policy, GlesInternalPrograms internal, ProgramList* recorded)
+    : cache_(cache), lists_(std::move(lists)), fetch_(fetch), policy_(policy), internal_(std::move(internal)), recorded_(recorded), start_(std::chrono::steady_clock::now()) {
     if (!cache_.enabled()) return;
     for (unsigned i = 0; i < std::max(workers, 1u); ++i) {
         auto context = std::make_unique<Context>();
@@ -129,6 +129,7 @@ GlesProgramBuilder::~GlesProgramBuilder() {
     wake_.notify_all();
     for (auto& thread : threads_) thread.join();
     for (auto& reader : readers_) reader.join();
+    if (cleaner_.joinable()) cleaner_.join();
 }
 
 void GlesProgramBuilder::background() {
@@ -139,9 +140,9 @@ void GlesProgramBuilder::background() {
     wake_.notify_all();
 }
 
-bool ProgramRequests::add(std::uint64_t key, std::string vertex, std::string fragment) {
+bool ProgramRequests::add(std::uint64_t key, std::string vertex, std::string fragment, std::vector<std::uint32_t> words) {
     if (!pending_.insert(key).second) return false;
-    queue_.push_back({key, std::move(vertex), std::move(fragment)});
+    queue_.push_back({key, std::move(vertex), std::move(fragment), std::move(words)});
     return true;
 }
 
@@ -159,10 +160,10 @@ bool ProgramRequests::claim(std::uint64_t key) {
     return true;
 }
 
-void GlesProgramBuilder::request(const std::string& vertex, const std::string& fragment) {
+void GlesProgramBuilder::request(const std::string& vertex, const std::string& fragment, const std::vector<std::uint32_t>& words) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stop_ || !requests_.add(source_key(vertex, fragment), vertex, fragment)) return;
+        if (stop_ || !requests_.add(source_key(vertex, fragment), vertex, fragment, words)) return;
     }
     wake_.notify_all();
 }
@@ -193,14 +194,16 @@ GlesProgramBuilderStats GlesProgramBuilder::stats() const {
     return s;
 }
 
-void GlesProgramBuilder::build(GlesProgramCache& cache, const std::string& vertex, const std::string& fragment,
+bool GlesProgramBuilder::build(GlesProgramCache& cache, const std::string& vertex, const std::string& fragment,
                                std::atomic<std::size_t>& count) {
-    if (cache.contains(vertex, fragment)) return;
+    if (cache.contains(vertex, fragment)) return true;
     try {
         glDeleteProgram(link_program(vertex, fragment, cache));
         ++count;
+        return true;
     } catch (const std::exception& e) {
         if (++failed_ <= 4) std::fprintf(stderr, "Shader build failed: %s\n", e.what());
+        return false;
     }
 }
 
@@ -211,7 +214,8 @@ bool GlesProgramBuilder::serve_request() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!requests_.take(job, policy_.newest_first)) return false;
     }
-    build(cache_, job.vertex, job.fragment, requested_);
+    // The renderer may never draw with it again.
+    if (build(cache_, job.vertex, job.fragment, requested_) && recorded_) recorded_->record(job.words);
     std::lock_guard<std::mutex> lock(mutex_);
     requests_.done(job.key);
     return true;
@@ -251,9 +255,13 @@ void GlesProgramBuilder::read_ahead() {
 // Worker 0 only.
 void GlesProgramBuilder::plan() {
     std::set<std::vector<std::uint32_t>> seen;
-    std::unordered_set<std::uint64_t> sources;
+    bool own_list = false, complete = true;
     for (const auto& list : lists_) {
-        for (auto& words : read_program_list(list)) {
+        bool read = false;
+        auto entries = read_program_list(list, &read);
+        complete = complete && read;
+        own_list = own_list || list == cache_.directory() + "/programs.list";
+        for (auto& words : entries) {
             if (stop_) return;
             if (!seen.insert(words).second) continue;
             ++listed_;
@@ -271,7 +279,7 @@ void GlesProgramBuilder::plan() {
                     continue;
                 }
                 const auto key = cache_.key(p->vertex, p->fragment);
-                if (!sources.insert(key).second) continue;
+                if (!listed_keys_.insert(key).second) continue;
                 if (cache_.contains(key)) queue_read(key);
                 else todo_.push_back({std::move(words)});
             } catch (const std::exception&) {
@@ -279,6 +287,19 @@ void GlesProgramBuilder::plan() {
             }
         }
     }
+    every_list_read_ = own_list && complete;
+}
+
+// Once, by the worker that finishes the last listed program.
+void GlesProgramBuilder::finish_lists() {
+    if (failed_ || !every_list_read_ || listed_keys_.empty()) return;
+    cleaner_ = std::thread([this] {
+        lower_priority();
+        const auto removed = cache_.remove_unlisted(listed_keys_, stop_);
+        if (!removed) return;
+        std::printf("Shader cache: %zu outdated files deleted\n", removed);
+        std::fflush(stdout);
+    });
 }
 
 void GlesProgramBuilder::work(unsigned index) {
@@ -290,6 +311,7 @@ void GlesProgramBuilder::work(unsigned index) {
             std::printf("Shader prebuild: %zu listed, all cached (%.1f s)\n", listed_.load(),
                         std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count());
             std::fflush(stdout);
+            finish_lists();
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -324,6 +346,7 @@ void GlesProgramBuilder::work(unsigned index) {
             std::printf("Shader prebuild: %zu listed, %zu built, %zu unusable, %zu failed, %.0f s\n", listed_.load(), built_ + internal_built_,
                         rejected_.load(), failed_.load(), seconds);
             std::fflush(stdout);
+            finish_lists();
         }
     }
     if (index < std::max(policy_.request_workers, 1u) && current) {

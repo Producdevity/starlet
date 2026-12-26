@@ -29,6 +29,7 @@ public:
     GlesProgramCache(const GlesProgramCache&) = delete;
     GlesProgramCache& operator=(const GlesProgramCache&) = delete;
     bool enabled() const { return enabled_; }
+    const std::string& directory() const { return directory_; }
     // A linked program, or 0. Entries the driver no longer accepts are deleted.
     unsigned load(const std::string& vertex, const std::string& fragment);
     // Call before glLinkProgram, so the driver keeps the binary retrievable.
@@ -39,6 +40,8 @@ public:
     std::uint64_t key(const std::string& vertex, const std::string& fragment) const;
     bool contains(std::uint64_t key) const;
     std::vector<std::uint64_t> keys() const; // Of other drivers too.
+    // Deletes the entries that are neither listed nor loaded or stored by this object. Any thread, no context needed.
+    std::size_t remove_unlisted(const std::unordered_set<std::uint64_t>& listed, const std::atomic<bool>& stop);
     // So that load() needs no file. Any thread, no context needed.
     bool read_ahead(std::uint64_t key);
     std::size_t kept_bytes() const;
@@ -58,7 +61,7 @@ private:
     std::string directory_, identity_;
     bool enabled_ = false;
     mutable std::mutex mutex_;
-    std::unordered_set<std::uint64_t> entries_;
+    std::unordered_set<std::uint64_t> entries_, used_;
     std::unordered_map<std::uint64_t, std::shared_ptr<const Binary>> kept_;
     std::size_t kept_bytes_ = 0;
     std::atomic<std::uint64_t> hits_{0}, misses_{0}, rejected_{0}, stored_{0}, store_failures_{0};

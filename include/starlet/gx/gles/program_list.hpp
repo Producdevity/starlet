@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -13,13 +14,14 @@ namespace starlet::gx {
 
 // Program words (see direct_program_words) of programs a device has needed: a "# starlet program list 1" line, then
 // one line of hex words per program. Lists work across devices and versions.
-std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path);
+// complete: whether the file was a program list and could be read to its end.
+std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path, bool* complete = nullptr);
 
 // Plans a listed draw program for this framebuffer fetch, whatever the recording device had. Null for words this
 // version cannot replay. May throw, like plan_direct_program.
 std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32_t> words, FramebufferFetch fetch);
 
-// Appends new words to the list at path. Owner thread only.
+// Appends new words to the list at path. Any thread.
 class ProgramList {
 public:
     explicit ProgramList(std::string path);
@@ -30,6 +32,7 @@ public:
 
 private:
     std::string path_;
+    std::mutex mutex_;
     std::FILE* file_ = nullptr;
     bool failed_ = false;
     std::unordered_set<std::uint64_t> known_;

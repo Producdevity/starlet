@@ -329,14 +329,18 @@ Cache:
 - `GlesDirectLimits::program_cache` is a directory with one linked binary per file, named by a hash of the driver strings and
   the GLSL sources (`GlesProgramCache`). Damaged or refused binaries are deleted and rebuilt. Above 4096 entries the oldest are
   removed.
+- Once every listed program is built, binaries that no list names are deleted, such as those of an earlier version or another
+  driver. `program_lists` must contain the cache directory's own `programs.list`. Nothing is deleted when a list is missing or
+  unreadable, a build failed or the preparation was interrupted. `internal/` is left alone.
 - The renderer's own programs (copies, tiles, clears, palettes) are in `internal/` below it.
 - Binaries are read into memory ahead of use, up to 48 MB. Reading one from an SD card while the game reads its disc can take
   30-170 ms.
 
 Lists:
 
-- With fast shading, every linked program is appended to `programs.list` in the cache directory (`ProgramList`). A list holds
-  register words, not binaries, so it works on other devices and with later shader generators.
+- With fast shading, every program linked or built during play is appended to `programs.list` in the cache directory
+  (`ProgramList`), even if nothing is drawn with it. A list holds register words, not binaries, so it works on other devices
+  and with later shader generators.
 - `starlet-program-list OUT LIST...` (`cmake --build <build> --target starlet-program-list`) merges recorded lists into one for
   a port to ship, with one entry per distinct program. Keep the recorded lists, since a later shader generator may distinguish
   more programs.

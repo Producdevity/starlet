@@ -1,23 +1,29 @@
+#include "starlet/gx/gles/program_builder.hpp"
 #include "starlet/gx/gles/program_cache.hpp"
 #include "starlet/gx/gles/program_list.hpp"
 #include <GLES3/gl32.h>
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 namespace fake {
 extern GLint program_binary_formats;
-extern GLboolean binary_links;
+extern GLboolean binary_links, links;
 extern GLenum binary_format;
 extern std::vector<unsigned char> program_binary, loaded_binary;
 extern unsigned retrievable_hints;
+extern std::chrono::milliseconds link_time;
 extern const char* renderer_name;
 } // namespace fake
 using starlet::gx::GlesProgramCache;
@@ -42,11 +48,12 @@ std::string temporary_directory() {
 }
 void reset() {
     fake::program_binary_formats = 1;
-    fake::binary_links = GL_TRUE;
+    fake::binary_links = fake::links = GL_TRUE;
     fake::binary_format = 0x1234;
     fake::program_binary = {1, 2, 3, 4, 5};
     fake::loaded_binary.clear();
     fake::retrievable_hints = 0;
+    fake::link_time = {};
     fake::renderer_name = "private dispatch fixture";
 }
 
@@ -272,15 +279,102 @@ void plans_listed_programs(const std::string&) {
     check(plain && !plain->batched && batched && batched->batched, "a batched variant is planned as one");
     check(!plan_listed_program({}, FramebufferFetch::arm) && !plan_listed_program({1, 2}, FramebufferFetch::arm), "unknown words are refused");
 }
+
+void removes_only_unlisted_entries(const std::string& directory) {
+    reset();
+    { GlesProgramCache cache(directory); for (const char* name : {"listed", "loaded", "outdated"}) cache.store(3, name, ""); }
+    GlesProgramCache cache(directory);
+    cache.store(3, "stored", "");
+    check(cache.load("loaded", ""), "an unlisted program is loaded");
+    std::atomic<bool> stop{true};
+    check(cache.remove_unlisted({cache.key("listed", "")}, stop) == 0 && entries(directory).size() == 4, "nothing goes once stopped");
+    stop = false;
+    check(cache.remove_unlisted({cache.key("listed", "")}, stop) == 1 && !cache.contains("outdated", ""), "the outdated entry goes");
+    check(entries(directory).size() == 3 && cache.contains("listed", "") && cache.contains("loaded", "") && cache.contains("stored", ""),
+          "listed entries and those of this run stay");
+}
+
+// Eight programs that differ in their fog.
+std::vector<std::uint32_t> program_words(unsigned program) {
+    using namespace starlet::gx;
+    std::vector<std::uint32_t> words;
+    direct_program_words(State{}, VertexLayout{}, FramebufferFetch::none, DirectShading::fast, words);
+    constexpr std::uint32_t fog[] = {0, 2, 4, 5, 6, 7, 10, 12};
+    words[fast_program_words - 2] = fog[program];
+    return words;
+}
+void link_listed(GlesProgramCache& cache, unsigned program) {
+    const auto p = starlet::gx::plan_listed_program(program_words(program), starlet::gx::FramebufferFetch::none);
+    check(p != nullptr, "the test's words name a program");
+    starlet::gx::link_program(p->vertex, p->fragment, cache);
+}
+
+void removes_outdated_entries_after_the_lists(const std::string& directory) {
+    using namespace starlet::gx;
+    const auto own = directory + "/programs.list", shipped = directory + "/shipped.list";
+    enum class Case { complete, missing_list, damaged_list, foreign_lists, failed_build, cancelled };
+    for (const auto c : {Case::complete, Case::missing_list, Case::damaged_list, Case::foreign_lists, Case::failed_build, Case::cancelled}) {
+        clear(directory);
+        reset();
+        {
+            GlesProgramCache cache(directory);
+            cache.store(3, "outdated", "");
+            link_listed(cache, 0);
+            if (c != Case::failed_build) link_listed(cache, 1);
+            ProgramList(own).record(program_words(0));
+            ProgramList list(shipped);
+            for (unsigned program = 1; program < (c == Case::cancelled ? 8u : 2u); ++program) list.record(program_words(program));
+        }
+        if (c == Case::missing_list) std::remove(shipped.c_str());
+        if (c == Case::damaged_list) std::fclose(std::fopen(shipped.c_str(), "wb"));
+        if (c == Case::failed_build) fake::links = GL_FALSE;
+        if (c == Case::cancelled) fake::link_time = std::chrono::milliseconds(50);
+        const auto files = entries(directory).size();
+        GlesProgramCache cache(directory);
+        {
+            GlesProgramBuilder builder(cache, c == Case::foreign_lists ? std::vector{shipped} : std::vector{own, shipped}, FramebufferFetch::none);
+            check(builder.running(), "the builder runs on the fake EGL");
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(c == Case::complete ? 5000 : 100);
+            while (cache.contains("outdated", "") && std::chrono::steady_clock::now() < limit)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(builder.stats().lists_done == (c != Case::cancelled), "only a cancelled preparation is unfinished");
+        }
+        check(cache.contains("outdated", "") == (c != Case::complete), "outdated entries go after a complete preparation only");
+        if (c == Case::complete) check(entries(directory).size() == files - 1, "and nothing else goes");
+        const auto recorded = plan_listed_program(program_words(0), FramebufferFetch::none);
+        check(cache.contains(recorded->vertex, recorded->fragment), "a recorded program stays");
+    }
+}
+
+void lists_requested_programs_once_built(const std::string& directory) {
+    using namespace starlet::gx;
+    reset();
+    const auto own = directory + "/programs.list";
+    const auto request = [&](unsigned program) {
+        GlesProgramCache cache(directory);
+        ProgramList recorded(own);
+        GlesProgramBuilder builder(cache, {own}, FramebufferFetch::none, 1, {}, {}, &recorded);
+        builder.background();
+        const auto p = plan_listed_program(program_words(program), FramebufferFetch::none);
+        builder.request(p->vertex, p->fragment, program_words(program));
+        for (unsigned i = 0; i < 5000 && builder.building(p->vertex, p->fragment); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return cache.contains(p->vertex, p->fragment);
+    };
+    check(request(0) && read_program_list(own).size() == 1 && read_program_list(own)[0] == program_words(0), "a requested program is listed though nothing draws with it");
+    fake::links = GL_FALSE;
+    check(!request(1) && read_program_list(own).size() == 1, "a program the driver rejects is not");
+}
 } // namespace
 
 int main() {
+    if (!dlopen(STARLET_FAKE_EGL, RTLD_NOW)) { std::cerr << dlerror() << '\n'; return 1; }
     const auto directory = temporary_directory();
     try {
         for (auto test : {stores_and_loads, keeps_binaries_in_memory, rejects_corrupt_read_ahead, refused_binary_is_forgotten,
                           bounds_kept_memory, rejects_driver_refusal, rejects_corruption, keys_on_driver_identity,
                           removes_stale_temporaries, disabled_without_support, trims_oldest_entries,
-                          records_program_lists, plans_listed_programs}) {
+                          records_program_lists, plans_listed_programs, removes_only_unlisted_entries,
+                          removes_outdated_entries_after_the_lists, lists_requested_programs_once_built}) {
             clear(directory);
             test(directory);
         }

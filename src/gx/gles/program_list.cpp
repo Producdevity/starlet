@@ -16,8 +16,9 @@ std::uint64_t key(const std::vector<std::uint32_t>& words) {
 }
 } // namespace
 
-std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path) {
+std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path, bool* complete) {
     std::vector<std::vector<std::uint32_t>> lists;
+    if (complete) *complete = false;
     auto* file = std::fopen(path.c_str(), "r");
     if (!file) return lists;
     std::string line;
@@ -36,6 +37,7 @@ std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& pat
         }
         line.clear();
     }
+    if (complete) *complete = known_format && !std::ferror(file);
     std::fclose(file);
     return lists;
 }
@@ -70,6 +72,7 @@ ProgramList::~ProgramList() {
 }
 
 void ProgramList::record(const std::vector<std::uint32_t>& words) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (failed_ || !known_.insert(key(words)).second) return;
     if (!file_) {
         file_ = std::fopen(path_.c_str(), "a+");
