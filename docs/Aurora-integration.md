@@ -140,7 +140,8 @@ mode is lost:
 (u8)(int)(32.0f * lod_bias)
 ```
 
-Dusklight needs this in `J3DGDSetTexLookupMode` (`J3DGD.cpp`).
+Dusklight has such a write in `J3DGDSetTexLookupMode` (`J3DGD.cpp`). It changes no picture there, because the textures also go
+through `GXLoadTexObj`, which writes the register too.
 
 Where PC code replaced a console EFB path, take the console path when `AuroraConsoleEfb()` is true. Under Starlet:
 
