@@ -3257,11 +3257,11 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
     if (!g.direct) return -1;
     EfbRegion region;
     if (!requested.empty()) {
-        region.x = std::clamp(requested.x, 0, g.efb_width);
-        region.y = std::clamp(requested.y, 0, g.efb_height);
-        region.width = std::clamp(requested.x + requested.width, 0, g.efb_width) - region.x;
-        region.height = std::clamp(requested.y + requested.height, 0, g.efb_height) - region.y;
-        if (region.empty()) region.width = region.height = 1;   // Every peek reads the retained snapshot.
+        // At least one texel, also for a region outside: every peek reads the retained snapshot.
+        region.x = std::clamp(requested.x, 0, g.efb_width - 1);
+        region.y = std::clamp(requested.y, 0, g.efb_height - 1);
+        region.width = std::max(1, std::min(requested.x + requested.width, g.efb_width) - region.x);
+        region.height = std::max(1, std::min(requested.y + requested.height, g.efb_height) - region.y);
     }
     const auto covers = [](const EfbRegion& held, const EfbRegion& wanted) {
         return held.empty() || (!wanted.empty() && wanted.x >= held.x && wanted.y >= held.y &&

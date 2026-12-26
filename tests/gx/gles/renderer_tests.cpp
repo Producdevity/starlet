@@ -3139,6 +3139,19 @@ void idle_snapshot_publication() {
     renderer.stop_submission();
     renderer.release_snapshots();
 }
+void snapshots_outside_the_efb() {
+    GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.direct.snapshot_scale = 1;
+    GlesRenderer renderer(limits); Fixture f;
+    renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+    const auto last_byte = [](int x, int y) { return ((455 - y) * 1280 + 640 + x) * 4 + 4; };
+    const int below = renderer.snapshot_efb(EfbRegion{600, 500, 16, 8});
+    check(below >= 0 && fake::pack_required == last_byte(615, 455), "a region below the EFB reads its last row");
+    const int beside = renderer.snapshot_efb(EfbRegion{700, 100, 4, 4});
+    check(beside >= 0 && fake::pack_required == last_byte(639, 100), "a region beside the EFB reads its last column");
+    const int before = renderer.snapshot_efb(EfbRegion{-20, -20, 4, 4});
+    check(before >= 0 && fake::pack_required == last_byte(0, 0), "a region before the EFB reads its first pixel");
+    renderer.release_snapshots();
+}
 void region_snapshots() {
     GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.direct.snapshot_scale = 1;
     GlesRenderer renderer(limits); Fixture f; const auto command = f.command();
@@ -3693,6 +3706,7 @@ int main() {
         partial_depth_reads();
         exact_snapshots();
         frames_in_flight(); skipped_frames();
+        snapshots_outside_the_efb();
         region_snapshots(); unread_snapshot_targets(); segments_after_a_clear(); panfrost_readback(); idle_snapshot_publication();
         texture_generations();
         present_mapping(); no_blits_on_the_frame_path();
