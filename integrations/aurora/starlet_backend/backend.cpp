@@ -401,6 +401,7 @@ struct GlContext {
   std::mutex mutex;
   std::condition_variable idle;
   unsigned presents_pending = 0; // Posted to the GL thread and not yet swapped.
+  unsigned overlapped_frames = 0; // Ended by the game with a decode thread and not yet swapped.
 };
 
 GlContext& gl_context() {
@@ -826,7 +827,7 @@ static Presentation prepare_presentation() {
   return p;
 }
 
-static void present_frame(Backend& b, const Presentation& presentation, unsigned most_pending) {
+static void present_frame(Backend& b, const Presentation& presentation) {
   auto& g = gl_context();
   if (!b.drawn || presentation.surface_width <= 0 || presentation.surface_height <= 0) {
     return;
@@ -841,7 +842,7 @@ static void present_frame(Backend& b, const Presentation& presentation, unsigned
   const int left = (surface_width - width) / 2, bottom = (surface_height - height) / 2;
   {
     std::unique_lock<std::mutex> lock(g.mutex);
-    g.idle.wait(lock, [&] { return g.presents_pending < most_pending; });
+    g.idle.wait(lock, [&] { return g.presents_pending < 2; });
     ++g.presents_pending;
   }
   g.thread.post([&b, &g, ui = presentation.ui, capture = presentation.capture, left, bottom, width, height, surface_width,
@@ -892,8 +893,12 @@ void end_frame() {
     });
   }
   const auto presentation = skipped ? Presentation{} : prepare_presentation();
-  // The decode thread holds one frame more, so at most three are under way either way.
-  const unsigned most_pending = pipeline() ? 1 : 2;
+  auto& g = gl_context();
+  const bool overlapped = pipeline() && !skipped;
+  if (overlapped) {
+    std::lock_guard<std::mutex> lock(g.mutex);
+    ++g.overlapped_frames;
+  }
 #endif
   run_after_feeds(*b, [=, report = main_report(*b)] {
     try {
@@ -908,7 +913,17 @@ void end_frame() {
     b->skipped_frames += skipped;
 #if STARLET_AURORA_UPSTREAM
     if (!skipped) {
-      present_frame(*b, presentation, most_pending);
+      present_frame(*b, presentation);
+    }
+    if (overlapped) {
+      post_on_gl([] {
+        auto& g = gl_context();
+        {
+          std::lock_guard<std::mutex> lock(g.mutex);
+          --g.overlapped_frames;
+        }
+        g.idle.notify_all();
+      });
     }
 #endif
     ++b->frames;
@@ -921,6 +936,11 @@ void end_frame() {
   // The next drain waits for this frame. Wait here if no drain began one, or before its copies are dropped.
   if (auto& p = pipeline(); p && (!fed || texture_writes().reset_pending())) {
     p->thread.wait_idle();
+  }
+  // The game reads its input next: a third frame under way would only add delay.
+  if (overlapped) {
+    std::unique_lock<std::mutex> lock(g.mutex);
+    g.idle.wait(lock, [&] { return g.overlapped_frames < 2; });
   }
 #else
   // Aurora's own passes follow on the same context and must not trust their state shadow.

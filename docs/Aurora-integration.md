@@ -176,8 +176,8 @@ Upstream trees only. By default Starlet decodes a frame's commands on the game t
 them on another thread while the game runs its next tick.
 
 At the end of a frame the game thread copies the arrays, textures and palettes that changed, and the decoder reads only the
-copies. The game may then rewrite or free its memory at once. The next frame waits for the decoder. At most three frames are
-under way, as without the thread.
+copies. The game may then rewrite or free its memory at once. The next frame waits for the decoder. It also starts only when
+the frame before last is on the screen, which limits the input delay to two frames.
 
 - It needs memory for the copies: about the size of the arrays and textures in use.
 - `[starlet] decode thread per frame:` logs the time to compare the memory, the wait for the decoder and the bytes compared and
