@@ -1,3 +1,6 @@
+#include "starlet/gx/gles/program_builder.hpp"
+#include "starlet/gx/gles/program_cache.hpp"
+#include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/gles/renderer.hpp"
 #include "draw_fixture.hpp"
 #include "jfw_clear_fixture.hpp"
@@ -5,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <memory>
@@ -17,8 +21,10 @@
 #include <functional>
 #include <thread>
 #include <map>
+#include <unistd.h>
 
 namespace fake {
+extern GLint program_binary_formats;
 extern bool track_uniforms;
 extern std::array<GLboolean, 4> color_mask;
 extern unsigned alpha_only_draws;
@@ -503,6 +509,40 @@ void repeated_presentation() {
     packet.copy_display(copy,bytes.data(),bytes.size());
     check(packet.present_framebuffer(frame,640,480) && packet.present_framebuffer(frame,640,480),
           "without the direct path every retrace presents");
+}
+void own_programs_are_listed() {
+    char base[] = "/tmp/starlet-own-programs-XXXXXX";
+    check(mkdtemp(base) != nullptr, "temporary directory");
+    const std::string directory = base, list = directory + "/programs.list", internal = directory + "/internal";
+    fake::program_binary_formats = 1;
+    {
+        GlesLimits limits; limits.direct.shading = DirectShading::fast; limits.direct.background_programs = false;
+        limits.direct.program_cache = directory;
+        GlesRenderer renderer(limits); Fixture f;
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+        DisplayCopy copy; copy.width = 16; copy.height = 16; copy.stride = 64; copy.filter = {{0, 64, 0}};
+        alignas(32) std::array<std::uint8_t, 1024> bytes{};
+        renderer.copy_display(copy, bytes.data(), bytes.size());
+        renderer.present_framebuffer({{bytes.data(), bytes.size()}, 16, 16, 64}, 640, 480);
+        EfbClear clear; clear.rectangle = {0, 0, 608, 456}; clear.color_write = false; clear.alpha_write = true;
+        renderer.clear_efb(clear);
+        renderer.begin_bloom(); renderer.end_bloom({});
+        renderer.peek_depth(0, 0);
+        renderer.present(640, 480); renderer.wait_until_idle();
+    }
+    const GlesProgramCache cache(internal);
+    std::size_t listed = 0;
+    for (const auto& words : read_program_list(list)) listed += words[0] == internal_program_word;
+    check(cache.keys().size() >= 8 && listed == cache.keys().size(), "every cached program of the renderer has a list entry");
+    for (const auto& path : {internal, directory}) {
+        for (const auto key : GlesProgramCache(path).keys()) {
+            char name[24]; std::snprintf(name, sizeof name, "/%016llx.bin", static_cast<unsigned long long>(key));
+            std::remove((path + name).c_str());
+        }
+        if (path == directory) std::remove(list.c_str());
+        rmdir(path.c_str());
+    }
+    fake::program_binary_formats = 0;
 }
 void depth_query_transfer_bounds() {
     GlesRenderer renderer;
@@ -3657,7 +3697,7 @@ int main() {
         fence_failure_and_thread_owner();
         validation_precedes_mutation();
         warm_shader_validation(); rgb8_replacement_boundary(); clear_boundary(); masked_clears(); waiting_clears(); efb_layout_boundary();
-        display_copy_boundary(); repeated_presentation();
+        display_copy_boundary(); repeated_presentation(); own_programs_are_listed();
         large_texture_working_set(); direct_draw_path(); live_depth_peeks_share_a_readback(); strip_row_peeks(); snapshots_answer_known_strip_peeks(); copies_that_clear_the_strip(); split_clear_waits_per_target(); asynchronous_depth_readback();
         rejected_program_skips_draws();
         unready_program_policy();

@@ -209,8 +209,8 @@ public:
     GlesDirect(const GlesDirect&) = delete;
     GlesDirect& operator=(const GlesDirect&) = delete;
     void draw(const State&, const Draw&, MemoryReader&, TextureCmprModel);
-    // GL thread: links one of the renderer's own programs through the cache in program_cache/internal. Unless empty,
-    // words are added to programs.list, so the next run builds the program before its first use.
+    // GL thread: links one of the renderer's own programs through the cache in program_cache/internal and
+    // adds words to programs.list.
     unsigned link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex, const std::string& fragment);
     void flush();
     // As flush(), but the recorded draws are not rendered. Their textures, programs and geometry still reach the GL

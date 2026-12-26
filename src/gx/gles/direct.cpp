@@ -1195,7 +1195,7 @@ struct GlesDirect::Impl {
     }
     // GL thread.
     GLuint link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex, const std::string& fragment) {
-        if (program_list && !words.empty()) program_list->record(words);
+        if (program_list) program_list->record(words);
         return gx::link_program(vertex, fragment, *internal_cache);
     }
     static bool range_fog(const Program& p) { return p.plan->fast && (p.plan->fog & 16) && (p.plan->fog & 7); }
