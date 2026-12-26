@@ -195,6 +195,39 @@ void a_load_recorded_before_the_first_copy_reads_the_copy() {
     f.memory.forget_snapshots();
     check(f.memory.texture_source(snapshot) == snapshot, "a decoded frame's snapshots are forgotten");
 }
+void a_texture_where_a_copy_was_still_reads_the_copy() {
+    Fixture f;
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    const auto drain = [&] {
+        mirror.compare([](const void*, std::size_t) { return std::optional<std::uint64_t>(0); });
+        mirror.commit();
+        f.memory.begin_feed();
+    };
+    mirror.use_copy_destination(f.arena);
+    drain();
+    const auto copy = f.memory.copy_target(f.arena, 32);
+    copy.storage[0] = 7;
+    f.arena[0] = 9;
+    mirror.use_texture(0, f.arena, 32);
+    drain();
+    const auto address = f.memory.address(f.arena, 32, true);
+    check(address == copy.address && f.memory.pointer(address, 32)[0] == 7, "as in Aurora, the copy keeps the pointer");
+    check(!f.memory.mirror_miss().data, "and no game memory is read");
+}
+
+void a_texture_where_a_copy_was_dropped_is_reported() {
+    Fixture f;
+    MemoryMirror mirror([](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; });
+    f.memory.set_mirror(&mirror);
+    mirror.use_copy_destination(f.arena);
+    mirror.use_texture(0, f.arena, 32);
+    mirror.compare([](const void*, std::size_t) { return std::optional<std::uint64_t>(0); });
+    mirror.commit();
+    f.memory.begin_feed();
+    check(f.memory.pointer(f.memory.address(f.arena, 32, true), 32) == f.arena, "the memory itself is read");
+    check(f.memory.mirror_miss().data == f.arena, "and reported");
+}
 } // namespace
 
 int main() {
@@ -210,6 +243,8 @@ int main() {
         an_empty_read_is_not_missing();
         an_array_the_drain_does_not_name_is_reported();
         a_view_before_the_array_is_registered_is_not_kept();
+        a_texture_where_a_copy_was_still_reads_the_copy();
+        a_texture_where_a_copy_was_dropped_is_reported();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;
