@@ -67,7 +67,7 @@ Every change except the two for the LOD bias is active only when `starlet_backen
 | `GXAurora.h`, `GXAurora.cpp` | `AuroraConsoleEfb()` returns `enabled()` (see Game changes) |
 | `GXGeometry.cpp`, `GXTexture.cpp`, `GXCopyTex` | Report the arrays, textures, palettes and copy destinations a command names (see Decode thread) |
 | `GXVert.cpp`, `GXCmd1u64` | Reports array commands the game writes itself, as J3D does (`3227d76`) |
-| `dvd.cpp`, `AR.cpp` | Report finished disc and ARAM reads as writes (`3227d76`) |
+| `dvd.cpp`, `AR.cpp` | Report finished disc and ARAM reads as writes, only with the decode thread (`3227d76`) |
 | `THPDec.cpp`, `THPVideoDecode` | Reports the planes it writes (`3227d76`) |
 | `lib/gx/dl.cpp`, `optimize` | Returns nullopt, so Starlet gets the original display lists |
 
@@ -184,6 +184,7 @@ under way, as without the thread.
 - A texture that changes without a reported write is found within 16 frames. `unreported writes` in the log counts them.
 - If a command names memory that no hook reported, the log says so and the game thread decodes for the rest of the run.
 - Display lists are searched for arrays and textures up to their first draw. Name memory before it.
+- Memory outside the game's arena is copied when a command names it. Name it again after changing it.
 - `AURORA_STARLET_DECODE_THREAD=verify` waits for each decode and prints `mirrored ... differs` when a copy differs from the
   game's memory. Use it to test a port. It is slower than no thread.
 

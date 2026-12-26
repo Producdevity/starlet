@@ -118,7 +118,6 @@ public:
     largest_ = 0;
     return true;
   }
-  // The next end_frame() drops the kept copies.
   bool reset_pending() const { return reset_pending_; }
   const std::uint8_t* kept_pool() const { return pool_ + frames_bytes; }
 

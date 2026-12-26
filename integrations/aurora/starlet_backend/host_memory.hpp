@@ -47,9 +47,8 @@ public:
   // The pointer itself or its mirrored bytes. What the mirror lacks is read in place, beside the game: check
   // mirror_miss() after the feed and stop using the mirror.
   const std::uint8_t* readable(const void* pointer, std::size_t size) const;
-  // The first memory a feed read that the mirror lacked.
   starlet::gx::ByteView mirror_miss() const { return mirror_miss_; }
-  // For debugging, while the game waits for the feed: prints mirrored bytes that differ from memory.
+  // Prints mirrored bytes that differ from memory. The game must wait for the feed.
   void verify_mirror(bool on) { verify_ = on; }
   // The bridge wrote this texture map's tiles into its own buffer, which no mirror holds.
   void note_tiles(unsigned map, const void* pointer, std::size_t size);
@@ -142,7 +141,7 @@ private:
   std::atomic<MemoryMirror*> mirror_{nullptr};
   mutable starlet::gx::ByteView mirror_miss_;
   bool verify_ = false;
-  std::array<const std::uint8_t*, 8> tiles_{}; // By texture map.
+  std::array<const std::uint8_t*, 8> tiles_{};
   // Named memory takes addresses upwards, copies downwards from the end.
   std::uint32_t next_ = window_base, copies_start_ = window_end;
   const std::uint8_t* region_ = nullptr;
@@ -177,8 +176,7 @@ private:
     std::uint64_t stamp;
   };
   std::vector<FifoSource> fifo_sources_; // In FIFO order.
-  std::size_t fifo_source_ = 0; // The last one found. Draws come in FIFO order too.
-  // The last results of array_address() by pointer and of array_view() by address.
+  std::size_t fifo_source_ = 0; // The last one found.
   struct ArraySlot {
     const void* pointer = nullptr;
     std::size_t size = 0;
@@ -188,7 +186,7 @@ private:
   };
   struct ViewSlot {
     std::uint32_t address = 0;
-    std::uint64_t epoch = 0; // write_epoch()
+    std::uint64_t epoch = 0;
     starlet::gx::MemoryArrayView view;
     // In a mirror, valid until epoch_ or the mirror's layout changes.
     const std::uint8_t* source = nullptr;

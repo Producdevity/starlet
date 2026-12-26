@@ -25,8 +25,7 @@ void visit_named_memory(std::uint16_t id, const std::uint8_t* payload, Visitor&&
 // The memory a display list names before its first draw. J3D sets a shape's arrays in one list and draws from others.
 template <typename Visitor>
 void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& visitor) {
-  // By texture map, as this list set them.
-  std::array<std::uint32_t, 8> modes{}, images{};
+  std::array<std::uint32_t, 8> modes{}, images{}; // By texture map.
   std::size_t at = 0;
   while (at < size) {
     const auto* command = list + at;
@@ -94,7 +93,7 @@ inline bool registers_only(const std::uint8_t* data, std::size_t size) {
     } else if (command[0] == 0x10 && left >= 5) {
       length = 5 + 4 * (std::size_t{be16(command + 1)} % 16 + 1);
     } else if (command[0] == 0x61 && left >= 5 && command[1] != 0x52 && (command[1] < 0x60 || command[1] > 0x65)) {
-      length = 5; // Not a copy, nor a load into texture memory.
+      length = 5;
     } else if (command[0] != 0x00) {
       return false;
     }

@@ -18,9 +18,7 @@
 
 namespace aurora::starlet_backend {
 
-// The game memory a drained FIFO names, as it was at the drain, for a decoder that runs beside the game. The game
-// thread records what its commands name (use_*). At the drain it calls compare(), beside the decoder, then commit()
-// while the decoder is idle.
+// The game memory a drained FIFO names, as it was at the drain. compare() may run beside the decoder, commit() may not.
 class MemoryMirror {
 public:
   // The write stamp of a range of the game's arena. Nothing for memory outside it, which can be unmapped once no
@@ -48,9 +46,8 @@ public:
   struct Range {
     std::size_t size = 0;
     const std::uint8_t* data = nullptr;
-    // Changes with the bytes.
     std::uint64_t generation = 0;
-    std::uint32_t version = 0; // Decoder's: the texture object's data version.
+    std::uint32_t version = 0;
 
   private:
     friend class MemoryMirror;
@@ -60,7 +57,6 @@ public:
     // The committed drain that named the range, and how much of it.
     std::uint64_t drain = 0;
     std::size_t named = 0;
-    // The last comparison of the first size bytes.
     struct Check {
       std::size_t size = 0;
       std::optional<std::uint64_t> stamp;
@@ -74,24 +70,18 @@ public:
     // Changed without a reported write: every drain compares it.
     bool unreported = false;
   };
-  // Decoder: the range holding [data, data + size) of game memory, which starts offset bytes before it. Null when the
-  // committed drain did not name it.
+  // The range starts offset bytes before data. Null when the committed drain did not name the memory.
   Range* find(const void* data, std::size_t size, std::size_t& offset);
-  // Decoder: whether the committed drain named the first size bytes.
   bool named(const Range& range, std::size_t size) const { return range.drain == committed_ && size <= range.named; }
-  // Decoder: zero unless the bytes start a mirrored range.
+  // Zero unless the bytes start a mirrored range.
   std::uint64_t generation(const void* mirrored) const;
-  // Decoder: ranges from find() stay valid until this advances.
+  // Ranges from find() stay valid until this advances.
   std::uint64_t layout() const { return layout_; }
-  // Decoder: a new version means new bytes, so the generation advances.
   void set_version(Range& range, std::uint32_t version);
-  // Decoder.
   void renew_generations();
 
-  // Game thread.
   std::uint64_t compared_bytes = 0, copied_bytes = 0;
-  // Textures that changed while in use, by host address. The decoder may have read the old bytes for up to check_period
-  // drains.
+  // Textures whose old bytes were in use for up to check_period drains, by host address.
   starlet::gx::UnreportedWrites unreported;
 
 private:
@@ -113,7 +103,7 @@ private:
     const std::uint8_t* source;
     Range* range;
     std::size_t size;
-    std::unique_ptr<std::uint8_t[]> storage; // Set when the range grows or is new.
+    std::unique_ptr<std::uint8_t[]> storage; // For a new or grown range.
   };
 
   static constexpr std::size_t alignment = 64;
@@ -138,7 +128,7 @@ private:
   std::uint64_t layout_ = 1, drain_ = 1, committed_ = 0, generations_ = std::uint64_t{1} << 62;
   std::array<Binding, 16> arrays_{};
   std::array<Binding, 8> textures_{};
-  std::vector<Binding> replaced_; // Bound in an earlier drain, rebound in this one.
+  std::vector<Binding> replaced_; // Earlier drains' bindings.
   std::unordered_set<const void*> copy_destinations_;
   std::unordered_map<const std::uint8_t*, Use> uses_;
   std::map<const std::uint8_t*, Range> ranges_;
