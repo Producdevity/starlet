@@ -75,7 +75,9 @@ the console's range, about +-72 for the main stick, +-59 for the C-stick and 0-2
 - Closing a writer syncs the file. A move syncs both folders, so writing to `/tmp` and moving the file home replaces a save safely.
 - At most sixteen handles, each tied to its `NANDFileInfo`, and 16 MiB per file.
 - `NANDCheck` compares with the host's free space and inodes, not with the console's quotas.
-- Read-safe opens work. Write-safe opens return `NAND_RESULT_ACCESS`, because there is no copy-and-commit.
+- A write-safe open works on a copy in `tmp/sys/`, made through the caller's buffer. `NANDSafeCloseAsync` syncs the copy and renames
+  it over the file. Without a safe close the file keeps its old content, and `stop()` or the next `start()` deletes the copy.
+  Files from safe opens need the safe close and other files the plain one, else the result is `NAND_RESULT_INVALID`.
 - Asynchronous calls run in order on one worker with 32 slots. A command block that is still pending gives `NAND_RESULT_BUSY`.
   Callbacks run on the worker, through `Hooks::complete` if the port gives one. Buffers and blocks must live until then.
 - `Hooks::enter` and `leave` surround every section that holds the service's lock, for ports whose threads can be cancelled. Give both

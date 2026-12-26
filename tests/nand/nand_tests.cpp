@@ -23,7 +23,7 @@ struct Fixture {
             const auto entry = at(file); if (std::strchr(file, '.') || !std::strcmp(file,"outside") || !std::strcmp(file,"data/sub/jump")) unlink(entry.c_str());
             else rmdir(entry.c_str());
         }
-        rmdir(at("data").c_str()); rmdir(at("tmp").c_str()); rmdir(path);
+        rmdir(at("data").c_str()); rmdir(at("tmp/sys").c_str()); rmdir(at("tmp").c_str()); rmdir(path);
     }
 };
 }
@@ -95,7 +95,7 @@ int main() {
         stop();
         require(NANDGetLength(&info,&length) == NAND_RESULT_FATAL_ERROR,"unmounted handles fail");
     }
-    require(!unlink(fixture.at("data/link").c_str()) && !rmdir(fixture.at("tmp").c_str()),"rollback setup");
+    require(!unlink(fixture.at("data/link").c_str()) && !rmdir(fixture.at("tmp/sys").c_str()) && !rmdir(fixture.at("tmp").c_str()),"rollback setup");
     require(!symlink("data",fixture.at("tmp").c_str()),"bad storage symlink");
     bool rejected=false;
     try { start(fixture.path); } catch(const std::runtime_error&) { rejected=true; }

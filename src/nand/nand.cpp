@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <pthread.h>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <mutex>
 #include <stdexcept>
@@ -28,10 +29,19 @@ struct Fd {
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
 };
-struct Handle { NANDFileInfo* owner = nullptr; int fd = -1; s32 token = 0; u8 access = 0; };
+// A write-safe open edits a copy in sys_fd and keeps the original open until the safe close renames the copy over it.
+struct Handle {
+    NANDFileInfo* owner = nullptr;
+    int fd = -1;
+    s32 token = 0;
+    u8 access = 0;
+    bool safe = false;
+    int original = -1;
+    char path[NAND_MAX_PATH]{};
+};
 std::mutex mutex;
-int root_fd = -1, home_fd = -1, tmp_fd = -1;
-enum class Operation { open, close, read, write, seek, length, create, remove, directory };
+int root_fd = -1, home_fd = -1, tmp_fd = -1, sys_fd = -1;
+enum class Operation { open, safe_open, close, safe_close, read, write, seek, length, create, remove, directory };
 struct Request {
     NANDCommandBlock* block = nullptr;
     NANDCallback callback = nullptr;
@@ -130,16 +140,84 @@ Handle* handle(NANDFileInfo* info) {
     for (auto& item : handles) if (item.owner == info && item.token == info->fileDescriptor) return &item;
     return nullptr;
 }
+s32 free_slot(const NANDFileInfo* info, Handle*& slot) {
+    slot = nullptr;
+    for (auto& item : handles) { if (item.owner == info) return NAND_RESULT_OPENFD; if (!item.owner && !slot) slot = &item; }
+    return slot && next_token != INT_MAX ? NAND_RESULT_OK : NAND_RESULT_MAXFD;
+}
+void fill(Handle& slot, NANDFileInfo* info, Fd& file, u8 access, bool safe) {
+    std::memset(info, 0, sizeof(*info));
+    info->fileDescriptor = next_token++; info->origFd = -1; info->accType = access; info->mark = safe ? 3 : 1;
+    slot.owner = info; slot.fd = file.value; slot.token = info->fileDescriptor; slot.access = access; slot.safe = safe;
+    file.value = -1;
+}
+struct CopyName {
+    char text[9];
+    explicit CopyName(s32 token) { std::snprintf(text, sizeof(text), "%08x", static_cast<unsigned>(token)); }
+};
 bool open_inode(const struct stat& info) {
-    for (const auto& item : handles) if (item.owner) {
+    for (const auto& item : handles) if (item.owner) for (const int fd : {item.fd, item.original}) {
         struct stat other{};
-        if (!fstat(item.fd, &other) && other.st_dev == info.st_dev && other.st_ino == info.st_ino) return true;
+        if (fd >= 0 && !fstat(fd, &other) && other.st_dev == info.st_dev && other.st_ino == info.st_ino) return true;
     }
     return false;
 }
 s32 regular(const Path& path, struct stat& info) {
     if (fstatat(path.parent.value, path.leaf, &info, AT_SYMLINK_NOFOLLOW)) return error();
     return S_ISREG(info.st_mode) ? NAND_RESULT_OK : NAND_RESULT_ACCESS;
+}
+s32 open_regular(const Path& path, u8 access, Fd& file) {
+    const int mode = access == NAND_ACCESS_READ ? O_RDONLY : access == NAND_ACCESS_WRITE ? O_WRONLY : O_RDWR;
+    file.value = openat(path.parent.value, path.leaf, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (file.value < 0) return error();
+    struct stat metadata{};
+    if (fstat(file.value, &metadata)) return error();
+    if (!S_ISREG(metadata.st_mode) || metadata.st_size < 0 || metadata.st_size > file_limit) return NAND_RESULT_INVALID;
+    return NAND_RESULT_OK;
+}
+s32 copy_bytes(int from, int to, void* buffer, u32 length) {
+    for (;;) {
+        const auto count = read(from, buffer, length);
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return error();
+        if (!count) return lseek(to, 0, SEEK_SET) < 0 ? error() : NAND_RESULT_OK;
+        for (ssize_t done = 0; done < count;) {
+            const auto written = write(to, static_cast<const u8*>(buffer) + done, static_cast<std::size_t>(count - done));
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) return written ? error() : NAND_RESULT_UNKNOWN;
+            done += written;
+        }
+    }
+}
+s32 commit(const Handle& item) {
+    Path path;
+    if (const auto result = path.parse(item.path)) return result;
+    if (renameat(sys_fd, CopyName(item.token).text, path.parent.value, path.leaf)) return error();
+    fsync(path.parent.value);  // Makes the rename durable. exFAT refuses it.
+    return NAND_RESULT_OK;
+}
+s32 close_file(NANDFileInfo* info, bool safe) {
+    Lock lock;
+    if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
+    auto* item = handle(info); if (!item || item->safe != safe) return NAND_RESULT_INVALID;
+    s32 result = NAND_RESULT_OK;
+    if ((item->access & NAND_ACCESS_WRITE) && fsync(item->fd)) result = error();
+    if (close(item->fd) && !result) result = error();
+    if (item->original >= 0) {
+        close(item->original);
+        if (!result) result = commit(*item);
+        if (result) unlinkat(sys_fd, CopyName(item->token).text, 0);
+    }
+    *item = {}; info->fileDescriptor = -1; info->mark = 0;
+    return result;
+}
+// A write-safe open that never reached its safe close is discarded, as the console clears /tmp at boot.
+void discard_copies(int directory) {
+    const int listed = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR* entries = listed < 0 ? nullptr : fdopendir(listed);
+    if (!entries) { if (listed >= 0) close(listed); return; }
+    while (const dirent* entry = readdir(entries)) if (entry->d_name[0] != '.') unlinkat(directory, entry->d_name, 0);
+    closedir(entries);
 }
 s32 transfer(NANDFileInfo* info, void* bytes, u32 length, bool writing) {
     if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
@@ -174,12 +252,17 @@ void start(const char* directory, const Hooks& port_hooks) {
     Fd data(openat(root.value, "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     Fd temp(openat(root.value, "tmp", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (data.value < 0 || temp.value < 0) throw std::runtime_error("invalid NAND save subdirectories");
+    if (mkdirat(temp.value, "sys", 0700) && errno != EEXIST) throw std::runtime_error("cannot create a NAND save subdirectory");
+    Fd copies(openat(temp.value, "sys", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (copies.value < 0) throw std::runtime_error("invalid NAND save subdirectories");
+    discard_copies(copies.value);
     hooks = port_hooks;
     stopping = false;
     if (pthread_create(&worker, nullptr, run_requests, nullptr)) throw std::runtime_error("cannot start the NAND worker");
     root_fd = root.value; root.value = -1;
     home_fd = data.value; data.value = -1;
     tmp_fd = temp.value; temp.value = -1;
+    sys_fd = copies.value; copies.value = -1;
 }
 void stop() noexcept {
     Section section;
@@ -192,8 +275,12 @@ void stop() noexcept {
     }
     if (pthread_join(worker, nullptr)) std::abort();
     Lock lock;
-    for (auto& item : handles) { if (item.fd >= 0) close(item.fd); item = {}; }
-    for (auto* fd : {&root_fd, &home_fd, &tmp_fd}) { if (*fd >= 0) close(*fd); *fd = -1; }
+    for (auto& item : handles) {
+        if (item.fd >= 0) close(item.fd);
+        if (item.original >= 0) { close(item.original); unlinkat(sys_fd, CopyName(item.token).text, 0); }
+        item = {};
+    }
+    for (auto* fd : {&root_fd, &home_fd, &tmp_fd, &sys_fd}) { if (*fd >= 0) close(*fd); *fd = -1; }
 }
 }
 extern "C" {
@@ -217,30 +304,14 @@ s32 NANDOpen(const char* path, NANDFileInfo* info, u8 access) {
     if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
     if (!info || access < NAND_ACCESS_READ || access > NAND_ACCESS_RW) return NAND_RESULT_INVALID;
     Handle* slot = nullptr;
-    for (auto& item : handles) { if (item.owner == info) return NAND_RESULT_OPENFD; if (!item.owner && !slot) slot = &item; }
-    if (!slot || next_token == INT_MAX) return NAND_RESULT_MAXFD;
+    if (const auto result = free_slot(info, slot)) return result;
     Path resolved; const auto result = resolved.parse(path); if (result) return result;
-    const int mode = access == NAND_ACCESS_READ ? O_RDONLY : access == NAND_ACCESS_WRITE ? O_WRONLY : O_RDWR;
-    Fd file(openat(resolved.parent.value, resolved.leaf, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
-    if (file.value < 0) return error();
-    struct stat metadata{};
-    if (fstat(file.value, &metadata)) return error();
-    if (!S_ISREG(metadata.st_mode) || metadata.st_size < 0 || metadata.st_size > file_limit) return NAND_RESULT_INVALID;
-    std::memset(info, 0, sizeof(*info));
-    info->fileDescriptor = next_token++; info->origFd = -1; info->accType = access; info->mark = 1;
-    *slot = {info, file.value, info->fileDescriptor, access}; file.value = -1;
+    Fd file;
+    if (const auto opened = open_regular(resolved, access, file)) return opened;
+    fill(*slot, info, file, access, false);
     return NAND_RESULT_OK;
 }
-s32 NANDClose(NANDFileInfo* info) {
-    Lock lock;
-    if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
-    auto* item = handle(info); if (!item) return NAND_RESULT_INVALID;
-    s32 result = NAND_RESULT_OK;
-    if ((item->access & NAND_ACCESS_WRITE) && fsync(item->fd)) result = error();
-    if (close(item->fd) && !result) result = error();
-    *item = {}; info->fileDescriptor = -1; info->mark = 0;
-    return result;
-}
+s32 NANDClose(NANDFileInfo* info) { return close_file(info, false); }
 s32 NANDGetLength(NANDFileInfo* info, u32* length) {
     Lock lock;
     if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
@@ -300,10 +371,38 @@ s32 make_directory(const Request& request) {
     if (result) return result;
     return mkdirat(path.parent.value, path.leaf, 0700) ? error() : NAND_RESULT_OK;
 }
+s32 safe_open(const Request& r) {
+    Lock lock;
+    if (root_fd < 0) return NAND_RESULT_FATAL_ERROR;
+    if (!r.file) return NAND_RESULT_INVALID;
+    Handle* slot = nullptr;
+    if (const auto result = free_slot(r.file, slot)) return result;
+    Path path;
+    if (const auto result = path.parse(r.path)) return result;
+    Fd original;
+    if (const auto result = open_regular(path, NAND_ACCESS_READ, original)) return result;
+    if (r.access == NAND_ACCESS_READ) {
+        fill(*slot, r.file, original, r.access, true);
+        return NAND_RESULT_OK;
+    }
+    const CopyName name(next_token);
+    Fd copy(openat(sys_fd, name.text, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (copy.value < 0) return error();
+    if (const auto result = copy_bytes(original.value, copy.value, r.buffer, r.count)) {
+        unlinkat(sys_fd, name.text, 0);
+        return result;
+    }
+    fill(*slot, r.file, copy, r.access, true);
+    slot->original = original.value; original.value = -1;
+    std::strcpy(slot->path, r.path);
+    return NAND_RESULT_OK;
+}
 s32 execute(const Request& r) {
     switch (r.operation) {
     case Operation::open: return NANDOpen(r.path, r.file, r.access);
+    case Operation::safe_open: return safe_open(r);
     case Operation::close: return NANDClose(r.file);
+    case Operation::safe_close: return close_file(r.file, true);
     case Operation::read: return NANDRead(r.file, r.buffer, r.count);
     case Operation::write: return NANDWrite(r.file, r.buffer, r.count);
     case Operation::seek: return NANDSeek(r.file, r.offset, r.whence);
@@ -399,15 +498,16 @@ s32 NANDPrivateOpenAsync(const char* path, NANDFileInfo* file, u8 access, NANDCa
     return NANDOpenAsync(path, file, access, cb, block);
 }
 s32 NANDPrivateSafeOpenAsync(const char* path, NANDFileInfo* file, u8 access, void* buffer, u32 length, NANDCallback cb, NANDCommandBlock* block) {
-    if (!buffer || !length) return NAND_RESULT_INVALID;
-    // Write-safe opens need a copy-and-commit transaction.
-    if (access != NAND_ACCESS_READ) return NAND_RESULT_ACCESS;
-    return NANDOpenAsync(path, file, access, cb, block);
+    if (!buffer || !length || length > INT_MAX || access < NAND_ACCESS_READ || access > NAND_ACCESS_RW) return NAND_RESULT_INVALID;
+    auto r = request(Operation::safe_open, cb, block, file); r.access = access; r.buffer = buffer; r.count = length;
+    return submit(r, path);
 }
 s32 NANDCloseAsync(NANDFileInfo* file, NANDCallback cb, NANDCommandBlock* block) {
     return submit(request(Operation::close, cb, block, file));
 }
-s32 NANDSafeCloseAsync(NANDFileInfo* file, NANDCallback cb, NANDCommandBlock* block) { return NANDCloseAsync(file, cb, block); }
+s32 NANDSafeCloseAsync(NANDFileInfo* file, NANDCallback cb, NANDCommandBlock* block) {
+    return submit(request(Operation::safe_close, cb, block, file));
+}
 s32 NANDReadAsync(NANDFileInfo* file, void* buffer, u32 length, NANDCallback cb, NANDCommandBlock* block) {
     auto r = request(Operation::read, cb, block, file); r.buffer = buffer; r.count = length; return submit(r);
 }
