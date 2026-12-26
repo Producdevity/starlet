@@ -260,9 +260,7 @@ struct Backend {
   starlet::gx::Decoder decoder;
   Efb efb_target;
   AuroraStream stream;
-  bool frame_started = false;
-  // Set by aurora_starlet_skip_frame.
-  bool skipping = false;
+  bool frame_started = false; // Main thread's.
   std::atomic<bool> drawn{false};
   std::atomic<bool> last_skipped{false};
   std::atomic<std::uint64_t> presented{0};
@@ -285,6 +283,27 @@ struct Backend {
     sink.stream = &stream;
     memory.map_region(texture_writes().pool(), TextureWrites::pool_bytes);
     memory.set_snapshot_pool(texture_writes().pool(), TextureWrites::frame_bytes);
+  }
+
+  void feed(const std::uint8_t* data, std::size_t size, bool begins_frame, bool skip) {
+    if (begins_frame) {
+      clear_efb();
+      if (skip) {
+        try {
+          renderer->skip_frame();
+        } catch (const std::exception& e) {
+          failures.note(e.what());
+        }
+      }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    memory.begin_feed();
+    stream.feed(data, size);
+    feed_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    if (!stream.failure().empty() && !reported) {
+      Log.error("Starlet stopped following the GX stream: {}", stream.failure());
+      reported = true;
+    }
   }
 
   // Games rely on Aurora clearing colour, alpha and depth when a frame begins, whatever the update masks. The clear
@@ -355,23 +374,20 @@ std::atomic<int> render_divisor{1};
 std::once_flag created;
 
 #if STARLET_AURORA_UPSTREAM
-// Owns the GL context from initialize() on; the main thread issues no GL calls.
-class GlThread {
+// Runs tasks in order on a thread of its own.
+class TaskThread {
 public:
-  bool start(SDL_Window* window, SDL_GLContext context) {
+  // False when begin, which runs on the thread first, fails.
+  bool start(std::function<bool()> begin, std::function<void()> end) {
     std::promise<bool> ready;
     auto result = ready.get_future();
-    thread_ = std::thread([this, window, context, &ready] {
-      const bool bound = SDL_GL_MakeCurrent(window, context);
-      if (!bound) {
-        Log.error("Starlet could not bind the OpenGL ES context to its thread: {}", SDL_GetError());
+    thread_ = std::thread([this, begin = std::move(begin), end = std::move(end), &ready] {
+      const bool begun = begin();
+      ready.set_value(begun);
+      if (begun) {
+        loop();
+        end();
       }
-      ready.set_value(bound);
-      if (!bound) {
-        return;
-      }
-      loop();
-      SDL_GL_MakeCurrent(window, nullptr);
     });
     if (!result.get()) {
       thread_.join();
@@ -425,7 +441,7 @@ private:
       try {
         task();
       } catch (const std::exception& e) {
-        Log.error("Starlet GL task failed: {}", e.what());
+        Log.error("Starlet task failed: {}", e.what());
       }
     }
   }
@@ -440,7 +456,7 @@ private:
 struct GlContext {
   SDL_Window* window = nullptr;
   SDL_GLContext context = nullptr;
-  GlThread thread;
+  TaskThread thread; // Owns the context from initialize() on; the main thread issues no GL calls.
   std::mutex mutex;
   std::condition_variable idle;
   unsigned presents_pending = 0; // Posted to the GL thread and not yet swapped.
@@ -602,29 +618,8 @@ std::uint64_t feed_microseconds() {
 }
 
 void process(const std::uint8_t* data, std::size_t size) {
-  auto* b = backend();
-  if (!b) {
-    return;
-  }
-  if (!b->frame_started) {
-    b->clear_efb();
-    b->frame_started = true;
-    if (skip_requested.load()) {
-      try {
-        b->renderer->skip_frame();
-        b->skipping = true;
-      } catch (const std::exception& e) {
-        b->failures.note(e.what());
-      }
-    }
-  }
-  const auto start = std::chrono::steady_clock::now();
-  b->memory.begin_feed();
-  b->stream.feed(data, size);
-  b->feed_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-  if (!b->stream.failure().empty() && !b->reported) {
-    Log.error("Starlet stopped following the GX stream: {}", b->stream.failure());
-    b->reported = true;
+  if (auto* b = backend()) {
+    b->feed(data, size, !std::exchange(b->frame_started, true), skip_requested.load());
   }
 }
 
@@ -668,7 +663,14 @@ bool initialize() {
   if (!SDL_GL_MakeCurrent(g.window, nullptr)) {
     Log.warn("Starlet could not release the OpenGL ES context: {}", SDL_GetError());
   }
-  if (!g.thread.start(g.window, g.context)) {
+  const auto bind = [&g] {
+    const bool bound = SDL_GL_MakeCurrent(g.window, g.context);
+    if (!bound) {
+      Log.error("Starlet could not bind the OpenGL ES context to its thread: {}", SDL_GetError());
+    }
+    return bound;
+  };
+  if (!g.thread.start(bind, [&g] { SDL_GL_MakeCurrent(g.window, nullptr); })) {
     SDL_GL_DestroyContext(g.context);
     g.context = nullptr;
     return false;
@@ -688,16 +690,30 @@ extern "C" __attribute__((weak)) unsigned aurora_bench_take_capture();
 extern "C" __attribute__((weak)) void aurora_bench_present(unsigned framebuffer, unsigned width, unsigned height,
                                                            unsigned tag);
 
-// The game cannot run more than two frames ahead of the GL thread.
-static void present_frame(Backend& b) {
-  auto& g = gl_context();
-  if (!b.drawn) {
-    return;
-  }
+struct Presentation {
   int surface_width = 0, surface_height = 0;
-  if (!SDL_GetWindowSizeInPixels(g.window, &surface_width, &surface_height) || surface_width <= 0 || surface_height <= 0) {
+  std::shared_ptr<rmlui::Frame> ui;
+  unsigned capture = 0;
+};
+
+// Main thread, at the end of the frame.
+static Presentation prepare_presentation() {
+  Presentation p;
+  if (SDL_GetWindowSizeInPixels(gl_context().window, &p.surface_width, &p.surface_height) && p.surface_width > 0 &&
+      p.surface_height > 0) {
+    p.ui = rmlui::take_frame();
+    p.capture = aurora_bench_take_capture ? aurora_bench_take_capture() : 0;
+  }
+  return p;
+}
+
+// The game cannot run more than two frames ahead of the GL thread.
+static void present_frame(Backend& b, const Presentation& presentation) {
+  auto& g = gl_context();
+  if (!b.drawn || presentation.surface_width <= 0 || presentation.surface_height <= 0) {
     return;
   }
+  const int surface_width = presentation.surface_width, surface_height = presentation.surface_height;
   const double content_width = b.frame_width, content_height = b.efb.height;
   int width = surface_width;
   int height = std::min(surface_height, std::max(1, static_cast<int>(std::lround(width * content_height / content_width))));
@@ -710,9 +726,8 @@ static void present_frame(Backend& b) {
     g.idle.wait(lock, [&] { return g.presents_pending < 2; });
     ++g.presents_pending;
   }
-  std::shared_ptr<rmlui::Frame> ui = rmlui::take_frame();
-  const unsigned capture = aurora_bench_take_capture ? aurora_bench_take_capture() : 0;
-  g.thread.post([&b, &g, ui, capture, left, bottom, width, height, surface_width, surface_height] {
+  g.thread.post([&b, &g, ui = presentation.ui, capture = presentation.capture, left, bottom, width, height, surface_width,
+                 surface_height] {
     try {
       if (ui) rmlui::prepare(*ui);
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -750,8 +765,7 @@ void end_frame() {
   if (!b) {
     return;
   }
-  const bool skipped = std::exchange(b->skipping, false) || skip_requested.load();
-  skip_requested = false;
+  const bool skipped = skip_requested.exchange(false);
   try {
     b->renderer->end_frame();
     if (!skipped) {
@@ -764,7 +778,7 @@ void end_frame() {
   b->skipped_frames += skipped;
 #if STARLET_AURORA_UPSTREAM
   if (!skipped) {
-    present_frame(*b);
+    present_frame(*b, prepare_presentation());
   }
 #else
   // Aurora's own passes follow on the same context and must not trust their state shadow.
