@@ -44,6 +44,7 @@ bool read_into_mapped = false;
 std::set<unsigned> mapped_packs;
 // With map_pattern, texels per row of the pattern that a read into client memory gets.
 int read_pattern_row = 0;
+GLenum read_attachment = 0;
 unsigned blits = 0;
 GLint draw_buffer_limit = 8;
 std::vector<std::array<GLint, 2>> last_ivec2s;
@@ -69,6 +70,7 @@ unsigned draws_at_read = 0;
 unsigned dispatches = 0;
 GLint last_int = 0;
 std::array<GLint, 4> last_ivec4{};
+std::array<GLint, 3> last_ivec3{};
 // Of the last instanced draw.
 unsigned instanced_draws = 0, instance_count = 0;
 GLintptr instance_offset = 0;
@@ -235,6 +237,7 @@ void glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint
     fake::blit_source = fake::read_framebuffer; fake::blit_destination = fake::framebuffer;
     fake::blit_rect = {srcX0, srcY0, srcX1, srcY1};
 }
+void glReadBuffer(GLenum source) { fake::read_attachment = source - GL_COLOR_ATTACHMENT0; }
 void glDrawBuffers(GLsizei n, const GLenum* buffers) { fake::draw_buffers[fake::framebuffer].assign(buffers, buffers + n); }
 void glBufferSubData(GLenum, GLintptr, GLsizeiptr, const void*) {}
 void glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
@@ -494,7 +497,8 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
             for (GLsizei column = 0; column < width; ++column)
                 for (int k = 0; k < 4; ++k)
                     static_cast<unsigned char*>(pixels)[(std::size_t(row) * width + column) * 4 + k] = static_cast<unsigned char>(
-                        ((std::size_t(y + row) * fake::read_pattern_row + std::size_t(x + column)) * 4 + k) % 251);
+                        ((std::size_t(y + row) * fake::read_pattern_row + fake::read_attachment * fake::read_pattern_row / 2 +
+                          std::size_t(x + column)) * 4 + k) % 251);
 }
 void glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) {}
 void glSamplerParameteri(GLuint sampler, GLenum pname, GLint param) {}
@@ -531,7 +535,7 @@ void glUniform2fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsize
 void glUniform1fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i],0,0,0}); }
 void glUniform3fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i*3],v[i*3+1],v[i*3+2],0}); }
 void glUniform4fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i*4],v[i*4+1],v[i*4+2],v[i*4+3]}); }
-void glUniform3i(GLint location, GLint v0, GLint v1, GLint v2) { uniform(location,{double(v0),double(v1),double(v2),0}); }
+void glUniform3i(GLint location, GLint v0, GLint v1, GLint v2) { fake::last_ivec3={v0,v1,v2}; uniform(location,{double(v0),double(v1),double(v2),0}); }
 void glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) { uniform(location,{v0,v1,v2,0}); }
 void glUniform2iv(GLint, GLsizei count, const GLint* v) {
     fake::last_ivec2s.clear();

@@ -200,7 +200,8 @@ game's CPU reads, such as Super Mario Sunshine's goop maps.
 - Peeks outside draw-sync callbacks read the live EFB and wait for queued GL work.
 - `snapshot_efb` packs depth and color for draw-sync callbacks and reads them back without waiting. It needs the direct
   path.
-- A snapshot's target is invalidated before it is packed, so the pass does not load the old one.
+- One pass writes a snapshot's packed depth and its color to two targets. They are invalidated first, so the pass does not
+  load the old ones.
 - `GlesDirectLimits::snapshot_scale` is 1, 2 or 4 EFB pixels per sample. 0 means quarter resolution with fast shading and
   full resolution otherwise. Callbacks that test single pixels need 1. `snapshot_efb_exact` always has full resolution.
 - A snapshot with an `EfbRegion` reads back only that rectangle. A peek outside it waits and reads the retained snapshot

@@ -47,7 +47,8 @@ extern bool read_into_mapped;
 extern int read_pattern_row;
 extern unsigned blits;
 extern GLuint blit_source, blit_destination;
-extern std::array<GLint, 4> blit_rect, viewport, scissor, clear_scissor, last_ivec4;
+extern std::array<GLint, 4> blit_rect, viewport, scissor, clear_scissor;
+extern std::array<GLint, 3> last_ivec3;
 extern unsigned clears, uploads, draws, draw_first, sampler_seen, pack_seen, unpack_seen, pack_pbo_seen, unpack_pbo_seen;
 extern std::size_t pack_required, unpack_required;
 extern std::map<GLuint, GLuint> color_attachments;
@@ -2980,7 +2981,7 @@ void partial_depth_reads() {
         renderer.copy_texture(copy, bytes.data(), bytes.size());
         fake::map_pattern = false; fake::read_pattern_row = 0;
         check(fake::viewport == std::array<GLint, 4>{0, 0, columns, rows} &&
-              fake::last_ivec4 == std::array<GLint, 4>{left, low, 1, columns} && fake::pack_required == std::size_t(columns) * rows * 4,
+              fake::last_ivec3 == std::array<GLint, 3>{left, low, 1} && fake::pack_required == std::size_t(columns) * rows * 4,
               "partial depth reads pack only the rendered pixels under them");
         std::vector<std::uint8_t> pixels(std::size_t(copy.width) * copy.height * 4);
         for (int row = 0; row < copy.height; ++row) for (int column = 0; column < copy.width; ++column) for (int k = 0; k < 4; ++k)
@@ -3125,9 +3126,11 @@ void unread_snapshot_targets() {
     GlesRenderer renderer(batching_limits()); Fixture f;
     renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
     const auto invalidated = fake::invalidated.size();
+    const auto passes = fake::array_draws.size();
     renderer.wait_snapshot(renderer.snapshot_efb());
-    check(fake::invalidated.size() == invalidated + 1 && fake::invalidated_framebuffers.back() == fake::array_framebuffer,
-          "a snapshot does not load what its target held");
+    check(fake::invalidated.size() == invalidated + 2 && fake::invalidated_framebuffers.back() == fake::array_framebuffer,
+          "a snapshot does not load what its targets held");
+    check(fake::array_draws.size() == passes + 1 && fake::array_targets.size() == 2, "one draw packs depth and colour");
     renderer.release_snapshots();
 }
 void host_bloom() {

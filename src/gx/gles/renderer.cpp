@@ -290,8 +290,9 @@ struct GlesRenderer::Impl {
     GLuint strip_framebuffer = 0, strip_color = 0, strip_depth = 0;
     GLuint clear_program = 0, format_program = 0;
     GLint format_source = -1;
-    GLuint depth_read_program = 0;
-    GLint depth_read_position = -1;
+    // Without and with colour.
+    std::array<GLuint, 2> pack_programs{};
+    std::array<GLint, 2> pack_positions{{-1, -1}};
     // Panfrost's glReadPixels converts on the CPU and waits for the GPU at each call, so readbacks there use a compute
     // pass. On Mali glReadPixels is faster.
     bool compute_readback = false;
@@ -467,8 +468,14 @@ struct GlesRenderer::Impl {
             if (destination == data) return serial;
         return 0;
     }
-    // GL thread. scale: the divisor its texture and pack buffer were made for.
-    struct Snapshot { GLuint texture = 0, framebuffer = 0, pack = 0; GLsync ready = nullptr; bool busy = false; int scale = 0; };
+    // GL thread. scale: the divisor its textures and pack buffer were made for.
+    struct Snapshot {
+        std::array<GLuint, 2> textures{}; // Depth, colour.
+        GLuint framebuffer = 0, pack = 0;
+        GLsync ready = nullptr;
+        bool busy = false;
+        int scale = 0;
+    };
     std::vector<Snapshot> snapshots;
     // Recording thread, by slot.
     std::vector<bool> snapshot_busy;
@@ -1147,7 +1154,7 @@ void main(){
         }
         for (const auto& d : snapshots) {
             if (d.ready) glDeleteSync(d.ready);
-            glDeleteBuffers(1, &d.pack); glDeleteFramebuffers(1, &d.framebuffer); glDeleteTextures(1, &d.texture);
+            glDeleteBuffers(1, &d.pack); glDeleteFramebuffers(1, &d.framebuffer); glDeleteTextures(2, d.textures.data());
         }
         if (clear_program) glDeleteProgram(clear_program);
         if (format_program) glDeleteProgram(format_program);
@@ -1167,7 +1174,7 @@ void main(){
         if (ubo) glDeleteBuffers(1, &ubo);
         if (vao) glDeleteVertexArrays(1, &vao);
         if (depth) glDeleteTextures(1, &depth);
-        if (depth_read_program) glDeleteProgram(depth_read_program);
+        for (const GLuint program : pack_programs) if (program) glDeleteProgram(program);
         if (store_program) glDeleteProgram(store_program);
         if (materialize_buffer) glDeleteBuffers(1, &materialize_buffer);
         if (color) glDeleteTextures(1, &color);
@@ -1416,7 +1423,7 @@ void main(){
     void fill_by_alpha_gl(const EfbAlphaFill&);
     void copy_display_gl(const DisplayCopy&, std::uint8_t* destination);
     void present_gl(const FramebufferView&, int width, int height, bool black);
-    // Packs D24 depth as RGB8, in rendered pixels; with_color appends the colour as a second block of width columns.
+    // Packs D24 depth as RGB8, in rendered pixels; with_color writes the colour to a second target.
     void pack_efb(GLuint target, int x, int y, int width, int height, int scale = 1, bool with_color = false,
                   GLuint depth_texture = 0, GLuint color_texture = 0);
     // y is an EFB row below the frame.
@@ -1455,7 +1462,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
     void store_snapshot(const Snapshot& snapshot, int row0, int row_count, int column0, int column_count) {
         const int columns = efb_width / snapshot.scale;
         for (int block = 0; block < 2; ++block)
-            store_texels(snapshot.texture, snapshot.pack, block * columns + column0, row0, column_count, row_count,
+            store_texels(snapshot.textures[block], snapshot.pack, column0, row0, column_count, row_count,
                          row0 * 2 * columns + block * columns + column0, 2 * columns);
     }
     // Draw-sync callbacks peek single pixels, so fast shading keeps a quarter of the resolution.
@@ -2239,24 +2246,26 @@ ivec4 pair(int x,int y){
 
 void GlesRenderer::Impl::pack_efb(GLuint target, int x, int y, int width, int height, int scale, bool with_color,
                                   GLuint depth_texture, GLuint color_texture) {
-    if (!depth_read_program) {
+    GLuint& program = pack_programs[with_color];
+    if (!program) {
         GlesDrawPipeline p;
         p.vertex=fullscreen_vertex;
-        p.fragment="#version 310 es\nprecision highp float;precision highp int;uniform highp sampler2D uDepth;uniform highp sampler2D uColor;"
-            "uniform ivec4 uPosition;layout(location=0)out vec4 color;\n"
-            "void main(){ivec2 p=ivec2(gl_FragCoord.xy);"
-            "if(p.x>=uPosition.w){color=texelFetch(uColor,uPosition.xy+ivec2(p.x-uPosition.w,p.y)*uPosition.z,0);return;}"
-            "uint z=uint(roundEven(texelFetch(uDepth,uPosition.xy+p*uPosition.z,0).r*16777215.0));"
-            "color=vec4(uvec4((z>>16u)&255u,(z>>8u)&255u,z&255u,255u))/255.0;}";
-        depth_read_program=link_internal(p);++stats.shader_compiles;
-        glUseProgram(depth_read_program);
-        glUniform1i(glGetUniformLocation(depth_read_program,"uDepth"),0);
-        glUniform1i(glGetUniformLocation(depth_read_program,"uColor"),1);
-        depth_read_position=glGetUniformLocation(depth_read_program,"uPosition");
+        p.fragment=std::string("#version 310 es\nprecision highp float;precision highp int;uniform highp sampler2D uDepth;"
+            "uniform ivec3 uPosition;layout(location=0)out vec4 depth;\n")+
+            (with_color ? "uniform highp sampler2D uColor;layout(location=1)out vec4 color;\n" : "")+
+            "void main(){ivec2 p=uPosition.xy+ivec2(gl_FragCoord.xy)*uPosition.z;"
+            "uint z=uint(roundEven(texelFetch(uDepth,p,0).r*16777215.0));"
+            "depth=vec4(uvec4((z>>16u)&255u,(z>>8u)&255u,z&255u,255u))/255.0;"+
+            (with_color ? "color=texelFetch(uColor,p,0);" : "")+"}";
+        program=link_internal(p);++stats.shader_compiles;
+        glUseProgram(program);
+        glUniform1i(glGetUniformLocation(program,"uDepth"),0);
+        if (with_color) glUniform1i(glGetUniformLocation(program,"uColor"),1);
+        pack_positions[with_color]=glGetUniformLocation(program,"uPosition");
     }
     fullscreen_state();render_pass.bind(GL_FRAMEBUFFER,target);
-    glViewport(0,0,with_color?2*width:width,height);glBindVertexArray(vao);glUseProgram(depth_read_program);
-    glUniform4i(depth_read_position,x,y,scale,width);
+    glViewport(0,0,width,height);glBindVertexArray(vao);glUseProgram(program);
+    glUniform3i(pack_positions[with_color],x,y,scale);
     glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,color_texture?color_texture:color);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,depth_texture?depth_texture:depth);
     render_pass.draw_full_viewport();
@@ -3284,25 +3293,30 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                 g.pending_reads.erase(std::remove_if(g.pending_reads.begin(), g.pending_reads.end(),
                     [&](const Impl::PendingRead& r) { return r.index == index; }), g.pending_reads.end());
             }
-            if (snapshot.texture && snapshot.scale != scale) {
+            if (snapshot.framebuffer && snapshot.scale != scale) {
                 if (g.snapshot_pixels[index]) {
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, snapshot.pack); glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); g.snapshot_pixels[index] = nullptr;
                 }
-                glDeleteBuffers(1, &snapshot.pack); glDeleteFramebuffers(1, &snapshot.framebuffer); glDeleteTextures(1, &snapshot.texture);
-                snapshot.pack = snapshot.framebuffer = snapshot.texture = 0;
+                glDeleteBuffers(1, &snapshot.pack); glDeleteFramebuffers(1, &snapshot.framebuffer);
+                glDeleteTextures(2, snapshot.textures.data());
+                snapshot.pack = snapshot.framebuffer = 0; snapshot.textures = {};
             }
-            if (!snapshot.texture) {
-                glActiveTexture(GL_TEXTURE0); glGenTextures(1, &snapshot.texture); glBindTexture(GL_TEXTURE_2D, snapshot.texture);
-                glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 2 * (g.efb_width / scale), g.efb_height / scale);
+            constexpr GLenum targets[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+            if (!snapshot.framebuffer) {
                 glGenFramebuffers(1, &snapshot.framebuffer); g.render_pass.bind(GL_FRAMEBUFFER, snapshot.framebuffer);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, snapshot.texture, 0);
+                glActiveTexture(GL_TEXTURE0); glGenTextures(2, snapshot.textures.data());
+                for (int block = 0; block < 2; ++block) {
+                    glBindTexture(GL_TEXTURE_2D, snapshot.textures[block]);
+                    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, g.efb_width / scale, g.efb_height / scale);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, targets[block], GL_TEXTURE_2D, snapshot.textures[block], 0);
+                }
+                glDrawBuffers(2, targets);
                 if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                     throw std::runtime_error("EFB snapshot framebuffer is incomplete");
                 snapshot.scale = scale;
             }
-            const GLenum packed = GL_COLOR_ATTACHMENT0;
-            g.render_pass.bind(GL_FRAMEBUFFER, snapshot.framebuffer); glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &packed);
+            g.render_pass.bind(GL_FRAMEBUFFER, snapshot.framebuffer); glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, targets);
             g.pack_efb(snapshot.framebuffer, 0, 0, g.efb_width / scale, g.efb_height / scale, scale / g.divisor, true);
             if (!snapshot.pack) {
                 glGenBuffers(1, &snapshot.pack); glBindBuffer(GL_PIXEL_PACK_BUFFER, snapshot.pack);
@@ -3317,18 +3331,14 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                 const int columns = g.efb_width / scale;
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 g.render_pass.bind(GL_READ_FRAMEBUFFER, snapshot.framebuffer);
-                if (column_count == columns && row_count == g.efb_height / scale) {
-                    glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-                    glReadPixels(0, 0, 2 * columns, row_count, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                } else {
-                    // At a whole readback's offsets: depth, then colour.
-                    glPixelStorei(GL_PACK_ROW_LENGTH, 2 * columns); glPixelStorei(GL_PACK_SKIP_ROWS, row0);
-                    for (int block = 0; block < 2; ++block) {
-                        glPixelStorei(GL_PACK_SKIP_PIXELS, block * columns + column0);
-                        glReadPixels(block * columns + column0, row0, column_count, row_count, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                    }
-                    glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+                glPixelStorei(GL_PACK_ROW_LENGTH, 2 * columns); glPixelStorei(GL_PACK_SKIP_ROWS, row0);
+                for (int block = 0; block < 2; ++block) {
+                    glReadBuffer(targets[block]);
+                    glPixelStorei(GL_PACK_SKIP_PIXELS, block * columns + column0);
+                    glReadPixels(column0, row0, column_count, row_count, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
                 }
+                glReadBuffer(targets[0]);
+                glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             }
             g.render_pass.bind(GL_READ_FRAMEBUFFER, g.framebuffer);
@@ -3540,8 +3550,9 @@ const std::uint8_t* GlesRenderer::Impl::peek_snapshot(int x, int y, bool color) 
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
                 render_pass.bind(GL_READ_FRAMEBUFFER, snapshots[std::size_t(snapshot)].framebuffer);
-                glReadPixels((color ? efb_width / scale : 0) + x / scale, (efb_height - 1 - y) / scale, 1, 1, GL_RGBA,
-                             GL_UNSIGNED_BYTE, region_miss_pixel.data());
+                glReadBuffer(color ? GL_COLOR_ATTACHMENT1 : GL_COLOR_ATTACHMENT0);
+                glReadPixels(x / scale, (efb_height - 1 - y) / scale, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, region_miss_pixel.data());
+                glReadBuffer(GL_COLOR_ATTACHMENT0);
                 render_pass.bind(GL_READ_FRAMEBUFFER, framebuffer);
                 gl_check("EFB snapshot region miss");
             } catch (...) { failed = true; throw; }
