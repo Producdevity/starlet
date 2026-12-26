@@ -62,10 +62,10 @@ struct State {
     RateLimiter severe{8, frames_per_second};
     RateLimiter info{3, frames_per_second};
     unsigned severe_lines = 0, info_lines = 0;
-    // Of the second in progress, then in total.
+    // This second, then in total.
     std::uint64_t sat_main = 0, sat_a = 0, sat_b = 0, past_end = 0;
     std::uint64_t total_sat_main = 0, total_sat_a = 0, total_sat_b = 0, total_past_end = 0, starts = 0;
-    // As last seen, and at the start of the second in progress.
+    // Now, and at the start of this second.
     OutputTotals output, output_second;
     unsigned clips = 0;
     std::string directory;
@@ -114,7 +114,7 @@ std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes) {
     if (byte_address(loop, format) >= memory_bytes || byte_address(end, format) >= memory_bytes ||
         byte_address(current, format) >= memory_bytes)
         flags |= address_range;
-    if (((format >> 2) & 3) == 0) {  // ADPCM decoding
+    if (((format >> 2) & 3) == 0) {  // ADPCM
         if (pb.adpcm.pred_scale > 0x7F || (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale > 0x7F)) flags |= adpcm_predictor;
         if ((pb.adpcm.pred_scale & 0xF) > 12) flags |= adpcm_scale;
         if (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale == 0 && pb.adpcmLoop.loop_yn1 == 0 && pb.adpcmLoop.loop_yn2 == 0)
@@ -242,7 +242,7 @@ void reset() {
         global.store(s);
         return;
     }
-    // The clip ring stays, as games call AXQuit and AXInit between scenes.
+    // Games call AXQuit and AXInit between scenes, so the clip ring stays.
     std::lock_guard<std::mutex> lock(s->mutex);
     std::memset(s->last_flags, 0, sizeof s->last_flags);
 }

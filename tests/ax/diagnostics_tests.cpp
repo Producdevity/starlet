@@ -115,7 +115,6 @@ void ring_order() {
     ring.push(l.data(), r.data(), nullptr, nullptr, 7);
     check(ring.size() == 10 && ring.total() == 14, "ring keeps its capacity");
     s = ring.snapshot();
-    // Frames 4..13 survive: l values 4,5,6 then 0..6.
     check(s.size() == 40 && s[0] == 4 && s[8] == 6 && s[12] == 0 && s[36] == 6, "oldest first after wrapping");
     check(s[14] == 0 && s[15] == 0 && s[2] == 104, "aux channels follow their frames (zero without a callback)");
 }
@@ -181,7 +180,7 @@ void clip_from_state(const std::string& directory) {
         found = true;
     }
     check(found && le32(wav, 40) == 250 * 160 * 4 * 2, "the WAV holds the 250 frames of four channels");
-    // The AI buffer carries the right channel first, the WAV the left.
+    // The AI buffer has the right channel first, the WAV the left.
     const std::size_t last = 44 + (250 * 160 - 1) * 8;
     check((unsigned char)wav[last] == (unsigned char)(-249 & 0xFF) && (unsigned char)wav[last + 2] == 249, "main L and R in order");
     check(text.find("voices started in the window: 2") != std::string::npos, "both voice starts are listed");

@@ -12,7 +12,7 @@ namespace starlet::ax::diag {
 using namespace starlet::sdk;
 
 enum Anomaly : std::uint32_t {
-    ratio_zero = 1u << 0,        // the voice never advances
+    ratio_zero = 1u << 0,
     ratio_high = 1u << 1,        // above 2.0: more than an octave up
     src_polyphase = 1u << 2,     // srcSelect 0, the 4-tap converter
     src_invalid = 1u << 3,       // srcSelect above 2
@@ -30,15 +30,13 @@ std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes);
 // "ratio-high lpf-on", or "-" for none.
 std::string flag_names(std::uint32_t flags);
 double voice_ratio(const AXPB& pb);
-// One line, no newline.
 std::string describe_voice(int index, const AXPB& pb);
 
-// Allows `budget` lines per window. The first allow() of a new window reports how many the last dropped.
+// The first allow() of a new window reports how many lines the last one dropped.
 class RateLimiter {
 public:
     RateLimiter(unsigned budget, std::uint64_t window_frames) : budget_(budget), window_(window_frames) {}
     bool allow(std::uint64_t frame, unsigned* suppressed_before = nullptr);
-    // In the current window.
     unsigned suppressed() const { return suppressed_; }
 
 private:
@@ -58,7 +56,7 @@ public:
     void push(const s16* main_l, const s16* main_r, const s16* aux_a, const s16* aux_b, std::size_t count);
     std::size_t size() const { return filled_; }
     std::size_t capacity() const { return capacity_; }
-    // Frames pushed in all; the oldest kept frame is total() - size().
+    // The oldest kept frame is total() - size().
     std::uint64_t total() const { return total_; }
     // Oldest first.
     std::vector<s16> snapshot() const;

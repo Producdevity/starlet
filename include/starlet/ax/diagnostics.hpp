@@ -4,17 +4,16 @@
 
 namespace starlet::ax {
 
-// Always-on audio diagnostics (docs/SDK-services.md): "[audio]" lines on stderr and a ring with the last
-// 10 s of output.
+// "[audio]" lines on stderr and a ring with the last 10 s of output. See docs/SDK-services.md.
 
-// Since the process started; the clock of the "[audio]" lines.
+// The clock of the "[audio]" lines, from the start of the process.
 double diagnostics_seconds() noexcept;
 
-// Empty keeps the clips off. A trailing slash is optional.
+// Empty keeps the clips off.
 void set_diagnostics_directory(const char* directory);
 
-// Writes audio-clip-<seconds>.wav and .txt, or audio-clip-exit.* when reason is "exit" (overwritten on
-// every run). Blocks until they are written; false when nothing was.
+// Writes audio-clip-<seconds>.wav and .txt, or audio-clip-exit.* when reason is "exit". Blocks until they are
+// written; false when nothing was.
 bool save_audio_clip(const char* reason);
 
 // On a worker thread. A request while one runs is dropped.
