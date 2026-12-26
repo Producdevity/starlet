@@ -1,5 +1,5 @@
-// Replays a GX trace (src/gx/trace/format.hpp) through Starlet's decoder and OpenGL ES renderer
-// offscreen, and hashes every presented frame. See docs/Replay-traces.md.
+// Replays a GX trace (src/gx/trace/format.hpp) offscreen and hashes every presented frame. See
+// docs/Replay-traces.md.
 
 #include "gl_context.hpp"
 #include "png.hpp"
@@ -42,10 +42,10 @@ struct ColdFailure : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Added to every glLinkProgram: llvmpipe links in a few milliseconds, Mali in 28-230.
+// llvmpipe links in a few milliseconds, Mali in 28-230.
 std::atomic<unsigned> link_delay_ms{0};
 
-// The cold mode's watchdog ends a run once this stops advancing.
+// The cold mode's watchdog ends a run that stops advancing.
 struct Progress {
     std::atomic<std::uint64_t> ticks{0};
     std::atomic<unsigned> pass{0};
@@ -65,7 +65,7 @@ std::uint64_t hash_bytes(const std::uint8_t* p, std::size_t size) {
     return h ^ (h >> 31);
 }
 
-// One recorded address space: 8 GiB reserved so any 32-bit address plus a recorded size fits.
+// 8 GiB reserved, so any 32-bit address plus a recorded size fits.
 class Shadow {
 public:
     Shadow() {
@@ -89,7 +89,7 @@ struct Failure {
     std::uint32_t address, size;
 };
 
-// Write generations of one address space, by page.
+// By page.
 class Generations {
 public:
     void write(std::uint64_t address, std::uint64_t size, std::uint64_t generation) {
@@ -103,7 +103,7 @@ public:
 
 private:
     static constexpr unsigned bits = 12;
-    // Zero pages until written, unlike a vector's.
+    // Unlike a vector, uses no memory until written.
     std::unique_ptr<std::uint64_t, decltype(&std::free)> storage_{static_cast<std::uint64_t*>(std::calloc(std::size_t{1} << (33 - bits), 8)), std::free};
     std::uint64_t* pages_ = storage_.get();
 };
@@ -111,7 +111,7 @@ private:
 class Memory final : public MemoryReader {
 public:
     Shadow spaces[3];
-    // As in the ports. Off, every generation is unknown and the renderer checks all contents.
+    // Off, the renderer checks all contents.
     bool generations = false;
 
     void store(unsigned space, std::uint32_t address, const std::uint8_t* bytes, std::size_t size) {
@@ -208,24 +208,22 @@ constexpr int surface_width = 1280, surface_height = 960;
 struct Options {
     std::string trace, dump;
     bool quiet = false;
-    // Renders at half resolution; the frames then differ from a trace's reference.
+    // The frames then differ from a trace's reference.
     bool half = false;
-    // Cold-cache mode: replays the frames until no draw waits for a program or limit seconds pass.
-    // profile names the unready-link and builder settings; list is a program list the builder
-    // prebuilds.
+    // Cold-cache mode: replays the frames until no draw waits for a program or limit seconds pass. profile names the
+    // unready-link and builder settings; list is a program list to prebuild.
     bool cold = false;
     std::string profile = "default", list;
     double limit = 30;
-    // Milliseconds per frame in the cold mode, as a game's, so that programs wait their requests
-    // out across frames.
+    // Milliseconds per frame in the cold mode, so that requests wait across frames as in a game.
     unsigned pace = 33;
-    // Bench mode: how often the trace is replayed; 0 is off.
+    // How often bench mode replays the trace; 0 is off.
     unsigned bench = 0;
-    // Milliseconds added to every program link in the cold mode.
+    // Milliseconds per program link in the cold mode.
     unsigned link_delay = 80;
 };
 
-// Time inside Starlet's calls on the replaying thread, without the replayer's own work.
+// On the replaying thread, without the replayer's own work.
 class Stopwatch {
 public:
     enum Phase { harness, decode, draw, other, phases };
@@ -248,7 +246,7 @@ private:
 
 class Replay {
 public:
-    // cache: the program cache directory of an earlier replay, or empty for a new one.
+    // cache: an earlier replay's program cache directory, or empty for a new one.
     Replay(const Header& header, const Options& options, std::string cache = {}) : header_(header), options_(options), sink_(*this) {
         memory_.generations = options_.bench != 0;
         auto limits = header_.renderer;
@@ -332,9 +330,8 @@ public:
         settle();
         return {renderer_->stats().direct, renderer_->program_builder()};
     }
-    // Checks the builder's counts against the program cache directory once it has drained; returns
-    // the problems found. delivered: a pass skipped no draw, so every requested program became
-    // ready.
+    // Compares the drained builder's counts with the program cache directory and returns the problems. delivered: a
+    // pass skipped no draw, so every requested program became ready.
     std::vector<std::string> audit(bool delivered) {
         std::vector<std::string> problems;
         auto b = renderer_->program_builder();
@@ -370,7 +367,7 @@ public:
         if (options_.list.empty()) {
             if (delivered && !waited) add("no draw waited for the builder, so nothing was checked");
             else if (delivered && !b.requested) add("%llu programs were requested and no worker built one", n(waited));
-            // Each program is compiled once: by a worker for a request, or by the GL thread after claiming it.
+            // By a worker, or by the GL thread after claiming it.
             if (delivered && (files != b.requested + d.fallback_links || d.program_cache.stored != files))
                 add("%llu cache entries, %llu stored; builder %llu requested builds, GL thread %llu links", n(files),
                     n(d.program_cache.stored), n(b.requested), n(d.fallback_links));
@@ -440,7 +437,7 @@ private:
         while (finished.wait_for(std::chrono::microseconds(500)) != std::future_status::ready) sample();
         sample();
     }
-    // Every queued request is a pending one; the statistics read both under the builder's lock.
+    // Read under the builder's lock, which makes every queued request a pending one.
     void sample() {
         const auto b = renderer_->program_builder();
         ++samples_;
@@ -590,7 +587,7 @@ private:
         if (!in_->u8()) return nullptr;
         return memory_.canonical(in_->u32(), 0);
     }
-    // A copy writes its destination now or when its write-back lands.
+    // Now, or when its write-back lands.
     void copied(const std::uint8_t* destination, std::uint64_t capacity) {
         if (!options_.bench || !destination) return;
         const auto address = std::uint32_t(destination - memory_.canonical(0, 0));
@@ -709,7 +706,7 @@ private:
         case Op::land_write_backs: {
             const auto through = in_->u64();
             in_->u8();
-            // Landing what happens to be read back depends on GPU timing; waiting does not.
+            // What happens to be read back depends on GPU timing; waiting does not.
             renderer_call([&] { r.land_write_backs(through, true); });
             for (const auto& [address, size] : copies_) memory_.note_write(0, address, size);
             copies_.clear();
@@ -810,7 +807,7 @@ private:
         }
     }
 
-    // Captures read the frame with only framebuffer and pack bindings changed, and restore them.
+    // Captures change only framebuffer and pack bindings, which this restores.
     struct Bindings {
         GLint read = 0, draw = 0, pack = 0, alignment = 4;
         Bindings() {
@@ -937,7 +934,7 @@ int compare(const std::string& reference, const std::string& actual, const std::
         std::printf("size %ux%u vs %ux%u\n", a.width, a.height, b.width, b.height);
         return 1;
     }
-    // Reference, actual and their difference (amplified) side by side.
+    // Reference, actual, and their amplified difference.
     Image d;
     d.width = a.width * 3;
     d.height = a.height;
@@ -975,7 +972,7 @@ std::vector<std::uint8_t> read_all(const std::string& path) {
     return bytes;
 }
 
-// Names the signal and phase on stdout, where the run's report reads them.
+// On stdout, where the run's report reads them.
 void crashed(int signal) {
     const char digits[] = {char('0' + signal / 10 % 10), char('0' + signal % 10), 0};
     const char* parts[] = {"CRASHED: signal ", digits, " during ", progress.phase.load(), "\n"};
@@ -983,7 +980,7 @@ void crashed(int signal) {
     std::_Exit(128 + signal);
 }
 
-// Ends the process after stall seconds without progress.
+// Ends the process when progress stops for stall seconds.
 void start_watchdog(unsigned stall) {
     std::thread([stall] {
         auto last = progress.ticks.load();
@@ -1002,9 +999,8 @@ void start_watchdog(unsigned stall) {
     }).detach();
 }
 
-// Replays the trace on one renderer with the program builder on and an empty cache until a pass
-// skips no draw or options.limit seconds pass, then prints the frames of a new renderer on the
-// warmed cache.
+// Replays with an empty cache until a pass skips no draw or options.limit seconds pass, then prints a new renderer's
+// frames on the warmed cache.
 int run_cold(const Options& options) {
     const auto bytes = read_all(options.trace);
     link_delay_ms = options.link_delay;
@@ -1071,8 +1067,7 @@ int run_cold(const Options& options) {
         cache = replay->cache();
         progress.phase = "stopping the renderer";
         replay.reset();
-        // The passes above ran on memory a previous pass had changed, so the frames to compare come
-        // from a new renderer.
+        // The passes above ran on memory an earlier pass had changed.
         if (delivered) {
             progress.phase = "starting the renderer";
             replay = std::make_unique<Replay>(header, options, cache);
@@ -1163,7 +1158,7 @@ int run_bench(const Options& options) {
 
 } // namespace
 
-// The renderer's links, on the GL thread and on the builder's workers, come through here.
+// Covers the renderer's links on the GL thread and the builder's workers.
 extern "C" GL_APICALL void GL_APIENTRY glLinkProgram(GLuint program) {
     static const auto real = reinterpret_cast<void (*)(GLuint)>(dlsym(RTLD_NEXT, "glLinkProgram"));
     if (const auto ms = link_delay_ms.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));

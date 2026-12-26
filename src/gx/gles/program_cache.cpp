@@ -135,7 +135,7 @@ GlesProgramCache::GlesProgramCache(std::string directory) : directory_(std::move
     }
     ::closedir(dir);
     for (const auto& name : temporaries) std::remove(name.c_str());
-    // Entries of older shader generators or drivers never match again and are the oldest; any other is rebuilt on its next use.
+    // The oldest belong to older drivers or shader generators; any other is rebuilt on its next use.
     if (entries.size() > max_entries) {
         std::vector<std::pair<long long, std::uint64_t>> ages;
         for (const auto entry : entries) {
@@ -213,7 +213,7 @@ std::shared_ptr<const GlesProgramCache::Binary> GlesProgramCache::read(std::uint
         ++misses_;
         return nullptr;
     }
-    // A torn write is rejected before the driver sees the binary.
+    // Rejects a torn write.
     bool valid = data.size() > sizeof magic + 8 && !std::memcmp(data.data(), magic, sizeof magic);
     if (valid) {
         std::uint64_t sum = 0;

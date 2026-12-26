@@ -33,17 +33,16 @@ GLuint current_program=0;
 std::map<std::pair<GLuint,std::string>,GLint> uniform_locations;
 std::map<GLint,std::array<double,4>> uniform_values;
 GLenum error = GL_NO_ERROR;
-// Atomic: tests change it while the submission thread polls fences.
+// Tests change it while the submission thread polls fences.
 std::atomic<GLenum> wait_result{GL_ALREADY_SIGNALED};
-// Waits that time out before wait_result applies: a fence that signals late.
+// Waits that time out before wait_result applies.
 std::atomic<int> timeouts_before_signal{0};
 // Mapped pack buffers hold byte i % 251 instead of zeros.
 bool map_pattern = false;
 // GL refuses a read into a buffer that is still mapped.
 bool read_into_mapped = false;
 std::set<unsigned> mapped_packs;
-// With map_pattern, a read into client memory gets a mapped pack buffer's pattern at this many
-// texels a row.
+// With map_pattern, texels per row of the pattern that a read into client memory gets.
 int read_pattern_row = 0;
 unsigned blits = 0;
 GLint draw_buffer_limit = 8;
@@ -53,31 +52,29 @@ std::map<GLuint, unsigned char> first;
 std::map<GLenum, GLint> pixel;
 unsigned clears = 0;
 GLuint framebuffer = 0, read_framebuffer = 0;
-// The last glCopyTexSubImage2D's read framebuffer, texture and x, y, width and height, and the
-// framebuffer the last glDrawArrays rendered into.
+// The last glCopyTexSubImage2D's read framebuffer, texture and rectangle, and the last glDrawArrays' framebuffer.
 unsigned texture_copies = 0;
 GLuint copy_source = 0, copy_texture = 0, array_framebuffer = 0, element_framebuffer = 0;
 std::array<GLint, 4> copy_rect{};
 // Unit 3 at the last indexed draw.
 GLuint draw_texture = 0;
-// Each glDrawArrays: the texture bound to the active unit and the scissor box then.
+// Each glDrawArrays: the texture bound to the active unit, and the scissor box.
 std::vector<std::pair<GLuint, std::array<GLint, 4>>> array_draws;
 std::map<GLuint, GLuint> color_attachments;
 std::map<GLuint, GLuint> depth_attachments;
 unsigned uniform_ranges = 0, read_pixels = 0;
 std::thread::id read_thread;
 unsigned draws_at_read = 0;
-// The last int and ivec4 uniforms: a texel store's buffer offset and source x, y, width and row
-// stride, in texels.
+// A texel store's buffer offset, then source x, y, width and row stride, in texels.
 unsigned dispatches = 0;
 GLint last_int = 0;
 std::array<GLint, 4> last_ivec4{};
-// The last instanced draw's instances and binding-1 range.
+// Of the last instanced draw.
 unsigned instanced_draws = 0, instance_count = 0;
 GLintptr instance_offset = 0;
 GLsizeiptr instance_size = 0;
 std::vector<unsigned char> uniform_bytes;
-// The range last bound at each index, and the last constant matrix indices.
+// Per index.
 std::map<GLuint, std::pair<GLintptr, GLsizeiptr>> uniform_bindings;
 std::array<GLuint, 4> matrix_latches{};
 GLint uniform_alignment = 0;
@@ -99,8 +96,7 @@ std::vector<GLenum> invalidated;
 // Per invalidated attachment: the framebuffer and the texture attached there.
 std::vector<GLuint> invalidated_framebuffers, invalidated_textures;
 unsigned scissored_clears = 0;
-// attached is keyed by framebuffer and attachment. The targets are the textures the last blit and
-// the last glDrawArrays wrote.
+// attached: by framebuffer and attachment. The targets are what the last blit and glDrawArrays wrote.
 std::map<std::pair<GLuint, GLenum>, GLuint> attached;
 std::map<GLuint, std::vector<GLenum>> draw_buffers;
 std::vector<GLuint> blit_targets, array_targets;
@@ -134,7 +130,7 @@ GLboolean alpha_only_depth_mask = GL_TRUE;
 bool alpha_only_blend = false;
 std::array<double, 4> alpha_only_constant{};
 GLboolean depth_mask = GL_TRUE, depth_test = GL_FALSE;
-// While set, glReadPixels and glClientWaitSync wait; readback_held says that one does.
+// While set, glReadPixels and glClientWaitSync wait, and readback_held is true.
 std::atomic<bool> hold_readbacks{false}, readback_held{false};
 void hold_readback() {
     if (!hold_readbacks.load()) return;
@@ -174,7 +170,7 @@ void glBindBuffer(GLenum target, GLuint buffer) {
 void glBindBufferBase(GLenum target, GLuint index, GLuint buffer) {}
 void* glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield) {
     if (target == GL_PIXEL_PACK_BUFFER) fake::mapped_packs.insert(fake::pack_buffer);
-    // Each mapping keeps its own bytes: renderers hold several snapshot buffers mapped at once.
+    // Renderers hold several mappings at once.
     static std::deque<std::vector<unsigned char>> mappings;
     auto& mapped = mappings.emplace_back(std::size_t(length), 0);
     if (fake::map_pattern) for (GLsizeiptr i = 0; i < length; ++i) mapped[i] = static_cast<unsigned char>((offset + i) % 251);
@@ -545,7 +541,7 @@ void glUniform2i(GLint location, GLint v0, GLint v1) { uniform(location,{double(
 void glUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3) { fake::last_ivec4={v0,v1,v2,v3}; uniform(location,{double(v0),double(v1),double(v2),double(v3)}); }
 void glDispatchCompute(GLuint x, GLuint y, GLuint) {
     ++fake::dispatches;
-    // Bytes up to the last texel a store writes, as glReadPixels reports them.
+    // Up to the last texel written, as glReadPixels reports them.
     const auto& r = fake::last_ivec4;
     if (x * 64 >= GLuint(r[2]))
         fake::pack_required = (std::size_t(fake::last_int) + (y - 1) * std::size_t(r[3]) + r[2]) * 4;

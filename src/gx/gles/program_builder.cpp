@@ -18,7 +18,7 @@
 
 namespace starlet::gx {
 namespace {
-// Declared here because libEGL is the one SDL already loaded, found at run time.
+// Declared here because libEGL is found at run time: the one SDL already loaded.
 using EGLDisplay = void*;
 using EGLContext = void*;
 using EGLSurface = void*;
@@ -45,7 +45,7 @@ struct GlesProgramBuilder::Context {
     EGLContext context = nullptr;
     EGLSurface surface = nullptr;
 
-    // Shares objects with the current context. Surfaceless where offered, else on a small pbuffer.
+    // Shares objects with the current context. Surfaceless where offered, else on a pbuffer.
     bool create() {
         void* library = nullptr;
         for (const char* name : {"libEGL.so.1", "libEGL.so"})
@@ -94,7 +94,7 @@ std::uint64_t source_key(const std::string& vertex, const std::string& fragment)
         for (unsigned char ch : *text) { h ^= ch; h *= 1099511628211ull; }
     return h ^ (vertex.size() << 32);
 }
-// The card serves waiting requests together, so several readers wait less behind the game's disc reads.
+// Several readers wait less behind the game's disc reads, because the card serves waiting requests together.
 constexpr unsigned read_threads = 4;
 void lower_priority() {
 #ifdef __linux__
@@ -113,7 +113,7 @@ GlesProgramBuilder::GlesProgramBuilder(GlesProgramCache& cache, std::vector<std:
         contexts_.push_back(std::move(context));
     }
     if (contexts_.empty()) return;
-    // The renderer needs its own few first, and the lists name only some of them.
+    // The renderer needs its own programs first, and the lists name only some of them.
     if (internal_.cache)
         for (const auto key : internal_.cache->keys()) reads_.emplace_back(internal_.cache, key);
     reading_ = read_threads;
@@ -294,7 +294,7 @@ void GlesProgramBuilder::work(unsigned index) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             planned_ = true;
-            // Without a current context nothing completes; the renderer links requests itself.
+            // Without a current context the renderer links requests itself.
             if (!current) { stop_ = true; requests_.clear(); }
         }
         wake_.notify_all();

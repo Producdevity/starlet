@@ -6,7 +6,7 @@
 namespace starlet::gx {
 namespace {
 constexpr char header[] = "# starlet program list 1\n";
-// The format's former name; the layout is the same.
+// The format's former name.
 constexpr char earlier_header[] = "# galaxy program list 1\n";
 
 std::uint64_t key(const std::vector<std::uint32_t>& words) {
@@ -42,7 +42,7 @@ std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& pat
 
 std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32_t> words, FramebufferFetch fetch) {
     if (words.empty()) return nullptr;
-    // A batched variant with options ends with them after the batched word.
+    // Options follow the batched word.
     std::uint32_t options = 0;
     if (words.size() == fast_program_words + 2 && words[fast_program_words] == batched_program_word && words.back() && !(words.back() & ~batched_options_mask)) {
         options = words.back();
@@ -56,7 +56,7 @@ std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32
     VertexLayout layout;
     std::uint8_t latched = 0;
     if (!direct_program_state(words, state, layout, &latched)) return nullptr;
-    // Batched variants plan without the latch, as the renderer plans them.
+    // As the renderer plans them, batched variants have no latch.
     auto planned = plan_direct_program(state, layout, fetch, DirectShading::fast, batched, batched ? 0 : latched, instanced, options);
     return planned ? std::move(planned.program) : nullptr;
 }
@@ -77,7 +77,7 @@ void ProgramList::record(const std::vector<std::uint32_t>& words) {
         std::fseek(file_, 0, SEEK_END);
         if (std::ftell(file_) == 0) std::fputs(header, file_);
         else {
-            // A line cut short by an earlier exit stays unparsable instead of joining this one.
+            // Keeps a line cut short by an earlier exit from joining this one.
             std::fseek(file_, -1, SEEK_END);
             const bool complete = std::fgetc(file_) == '\n';
             std::fseek(file_, 0, SEEK_END);
