@@ -61,7 +61,8 @@ context draws the window and swaps, so the submission thread can go on with the 
   format without a conversion pass. `DirectShading::fast` never converts: it blends in RGBA8 and does not match GX's bits.
 - Constant alpha replaces only the stored alpha.
 - Rows below a frame shorter than 528 are a separate target, the strip. Draws and copies across the frame's last row use
-  both. Peeks into the strip read it live.
+  both. The first depth peek into the strip waits and reads all of it. Until something draws or clears there, later depth
+  peeks and snapshots answer from that read. Color peeks always read it live.
 - Offscreen passes (`begin_offscreen`/`end_offscreen`) swap in an EFB-sized color and depth pair, cleared to
   transparent black and the far plane. The EFB comes back unchanged. Aurora's `GXCreateFrameBuffer` uses this.
 - Host bloom (`begin_bloom`/`end_bloom`, fast shading) swaps the color attachment for a black one and keeps depth. The

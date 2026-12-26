@@ -223,6 +223,8 @@ By default (`GpuSetup::sync_reads` off) the game does not wait for the GPU, and 
 - These read their own frame and wait: a group that is new, a fifth group in a frame, and every group after `note_efb_poke`.
 - A snapshot covers the pixels its group read last time plus 32 pixels on each side. A peek outside it goes through the GPU
   thread.
+- Snapshots also answer depth peeks below the frame, once a first one there has waited and until something draws or clears there.
+  Color peeks there always wait.
 
 Draw-sync callbacks work the same way, by token value and its order in the frame. The first callback for a token reads the
 live EFB. After that every token with that value takes a snapshot for the next frame. When the previous frame has none, the

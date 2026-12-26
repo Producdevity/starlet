@@ -514,7 +514,7 @@ struct GlesDirect::Impl {
         bool drop = false;
         std::optional<StripTile> tile;
     };
-    std::uint64_t rendered_flushes = 0;
+    std::uint64_t rendered_flushes = 0, strip_states = 0;
     std::vector<std::function<void()>> pending, retiring;
     std::vector<Program*> warming;
     // Kept for their storage.
@@ -760,6 +760,7 @@ struct GlesDirect::Impl {
         index = static_cast<std::uint32_t>(states.size());
         const auto raster = snapshot_raster(cached.groups.raster, *cached.raster, expanded);
         states.push_back({raster, cached.textures.get(), cached.tev, cached.groups, expanded});
+        strip_states += cached.raster->raster.strip || cached.raster->raster.split;
         stats.state_snapshot_bytes += sizeof(DrawStateRecord);
         ++stats.state_plans;
         cached.segment = segment; cached.index = index; cached.expanded = expanded;
@@ -3673,6 +3674,7 @@ unsigned GlesDirect::link_internal(const std::vector<std::uint32_t>& words, cons
 void GlesDirect::flush() { impl_->flush(); }
 void GlesDirect::discard_draws() { impl_->flush(true); }
 std::uint64_t GlesDirect::rendered_flushes() const { return impl_->rendered_flushes; }
+std::uint64_t GlesDirect::strip_states() const { return impl_->strip_states; }
 void GlesDirect::next_frame() { ++impl_->frame; impl_->textures_changed(); impl_->pack_loose(); impl_->prune_compositions(); }
 void GlesDirect::invalidate(const void* data, std::size_t size) {
     impl_->invalidate_pointer(static_cast<const std::uint8_t*>(data), size);

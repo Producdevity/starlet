@@ -528,12 +528,69 @@ void strip_row_peeks() {
     check(fake::read_pixels==reads+1 && fake::pack_required==640u*72u*4u,"strip depth peeks read the strip's rows once");
     renderer.draw_direct(f.decoder.state(),command,f.memory);
     renderer.peek_depth(5,500);
-    check(fake::read_pixels==reads+2,"an EFB write makes the next strip peek read again");
+    check(fake::read_pixels==reads+1,"a draw into the frame leaves the strip's depth known");
+    Fixture below; below.strip_area(0,0,32,32);
+    for (unsigned n=2; n<4; ++n) {
+        renderer.draw_direct(below.decoder.state(),command,below.memory);
+        renderer.peek_depth(5,500);
+        check(fake::read_pixels==reads+n,"every draw into the strip makes the next peek read it again");
+    }
+    EfbClear clear; clear.rectangle={0,0,32,24}; clear.depth_write=true;
+    renderer.clear_efb(clear); renderer.peek_depth(5,500);
+    check(fake::read_pixels==reads+3,"so does no clear of the frame");
+    clear.strip_rectangle={0,40,32,8};
+    renderer.clear_efb(clear); renderer.peek_depth(5,500);
+    check(fake::read_pixels==reads+4,"but a clear of the strip");
     renderer.peek_color(5,500);
-    check(fake::read_pixels==reads+3 && fake::pack_required==4u,"a strip colour peek reads one pixel");
+    check(fake::read_pixels==reads+5 && fake::pack_required==4u,"a strip colour peek reads one pixel");
     reads=fake::read_pixels;
     renderer.peek_depth(10,10);
     check(fake::read_pixels==reads+1 && fake::pack_required==640u*456u*4u,"frame peeks still read the frame's rows");
+}
+void snapshots_answer_known_strip_peeks() {
+    GlesRenderer renderer; Fixture f; const auto command=f.command();
+    std::uint32_t value=0;
+    const auto answers=[&] {
+        renderer.draw_direct(f.decoder.state(),command,f.memory);
+        const int index=renderer.snapshot_efb_exact({0,440,64,60}); renderer.wait_snapshot(index);
+        const bool answered=renderer.peek_depth_snapshot(index,5,500,value);
+        check(!renderer.peek_color_snapshot(index,5,500,value),"snapshots hold no strip colour");
+        renderer.release_snapshot(index);
+        return answered;
+    };
+    check(!answers(),"no snapshot knows the strip before a peek there");
+    const auto live=renderer.peek_depth(5,500);
+    check(answers() && value==live,"later snapshots answer strip peeks");
+    Fixture below; below.strip_area(0,0,32,32);
+    renderer.draw_direct(below.decoder.state(),command,below.memory);
+    check(!answers(),"until something draws there");
+    renderer.peek_depth(5,500);
+    check(answers(),"the next peek makes it known again");
+    renderer.draw_direct(below.decoder.state(),command,below.memory);
+    check(!answers(),"until the same state draws there again");
+}
+void copies_that_clear_the_strip() {
+    GlesRenderer renderer; Fixture f; const auto command=f.command();
+    renderer.draw_direct(f.decoder.state(),command,f.memory);
+    renderer.peek_depth(5,500);
+    alignas(32) std::array<std::uint8_t,4096> bytes{};
+    const auto reads_after=[&](const TextureCopy& p) {
+        renderer.copy_texture_resident(p,bytes.data(),bytes.size(),0x8000);
+        const auto before=fake::read_pixels;
+        renderer.peek_depth(5,500);
+        return fake::read_pixels-before;
+    };
+    TextureCopy p; p.width=p.height=32; p.format=6; p.stride=512; p.rgba6=true;
+    p.y=490; p.strip=true;
+    check(reads_after(p)==0,"a copy from the strip leaves its depth known");
+    EfbClear clear; clear.rgba6=true; clear.strip_rectangle={0,6,32,32}; p.clear=clear;
+    check(reads_after(p)==1,"a copy that clears the strip does not");
+    p.strip=false; p.split=true; p.y=440;
+    clear.rectangle={0,0,32,16}; clear.strip_rectangle={0,56,32,16}; p.clear=clear;
+    check(reads_after(p)==1,"nor does one that clears across the frame's last row");
+    p.split=false; p.y=0;
+    clear.rectangle={0,424,32,32}; clear.strip_rectangle={}; p.clear=clear;
+    check(reads_after(p)==0,"a clear inside the frame does");
 }
 void split_clear_waits_per_target() {
     GlesRenderer renderer; EfbClear clear; clear.rectangle={0,0,32,24}; clear.strip_rectangle={0,40,32,8};
@@ -3583,7 +3640,7 @@ int main() {
         validation_precedes_mutation();
         warm_shader_validation(); rgb8_replacement_boundary(); clear_boundary(); masked_clears(); waiting_clears(); efb_layout_boundary();
         display_copy_boundary(); repeated_presentation();
-        large_texture_working_set(); direct_draw_path(); live_depth_peeks_share_a_readback(); strip_row_peeks(); split_clear_waits_per_target(); asynchronous_depth_readback();
+        large_texture_working_set(); direct_draw_path(); live_depth_peeks_share_a_readback(); strip_row_peeks(); snapshots_answer_known_strip_peeks(); copies_that_clear_the_strip(); split_clear_waits_per_target(); asynchronous_depth_readback();
         rejected_program_skips_draws();
         unready_program_policy();
         program_reuse_across_tev_colours();

@@ -485,8 +485,18 @@ struct GlesRenderer::Impl {
     // Bottom row first, as of live_depth_writes. Depth peeks share it until the next EFB write.
     std::vector<std::uint8_t> live_depth;
     // The strip's rows.
-    std::vector<std::uint8_t> live_strip_depth;
+    std::shared_ptr<const std::vector<std::uint8_t>> live_strip_depth;
     std::uint64_t live_strip_writes = ~std::uint64_t{0};
+    // Clears and packet draws; GlesDirect counts its own.
+    std::uint64_t other_strip_writes = 0;
+    std::uint64_t strip_writes() const { return other_strip_writes + (direct ? direct->strip_states() : 0); }
+    void count_strip_write(const EfbClear& clear) {
+        if (clear.strip_rectangle.width && clear.strip_rectangle.height) ++other_strip_writes;
+    }
+    std::uint32_t strip_depth_at(const std::vector<std::uint8_t>& depth, int x, int y) const {
+        const auto* p = &depth[(std::size_t(EfbLayout::rows - 1 - y) * efb_width + x) * 4]; // The strip's top row is its last GL row.
+        return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
+    }
     struct DepthReadback {
         GLuint pack = 0;
         GLsync fence = nullptr;
@@ -513,6 +523,8 @@ struct GlesRenderer::Impl {
     std::array<EfbRegion, snapshot_slots> snapshot_region{};
     std::array<std::size_t, snapshot_slots> snapshot_mapped_from{}, snapshot_mapped_bytes{};
     std::array<int, snapshot_slots> snapshot_slot_scale{};
+    // The strip's depth if a peek has read it and nothing has written there since.
+    std::array<std::shared_ptr<const std::vector<std::uint8_t>>, snapshot_slots> snapshot_strip_depth{};
     std::array<std::uint8_t, 4> region_miss_pixel{};
     const std::uint8_t* snapshot_pixel(std::size_t index, int x, int y, bool color) const {
         return snapshot_pixels[index] + snapshot_offset(x, y, color, snapshot_slot_scale[index]) - snapshot_mapped_from[index];
@@ -2331,6 +2343,7 @@ void GlesRenderer::clear_efb(const EfbClear& operation) {
         below.height>g.efb_strip_height-below.y)
         throw std::invalid_argument("invalid native GLES EFB clear rectangle below the frame");
     if ((!r.width || !r.height) && (!below.width || !below.height)) return;
+    g.count_strip_write(operation);
     sync_stats::Context ctx("gl: clear");
     g.execute([&g, operation] { g.clear_efb_gl(operation); }, false);
 }
@@ -2732,7 +2745,7 @@ void GlesRenderer::Impl::submit(const DrawPacket& packet,const GlesDrawPipeline&
 }
 void GlesRenderer::draw(const DrawPacket& packet) {
     STARLET_GX_TRACE_RENDERER(packet_draw);
-    ++impl_->efb_writes;
+    ++impl_->efb_writes; ++impl_->other_strip_writes;
     auto& g=*impl_;g.require_ready();
     if(packet.raster && packet.raster->efb!=g.limits.efb) throw std::invalid_argument("draw planned for another EFB layout");
     const auto planned=plan_gles_draw(packet,g.fetch,false);
@@ -2747,7 +2760,7 @@ void GlesRenderer::draw(const DrawPacket& packet) {
 }
 void GlesRenderer::draw_batch(const DrawPacket* packets,std::size_t count) {
     STARLET_GX_TRACE_RENDERER(packet_draw);
-    ++impl_->efb_writes;
+    ++impl_->efb_writes; ++impl_->other_strip_writes;
     auto& g=*impl_;g.require_ready();
     if(count>4096 || (!packets && count)) throw std::invalid_argument("invalid GLES draw batch span");
     std::vector<GlesDrawPipeline> plans;
@@ -2821,6 +2834,7 @@ void GlesRenderer::copy_display(const DisplayCopy &p, std::uint8_t *destination,
                     p.clear->rectangle.y != g.efb_height - p.y - p.height ||
                     p.clear->rectangle.width != p.width || p.clear->rectangle.height != p.height))
         throw std::invalid_argument("invalid display-copy clear operation");
+    if (p.clear) g.count_strip_write(*p.clear);
     const auto serial = ++g.display_copies;
     const auto old = std::find_if(g.copy_serials.begin(), g.copy_serials.end(),
                                   [&](const auto& entry) { return entry.first == destination; });
@@ -2988,6 +3002,7 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
     try {
         if (!g.merges(p, token, required)) g.flush_copies();
         g.flush_direct();
+        if (p.clear) g.count_strip_write(*p.clear);
         std::shared_ptr<Impl::WriteBack> write_back;
         if (contents || g.writes_back(token, required)) {
             // Copies reach memory in issue order, as on the console.
@@ -3280,6 +3295,7 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
     }
     g.snapshot_region[index] = region;
     g.snapshot_slot_scale[index] = scale;
+    g.snapshot_strip_depth[index] = g.live_strip_writes == g.strip_writes() ? g.live_strip_depth : nullptr;
     g.snapshot_mapped_from[index] = std::size_t(row0) * 2 * std::size_t(columns) * 4;
     g.snapshot_mapped_bytes[index] = std::size_t(row_count) * 2 * std::size_t(columns) * 4;
     const auto generation = g.snapshot_generation[index].fetch_add(1, std::memory_order_relaxed) + 1;
@@ -3371,6 +3387,11 @@ std::uint32_t argb(const std::uint8_t* p) { return (std::uint32_t(p[3]) << 24) |
 } // namespace
 bool GlesRenderer::peek_depth_snapshot(int index, int x, int y, std::uint32_t& value) const {
     const auto& g = *impl_;
+    if (x >= 0 && x < g.efb_width && y >= g.efb_height && y < EfbLayout::rows && g.snapshot_ready(index)) {
+        const auto& strip = g.snapshot_strip_depth[std::size_t(index)];
+        if (strip) value = g.strip_depth_at(*strip, x, y);
+        return strip != nullptr;
+    }
     if (x < 0 || x >= g.efb_width || y < 0 || y >= g.efb_height || !g.snapshot_ready(index) ||
         !g.snapshot_region[std::size_t(index)].contains(x, y))
         return false;
@@ -3682,10 +3703,8 @@ std::uint32_t GlesRenderer::peek_color(int x, int y) {
     }, true);
     return argb(pixel.data());
 }
-// Snapshots do not cover these rows.
 std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
     ++stats.live_peeks;
-    const int row = EfbLayout::rows - 1 - y;  // The strip's top row is its last GL row.
     if (color) {
         std::array<std::uint8_t, 4> pixel{};
         sync_stats::Context ctx("live-strip-color-peek");
@@ -3695,15 +3714,15 @@ std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
                 render_pass.bind(GL_READ_FRAMEBUFFER, strip_framebuffer);
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-                read_efb_pixels(x, row, 1, 1, pixel.data());
+                read_efb_pixels(x, EfbLayout::rows - 1 - y, 1, 1, pixel.data());
                 render_pass.bind(GL_READ_FRAMEBUFFER, framebuffer);
                 gl_check("EFB strip colour query");
             } catch (...) { failed = true; throw; }
         }, true);
         return argb(pixel.data());
     }
-    if (live_strip_writes != efb_writes) {
-        live_strip_depth.resize(std::size_t(efb_width) * efb_strip_height * 4);
+    if (live_strip_writes != strip_writes()) {
+        auto depth = std::make_shared<std::vector<std::uint8_t>>(std::size_t(efb_width) * efb_strip_height * 4);
         sync_stats::Context ctx("live-strip-depth-peek");
         execute([&] {
             try {
@@ -3712,14 +3731,15 @@ std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
                 pack_efb(copy_framebuffer, 0, 0, render_width, render_strip_height, 1, false, strip_depth, strip_color);
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 glPixelStorei(GL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-                read_efb_pixels(0, 0, efb_width, efb_strip_height, live_strip_depth.data());
+                read_efb_pixels(0, 0, efb_width, efb_strip_height, depth->data());
                 render_pass.bind(GL_READ_FRAMEBUFFER, framebuffer);
                 gl_check("EFB strip depth query");
             } catch (...) { failed = true; throw; }
         }, true);
-        live_strip_writes = efb_writes;
+        live_strip_depth = std::move(depth);
+        live_strip_writes = strip_writes();
     }
-    return packed_depth(&live_strip_depth[(std::size_t(row) * efb_width + x) * 4]);
+    return strip_depth_at(*live_strip_depth, x, y);
 }
 std::vector<std::uint8_t> GlesRenderer::readback() {
     auto& g = *impl_; g.require_ready();

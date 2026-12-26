@@ -218,6 +218,8 @@ public:
     void discard_draws();
     // Flushes that handed draws to the GL thread.
     std::uint64_t rendered_flushes() const;
+    // Grows when a segment first uses a state that draws into the strip.
+    std::uint64_t strip_states() const;
     void next_frame();
     void invalidate(const void* data, std::size_t size);
     // Registers a GPU-resident copy at token and returns its texture and a framebuffer to render into. Overlapped
