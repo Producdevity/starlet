@@ -635,6 +635,7 @@ Backend* backend() {
 // members belong to the main thread.
 struct DecodePipeline {
   static constexpr std::uint32_t fifo_capacity = 64 * 1024;
+  static constexpr std::size_t most_held = 4096;
 
   explicit DecodePipeline(bool verify) : verify(verify) {
     thread.start([] { starlet::os::name_thread("starlet-decode"); return true; }, [] {});
@@ -649,6 +650,9 @@ struct DecodePipeline {
   std::chrono::steady_clock::duration compare{}, wait{};
   std::unordered_set<const void*> copy_destinations;
   std::vector<std::uint32_t> pointer_writes; // Where in the FIFO, not read yet.
+  // Drained register writes for the next drain. Waiting for the decoder over them would end the overlap: Dusklight
+  // drains 700 bytes of them between its game logic and its drawing.
+  std::vector<std::uint8_t> held;
   // Swapped with Aurora's FIFO buffer at each drain, so malloc's.
   std::uint8_t* spare_fifo = static_cast<std::uint8_t*>(std::malloc(fifo_capacity));
   std::uint32_t spare_capacity = fifo_capacity;
@@ -809,13 +813,24 @@ void process(const std::uint8_t* data, std::size_t size) {
   if (!b) {
     return;
   }
+  std::vector<std::uint8_t> held;
 #if STARLET_AURORA_UPSTREAM
   if (auto& p = pipeline()) {
+    if (p->pointer_writes.empty() && p->held.size() + size <= p->most_held && registers_only(data, size)) {
+      p->held.insert(p->held.end(), data, data + size);
+      return;
+    }
+    held.swap(p->held);
     hand_over(*b, *p);
   }
 #endif
   const bool begins_frame = !std::exchange(b->frame_started, true), skip = skip_requested.load();
-  run_after_feeds(*b, [=] { b->feed(data, size, begins_frame, skip); });
+  run_after_feeds(*b, [=, held = std::move(held)] {
+    if (!held.empty()) {
+      b->feed(held.data(), held.size(), begins_frame, skip);
+    }
+    b->feed(data, size, begins_frame && held.empty(), skip);
+  });
 #if STARLET_AURORA_UPSTREAM
   if (auto& p = pipeline(); p && p->verify) {
     p->thread.wait_idle();
@@ -968,6 +983,11 @@ void end_frame() {
   const bool skipped = skip_requested.exchange(false);
   const bool fed = std::exchange(b->frame_started, false);
 #if STARLET_AURORA_UPSTREAM
+  if (auto& p = pipeline(); p && !p->held.empty()) {
+    run_after_feeds(*b, [b, held = std::exchange(p->held, {}), begins_frame = !fed, skipped] {
+      b->feed(held.data(), held.size(), begins_frame, skipped);
+    });
+  }
   const auto presentation = skipped ? Presentation{} : prepare_presentation();
   // The decode thread holds one frame more, so at most three are under way either way.
   const unsigned most_pending = pipeline() ? 1 : 2;

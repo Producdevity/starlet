@@ -717,7 +717,7 @@ Status Decoder::inject(ByteView bytes) try {
         }
         offset += consumed;
     }
-    return status_;
+    return status_ ? Status{} : status_;
 } catch (...) {
     latch_exception();
     throw;

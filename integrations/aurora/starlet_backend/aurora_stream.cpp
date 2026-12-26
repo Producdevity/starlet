@@ -432,7 +432,7 @@ void AuroraStream::set_array(unsigned slot_index, const void* pointer, std::uint
   // Most loads repeat the slot's array.
   if (!(address && slot.pointer == pointer && slot.size == size && slot.host_order == host_order &&
         slot.epoch == memory_.epoch())) {
-    address = memory_.address(pointer, size);
+    address = memory_.array_address(pointer, size, host_order);
     if (!address) {
       ++stats_.unmapped;
       static constexpr std::string_view kind = "vertex array outside mapped memory: draws reading it get wrong vertices";
@@ -442,7 +442,6 @@ void AuroraStream::set_array(unsigned slot_index, const void* pointer, std::uint
         }
       }
     }
-    memory_.set_array(address, size, host_order);
     slot = {pointer, size, address, host_order, memory_.epoch()};
   }
   const auto cp = static_cast<std::uint8_t>(0xa0 + slot_index);

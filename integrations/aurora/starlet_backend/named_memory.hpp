@@ -57,4 +57,26 @@ void visit_display_list(const std::uint8_t* list, std::size_t size, Visitor&& vi
   }
 }
 
+// A drained buffer that reads no memory, draws nothing and copies nothing.
+inline bool registers_only(const std::uint8_t* data, std::size_t size) {
+  std::size_t at = 0;
+  while (at < size) {
+    const auto* command = data + at;
+    const auto left = size - at;
+    std::size_t length = 1;
+    if (command[0] == 0x08) {
+      length = 6;
+    } else if (command[0] == 0x10 && left >= 5) {
+      length = 5 + 4 * (std::size_t{be16(command + 1)} % 16 + 1);
+    } else if (command[0] == 0x61 && left >= 5 && command[1] != 0x52 && (command[1] < 0x60 || command[1] > 0x65)) {
+      length = 5; // Not a copy, nor a load into texture memory.
+    } else if (command[0] != 0x00) {
+      return false;
+    }
+    if (left < length) return false;
+    at += length;
+  }
+  return true;
+}
+
 } // namespace aurora::starlet_backend

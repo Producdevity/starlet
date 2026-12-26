@@ -113,8 +113,7 @@ void an_array_view_follows_the_mirror() {
         mirror.compare([](const void*, std::size_t) { return std::nullopt; });
         mirror.commit();
         f.memory.begin_feed();
-        const auto address = f.memory.address(bytes.data(), 64);
-        f.memory.set_array(address, 64, false);
+        const auto address = f.memory.array_address(bytes.data(), 64, false);
         return f.memory.array_view(address);
     };
     const auto first = feed(64);
@@ -129,8 +128,7 @@ void an_array_view_follows_the_mirror() {
           "so does a new, larger copy");
     f.memory.set_mirror(nullptr);
     f.memory.begin_feed();
-    const auto address = f.memory.address(bytes.data(), 64);
-    f.memory.set_array(address, 64, false);
+    const auto address = f.memory.array_address(bytes.data(), 64, false);
     check(f.memory.array_view(address).bytes.data == bytes.data(), "without the mirror it reads the memory itself");
 }
 

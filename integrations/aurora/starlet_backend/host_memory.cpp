@@ -40,13 +40,17 @@ std::uint64_t HostMemory::stamp(const void* pointer, std::size_t size) const {
 
 starlet::gx::MemoryReader::SourceIdentity HostMemory::source_identity(const void* bytes, std::size_t size) {
   const auto* p = static_cast<const std::uint8_t*>(bytes);
-  auto it = std::upper_bound(fifo_sources_.begin(), fifo_sources_.end(), p,
-                             [](const std::uint8_t* at, const FifoSource& s) { return at < s.fifo; });
-  if (it != fifo_sources_.begin()) {
-    --it;
-    if (p + size <= it->fifo + it->size) {
-      return {it->source + (p - it->fifo), it->stamp + 1};
-    }
+  const auto covers = [&](std::size_t i) {
+    return i < fifo_sources_.size() && p >= fifo_sources_[i].fifo && p + size <= fifo_sources_[i].fifo + fifo_sources_[i].size;
+  };
+  if (!covers(fifo_source_) && !covers(++fifo_source_)) {
+    const auto it = std::upper_bound(fifo_sources_.begin(), fifo_sources_.end(), p,
+                                     [](const std::uint8_t* at, const FifoSource& s) { return at < s.fifo; });
+    fifo_source_ = it == fifo_sources_.begin() ? 0 : static_cast<std::size_t>(it - fifo_sources_.begin()) - 1;
+  }
+  if (covers(fifo_source_)) {
+    const auto& source = fifo_sources_[fifo_source_];
+    return {source.source + (p - source.fifo), source.stamp + 1};
   }
   return {bytes, source_generation(bytes)};
 }
@@ -176,6 +180,19 @@ const void* HostMemory::texture_source(const void* pointer) {
 std::uint32_t HostMemory::copy_address(const void* pointer) const {
   const auto found = copy_targets_.find(pointer);
   return found != copy_targets_.end() ? found->second.address : 0;
+}
+
+std::uint32_t HostMemory::array_address(const void* pointer, std::size_t size, bool host_order) {
+  auto& slot = array_slots_[slot_of(reinterpret_cast<std::uintptr_t>(pointer))];
+  if (slot.pointer == pointer && slot.size == size && slot.host_order == host_order && slot.epoch == epoch_) {
+    return slot.address;
+  }
+  const auto address = this->address(pointer, size);
+  set_array(address, size, host_order);
+  if (address) {
+    slot = {pointer, size, epoch_, address, host_order};
+  }
+  return address;
 }
 
 void HostMemory::set_array(std::uint32_t address, std::size_t size, bool host_order) {
@@ -409,23 +426,53 @@ starlet::gx::ByteView HostMemory::view(std::uint32_t address, std::size_t size) 
 }
 
 starlet::gx::MemoryArrayView HostMemory::array_view(std::uint32_t address) {
+  auto& slot = view_slots_[slot_of(address)];
+  const auto epoch = write_epoch();
+  if (slot.address == address && slot.epoch == epoch) {
+    return slot.view;
+  }
+  auto* m = mirror();
+  if (!m || slot.address != address || !slot.range || slot.memory_epoch != epoch_ || slot.layout != m->layout()) {
+    slot = {};
+    slot.address = address;
+    slot.memory_epoch = epoch_;
+    slot.view = find_array_view(address, slot);
+    slot.layout = m ? m->layout() : 0;
+  }
+  if (slot.range) {
+    slot.view.bytes = {slot.range->data + slot.offset, slot.view.bytes.size};
+    slot.view.generation = slot.range->generation;
+    if (verify_) {
+      verify("array", slot.source, slot.view.bytes.data, slot.view.bytes.size);
+    }
+  }
+  slot.epoch = epoch;
+  return slot.view;
+}
+
+starlet::gx::MemoryArrayView HostMemory::find_array_view(std::uint32_t address, ViewSlot& slot) {
   const auto found = arrays_.find(address);
   if (found == arrays_.end()) {
     return {};
   }
-  const auto* data = pointer(address, found->second.size);
-  if (!data) {
-    return {};
-  }
   auto& array = found->second;
-  if (const auto* m = mirror()) {
-    if (const auto generation = m->generation(data)) {
+  if (auto* m = mirror()) {
+    bool owned = false;
+    std::size_t offset = 0;
+    const auto* source = game_pointer(address, array.size, owned);
+    if (const auto* range = source && !owned ? m->find(source, array.size, offset) : nullptr) {
+      slot.source = source;
+      slot.range = range;
+      slot.offset = offset;
       starlet::gx::MemoryArrayView view;
-      view.bytes = {data, array.size};
+      view.bytes = {range->data + offset, array.size};
       view.host_order = array.host_order;
-      view.generation = generation;
       return view;
     }
+  }
+  const auto* data = pointer(address, array.size);
+  if (!data) {
+    return {};
   }
   if (array.host_order && array.feed != feed_ && array.size <= max_digest_bytes) {
     const auto digest = XXH3_64bits(data, array.size);

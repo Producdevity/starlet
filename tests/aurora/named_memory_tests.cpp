@@ -74,6 +74,34 @@ void a_cut_list_is_not_read_past_its_end() {
         check(named({list.bytes.begin(), list.bytes.begin() + static_cast<std::ptrdiff_t>(size)}).empty(), "a cut XF load");
     }
 }
+
+bool only_registers(const std::vector<std::uint8_t>& bytes, std::size_t size) {
+    const std::vector<std::uint8_t> buffer(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+    return registers_only(buffer.data(), buffer.size());
+}
+
+void register_writes_are_told_from_the_rest() {
+    List state;
+    state.be(0x08, 1).be(0x50, 1).be(0x1234, 4).be(0x10, 1).be(2, 2).be(0x1040, 2).be(0, 12);
+    state.be(0, 1).be(0x61, 1).be(0x45000002, 4);
+    const auto size = state.bytes.size();
+    check(only_registers(state.bytes, size), "CP, XF, NOP and draw done");
+    for (std::size_t cut = 0; cut < size; ++cut) {
+        const bool whole = cut == 0 || cut == 6 || cut == 23 || cut == 24;
+        check(only_registers(state.bytes, cut) == whole, "a command cut short");
+    }
+    const auto with = [&](auto&& add) {
+        List list = state;
+        add(list);
+        return only_registers(list.bytes, list.bytes.size());
+    };
+    check(!with([](List& l) { l.be(0x61, 1).be(0x52004000, 4); }), "a copy");
+    check(!with([](List& l) { l.be(0x61, 1).be(0x65000000, 4); }), "a palette load");
+    check(!with([](List& l) { l.be(0x20, 1).be(0, 4); }), "an indexed XF load");
+    check(!with([](List& l) { l.array(0, 4096, 12); }), "an array");
+    check(!with([](List& l) { l.be(0x90, 1).be(0, 2); }), "a draw");
+    check(!with([](List& l) { l.be(0x40, 1).be(0, 8); }), "a display list");
+}
 } // namespace
 
 int main() {
@@ -81,6 +109,7 @@ int main() {
         state_commands_are_walked();
         the_first_draw_ends_the_walk();
         a_cut_list_is_not_read_past_its_end();
+        register_writes_are_told_from_the_rest();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         return 1;

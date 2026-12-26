@@ -39,8 +39,8 @@ public:
     std::size_t replaced_size = 0;
   };
   CopyTarget copy_target(const void* pointer, std::size_t size);
-  // host_order is Aurora's `le` flag.
-  void set_array(std::uint32_t address, std::size_t size, bool host_order);
+  // Of a vertex or matrix array, for array_view(). 0 as address(). host_order is Aurora's `le` flag.
+  std::uint32_t array_address(const void* pointer, std::size_t size, bool host_order);
   // Between feeds. With a mirror a feed reads the game's memory from it and may run beside the game, and note_write only
   // stamps. Null reads the memory itself again.
   void set_mirror(MemoryMirror* mirror);
@@ -58,6 +58,7 @@ public:
   void begin_feed() {
     ++feed_;
     fifo_sources_.clear();
+    fifo_source_ = 0;
   }
   // During a feed: [fifo, fifo + size) holds the arena bytes at source, copied at this write stamp.
   void note_fifo_source(const std::uint8_t* fifo, std::size_t size, const void* source, std::uint64_t stamp);
@@ -120,6 +121,7 @@ private:
     std::uint64_t generation;
     std::uint64_t digest = 0, feed = 0; // digest: a host-order array's content hash. feed: when it was taken.
   };
+  void set_array(std::uint32_t address, std::size_t size, bool host_order);
   MemoryMirror* mirror() const { return mirror_.load(std::memory_order_relaxed); }
   bool in_region(const std::uint8_t* p) const { return region_ && p >= region_ && p < region_ + region_size_; }
   bool mirrored(const std::uint8_t* p) const {
@@ -175,6 +177,30 @@ private:
     std::uint64_t stamp;
   };
   std::vector<FifoSource> fifo_sources_; // In FIFO order.
+  std::size_t fifo_source_ = 0; // The last one found. Draws come in FIFO order too.
+  // The last results of array_address() by pointer and of array_view() by address.
+  struct ArraySlot {
+    const void* pointer = nullptr;
+    std::size_t size = 0;
+    std::uint64_t epoch = 0;
+    std::uint32_t address = 0;
+    bool host_order = false;
+  };
+  struct ViewSlot {
+    std::uint32_t address = 0;
+    std::uint64_t epoch = 0; // write_epoch()
+    starlet::gx::MemoryArrayView view;
+    // In a mirror, valid until epoch_ or the mirror's layout changes.
+    const std::uint8_t* source = nullptr;
+    const MemoryMirror::Range* range = nullptr;
+    std::size_t offset = 0;
+    std::uint64_t memory_epoch = 0, layout = 0;
+  };
+  static constexpr unsigned slot_bits = 12;
+  static std::size_t slot_of(std::uint64_t key) { return key * 0x9e3779b97f4a7c15u >> (64 - slot_bits); }
+  starlet::gx::MemoryArrayView find_array_view(std::uint32_t address, ViewSlot& slot);
+  std::array<ArraySlot, 1 << slot_bits> array_slots_{};
+  std::array<ViewSlot, 1 << slot_bits> view_slots_{};
   std::uint64_t epoch_ = 1;
   std::uint64_t feed_ = 1;
   std::mutex mutex_;
