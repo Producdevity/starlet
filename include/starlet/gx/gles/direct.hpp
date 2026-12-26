@@ -4,6 +4,7 @@
 #include "starlet/gx/gles/program_cache.hpp"
 #include "starlet/gx/direct.hpp"
 #include "starlet/gx/texture_copy.hpp"
+#include "starlet/gx/unreported_writes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -83,6 +84,8 @@ struct GlesResidentCopy {
     std::uint64_t serial = 0;
     // A host transfer, not a newer copy, wrote some of the covered bytes.
     bool written = false;
+    // intact() was false.
+    mutable bool overwritten = false;
     void write_stamps() const;
     bool stamped(std::size_t block) const;
     // Whether every stamp, or for a written-back copy every expected byte, outside the covered ranges still holds.
@@ -240,6 +243,7 @@ public:
     // Any thread.
     bool resident_in(const void* data, std::size_t size) const;
     GlesDirectStats stats() const;
+    const UnreportedWrites& unreported_writes() const;
     // Not running without a builder.
     GlesProgramBuilderStats program_builder() const;
     void build_programs_in_background();

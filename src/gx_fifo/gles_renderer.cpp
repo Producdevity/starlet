@@ -1,5 +1,7 @@
 #include "starlet/gx_fifo/gles_renderer.hpp"
 
+#include "starlet/os/game_memory.hpp"
+
 #include <cstdio>
 
 namespace starlet::gx_fifo {
@@ -67,7 +69,7 @@ void GlesBackend::print_stats(const GpuCounters& gpu) {
                 "submissions %llu batched %llu instanced %llu skipped %u; program waits %llu/%llu/%llu/%llu/%llu "
                 "(33/67/133/267 ms/longer) max %llu ms, GL-thread links %llu max %llu ms; resident copies %llu hits %llu "
                 "crops %llu palettes %llu materialized %llu written back %llu dropped %llu waited %llu (GL %llu + %llu ms) known %llu overwritten by DMA %llu settled DMA %llu; batched with zero alpha %llu, vertex fog %llu; uniform blocks %llu shared %llu bytes %llu; "
-                "peeks %llu live %llu waited %llu snapshots refused %llu region misses %llu late %llu; stream reused %llu updated %llu verified %llu; state hits %llu misses %llu; state reused %llu raster hits %llu texture plan hits %llu; state snapshots %llu bytes %llu; program hits %llu misses %llu; vertex bytes %llu\n",
+                "peeks %llu live %llu waited %llu snapshots refused %llu region misses %llu late %llu; stream reused %llu updated %llu verified %llu; state hits %llu misses %llu; state reused %llu raster hits %llu texture plan hits %llu; state snapshots %llu bytes %llu; program hits %llu misses %llu; vertex bytes %llu; unreported writes: %s\n",
                 gpu.retraces, gpu.presented, gpu.frame_buffer, gpu.known_frame_buffer, (unsigned long long)s.draws,
                 (unsigned long long)s.display_copies, (unsigned long long)s.texture_copies, (unsigned long long)s.merged_copies,
                 (unsigned long long)s.presentations, (unsigned long long)s.render_passes, (unsigned long long)s.pass_switches_avoided,
@@ -98,7 +100,8 @@ void GlesBackend::print_stats(const GpuCounters& gpu) {
                 (unsigned long long)s.direct.raster_snapshots,
                 (unsigned long long)s.direct.state_snapshot_bytes,
                 (unsigned long long)s.direct.program_hits,
-                (unsigned long long)s.direct.program_misses, (unsigned long long)s.direct.vertex_bytes);
+                (unsigned long long)s.direct.program_misses, (unsigned long long)s.direct.vertex_bytes,
+                renderer_.unreported_writes().describe(8, os::native_to_physical).c_str());
 }
 
 }

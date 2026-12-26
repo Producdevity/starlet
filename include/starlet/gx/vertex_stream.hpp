@@ -1,6 +1,7 @@
 #pragma once
 
 #include "starlet/gx/transform.hpp"
+#include "starlet/gx/unreported_writes.hpp"
 #include "starlet/gx/vertex.hpp"
 
 #include <cstring>
@@ -99,7 +100,7 @@ StreamResult append_stream_records(const State&, const Draw&, MemoryReader&, con
 // and the layout may not.
 class StreamGeometry {
 public:
-    StreamResult update(const State&, const Draw&, MemoryReader&, const StreamFormat&);
+    StreamResult update(const State&, const Draw&, MemoryReader&, const StreamFormat&, UnreportedWrites* = nullptr);
     // Copies in the positions and normals of later updates first.
     const std::vector<std::uint8_t>& vertices();
     // StreamFormat::moving_stride() bytes per record.

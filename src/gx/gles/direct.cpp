@@ -534,6 +534,7 @@ struct GlesDirect::Impl {
     gl::RenderPass own_pass;
     gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
+    UnreportedWrites unreported;
     std::vector<std::unique_ptr<Program>> programs;
     // GL thread.
     std::unique_ptr<GlesProgramCache> program_cache, internal_cache;
@@ -1451,7 +1452,10 @@ struct GlesDirect::Impl {
                     const auto hash = content(*entry);
                     if (hash != entry->content) {
                         ++stats.texture_mutations;
-                        if (generation && generation == entry->generation) entry->volatile_data = true;
+                        if (generation && generation == entry->generation) {
+                            entry->volatile_data = true;
+                            unreported.note(WriteCheck::texture, d.address, entry->source_bytes);
+                        }
                         if (!update_rows(*entry, hash)) decode(*entry);
                     }
                     entry->generation = generation_of(*entry);
@@ -1485,7 +1489,9 @@ struct GlesDirect::Impl {
         return from < to && c.owns(std::size_t(from - c.token), std::size_t(to - c.token));
     }
     void materialize(const GlesResidentCopy& c) {
+        const bool known = c.overwritten;
         target.materialize(c);
+        if (c.overwritten && !known) note_overwritten(c);
         ++stats.materialized;
         // Before any later use of the target.
         retire_shadowed(c);
@@ -1523,13 +1529,20 @@ struct GlesDirect::Impl {
         }
     }
     // A written-back copy compares all its memory, so once a frame; a later CPU write is seen in the next frame.
-    bool intact(const GlesResidentCopy& c) const {
-        if (!c.expected) return c.intact();
-        if (c.verified == frame) return true;
-        if (!c.intact()) return false;
-        c.verified = frame;
+    bool intact(const GlesResidentCopy& c) {
+        if (c.expected && c.verified == frame) return true;
+        if (!holds(c)) return false;
+        if (c.expected) c.verified = frame;
         return true;
     }
+    // intact() without the once-a-frame limit.
+    bool holds(const GlesResidentCopy& c) {
+        if (c.intact()) return true;
+        if (!c.overwritten) note_overwritten(c);
+        c.overwritten = true;
+        return false;
+    }
+    void note_overwritten(const GlesResidentCopy& c) { unreported.note(WriteCheck::copy, c.token, c.bytes); }
     GLuint resident(const State& state, const TextureDescriptor& d, unsigned levels, MemoryReader& memory, std::uint64_t palette_hash) {
         const auto bytes = texture_source_bytes(d, levels);
         auto found = overlapping(d.address, bytes);
@@ -2072,7 +2085,7 @@ struct GlesDirect::Impl {
         const auto it = copies.find(token);
         if (it != copies.end() && it->second.write_back == write_back) c = &it->second;
         for (auto& s : shadowed) if (!c && s.write_back == write_back) c = &s;
-        if (!c || c->landed || !c->intact() || (encoded && texels.size() != c->bytes)) return false;
+        if (!c || c->landed || !holds(*c) || (encoded && texels.size() != c->bytes)) return false;
         if (encoded)
             c->each_owned([&](std::size_t from, std::size_t to) { std::memcpy(c->destination + from, texels.data() + from, to - from); return true; });
         else c->store(texels);
@@ -2152,6 +2165,7 @@ struct GlesDirect::Impl {
         if (entry.key != geometry_key ||
             ((entry.generation != identity.generation || frame % 64 == 0) &&
              (entry.fifo.size() != draw.vertices.size || std::memcmp(entry.fifo.data(), draw.vertices.data, draw.vertices.size)))) {
+            if (entry.key == geometry_key && entry.generation == identity.generation) note_list(draw);
             release_stream(entry);
             converted_bytes -= entry.bytes;
             entry = {};
@@ -2165,7 +2179,7 @@ struct GlesDirect::Impl {
         std::vector<std::uint32_t> before_indices;
         StreamResult before;
         if (verify) before = append_stream_vertices(state, draw, memory, format, before_vertices, before_indices, 0);
-        const auto result = entry.stream.update(state, draw, memory, format);
+        const auto result = entry.stream.update(state, draw, memory, format, &unreported);
         if (!entry.bytes) {
             entry.bytes = entry.stream.bytes() + entry.fifo.capacity() + entry.key.capacity() * 4 + sizeof(ConvertedGeometry);
             converted_bytes += entry.bytes;
@@ -2220,11 +2234,17 @@ struct GlesDirect::Impl {
         if (!full && generation && generation == span.generation) return true;
         stats.geometry_validated_bytes += span.end - span.first;
         if (std::memcmp(view.bytes.data + span.first, span.bytes.data(), span.bytes.size())) {
-            if (generation == span.generation) volatile_bases.insert(span.base);
+            if (generation == span.generation) {
+                volatile_bases.insert(span.base);
+                if (generation) unreported.note(WriteCheck::array, span.base + span.first, span.end - span.first);
+            }
             return false;
         }
         span.generation = generation;
         return true;
+    }
+    void note_list(const Draw& draw) {
+        unreported.note(WriteCheck::list, reinterpret_cast<std::uintptr_t>(draw.vertices.data), draw.vertices.size);
     }
     Geometry* find_geometry_by_pointer(const Draw& draw, MemoryReader& memory) {
         source = memory.source_identity(draw.vertices.data, draw.vertices.size);
@@ -2234,9 +2254,13 @@ struct GlesDirect::Impl {
         const auto entry = found->second;
         if (entry->fifo_generation != source.generation || entry->key_hash2 != geometry_key_hash2) return nullptr;
         // Catches unreported writes to the list.
-        if (((frame + entry->phase) & full_check_mask) == 0 &&
-            (entry->key != geometry_key || std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)))
-            return nullptr;
+        if (((frame + entry->phase) & full_check_mask) == 0) {
+            if (entry->key != geometry_key) return nullptr;
+            if (std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)) {
+                note_list(draw);
+                return nullptr;
+            }
+        }
         return validate_geometry(entry, memory);
     }
     // A GL buffer costs more than streaming a few draws. Tried again after 64 frames, doubling up to 2048.
@@ -3687,6 +3711,7 @@ void GlesDirect::build_programs_in_background() {
     if (impl_->builder) impl_->builder->background();
 }
 
+const UnreportedWrites& GlesDirect::unreported_writes() const { return impl_->unreported; }
 GlesDirectStats GlesDirect::stats() const {
     auto result = impl_->stats;
     result.textures = impl_->textures.size();

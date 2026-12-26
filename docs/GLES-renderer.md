@@ -147,9 +147,16 @@ differ by one step.
 
 ### Stamps
 
-Some games write to memory without reporting it: recompiled ones, and Resident Evil 4's `MemorySwap`. With
+Some games write to memory without reporting it: recompiled ones, and Resident Evil 4's archive decoder. With
 `stamp_resident_copies`, a copy writes a stamp into up to 64 blocks spread over its destination, and is used only while
 all of them are intact. Stamping every block cost several milliseconds per frame on the H700.
+
+### Unreported writes
+
+Sources reported unchanged are still compared: geometry every 64th frame, textures every 16th. `unreported_writes()` counts
+what these comparisons and the stamps find, by address range. The stats line prints the totals and the eight ranges with the
+most writes, as `copy 0x00a3c000+307200 x12`. Lists, arrays and textures count only writes that no report covered. Reports do
+not reach texture copies, so `copy` counts every overwritten one, once.
 
 ### Overlapping copies
 

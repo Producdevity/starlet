@@ -63,6 +63,7 @@ void an_unreported_write_is_found_by_the_comparison() {
     writes.note(data.data(), data.size());
     writes.load(data.data(), data.size(), false);
     writes.end_frame();
+    check(writes.unreported.total(starlet::gx::WriteCheck::texture) == 0, "a reported write is not counted");
     data[2000] ^= 0x7f;
     bool seen = false;
     for (unsigned frame = 0; frame < 2 * TextureWrites::verify_period && !seen; ++frame) {
@@ -70,6 +71,9 @@ void an_unreported_write_is_found_by_the_comparison() {
         writes.end_frame();
     }
     check(seen, "bytes changed without a report are read within one verification period");
+    const auto found = writes.unreported.top(8);
+    check(found.size() == 1 && found[0].address == reinterpret_cast<std::uintptr_t>(data.data()) && found[0].bytes == 4096 && found[0].count == 1,
+          "the unreported write is counted once, with its range");
 }
 
 void neighbours_do_not_replace_a_copy() {

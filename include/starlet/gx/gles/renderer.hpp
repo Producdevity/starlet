@@ -176,6 +176,8 @@ public:
     // RGBA8 rows from the lower left.
     std::vector<std::uint8_t> readback();
     GlesStats stats() const;
+    // Owner thread.
+    const UnreportedWrites& unreported_writes() const;
     // A GL failure made the renderer unusable. Rejected draws do not.
     bool failed() const;
     // Owner thread. Starts the direct path if no draw has yet.

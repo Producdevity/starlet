@@ -2180,7 +2180,7 @@ ivec4 pair(int x,int y){
     }
     void materialize(const GlesResidentCopy& c) {
         // The game reused the memory.
-        if (!c.intact()) return;
+        if (!c.intact()) { c.overwritten = true; return; }
         // Its bytes have landed in memory.
         if (c.landed) return;
         const auto width = c.plan.destination_width(), height = c.plan.destination_height();
@@ -3736,6 +3736,10 @@ void GlesRenderer::build_programs_in_background() {
     if (impl_->direct) impl_->direct->build_programs_in_background();
 }
 
+const UnreportedWrites& GlesRenderer::unreported_writes() const {
+    static const UnreportedWrites none;
+    return impl_->direct ? impl_->direct->unreported_writes() : none;
+}
 bool GlesRenderer::failed() const { return impl_->failed; }
 GlesStats GlesRenderer::stats() const {
     auto result = impl_->stats;

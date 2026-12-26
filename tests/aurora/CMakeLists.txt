@@ -8,7 +8,8 @@ add_test(NAME starlet_aurora_texture_convert COMMAND starlet_aurora_texture_conv
 add_executable(starlet_aurora_texture_writes_tests texture_writes_tests.cpp)
 target_compile_features(starlet_aurora_texture_writes_tests PRIVATE cxx_std_17)
 target_include_directories(starlet_aurora_texture_writes_tests PRIVATE
-                           "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend")
+                           "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend"
+                           "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME starlet_aurora_texture_writes COMMAND starlet_aurora_texture_writes_tests)
 
 add_executable(starlet_aurora_host_memory_tests host_memory_tests.cpp

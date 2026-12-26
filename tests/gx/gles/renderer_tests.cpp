@@ -792,6 +792,15 @@ void texture_generations() {
     renderer.draw_direct(f.decoder.state(), command, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.texture_mutations == mutations + 1 && fake::draw_first == 0x42, "a new source generation hashes the source and sees the change");
+    check(renderer.unreported_writes().total(WriteCheck::texture) == 0, "a reported texture write is not counted");
+    std::fill(memory.bytes.begin(), memory.bytes.end(), 0x24);
+    for (int frame = 0; frame < 16; ++frame) {
+        renderer.present(640, 480);
+        renderer.draw_direct(f.decoder.state(), command, memory); renderer.wait_until_idle();
+    }
+    const auto found = renderer.unreported_writes().top(8);
+    check(found.size() == 1 && found[0].check == WriteCheck::texture && found[0].address == 0x8000 && found[0].count == 1,
+          "an unreported texture write is counted once, with its address");
 }
 // Resident Evil 4's village alternates between views that use about 390 small textures.
 void large_texture_working_set() {
@@ -1205,6 +1214,9 @@ void resident_copy_chain() {
         check(renderer.stats().direct.materialized==2 && std::equal(bytes.begin()+64,bytes.end(),before.begin()+64) &&
               std::equal(bytes.begin(),bytes.begin()+64,stored(wide).begin()),
               "a CPU write over the earlier copy's surviving bytes keeps the game's memory there");
+        const auto found=renderer.unreported_writes().top(8);
+        check(found.size()==1 && found[0].check==WriteCheck::copy && found[0].address==0x8000 && found[0].bytes==512 && found[0].count==1,
+              "the overwritten copy is counted once, with its range");
         renderer.copy_texture_resident(rgba,bytes.data(),bytes.size(),0x8000);
         renderer.copy_texture_resident(wide,bytes.data(),bytes.size(),0x8000);
         renderer.release_resident(0x8000,512);
@@ -3389,6 +3401,15 @@ void direct_range_generations() {
     renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
     s = renderer.stats().direct;
     check(s.geometry_misses == 2 && s.geometry_hits == 9, "a new range generation with the same bytes compares and hits");
+    check(renderer.unreported_writes().total(WriteCheck::array) == 0, "a reported array write is not counted");
+    memory.positions[0] ^= 1;
+    for (unsigned frame = 0; frame < 64; ++frame) {
+        renderer.present(640, 480);
+        renderer.draw_direct(f.decoder.state(), draw, memory); renderer.wait_until_idle();
+    }
+    const auto found = renderer.unreported_writes().top(8);
+    check(found.size() == 1 && found[0].check == WriteCheck::array && found[0].address == 0x9000 && found[0].count == 1,
+          "an unreported array write is counted once, with its address");
 }
 void direct_write_epoch() {
     struct Epoch : test::Memory {
@@ -3477,11 +3498,13 @@ void direct_rewritten_list() {
     fifo[1] = 128; ++memory.generation;
     draw_frame();
     check(renderer.stats().direct.geometry_misses == 2, "a list rewritten in place with a reported write draws its new bytes");
+    check(renderer.unreported_writes().total(WriteCheck::list) == 0, "a reported list write is not counted");
     fifo[1] = 64;
     const auto misses = renderer.stats().direct.geometry_misses;
     bool seen = false;
     for (unsigned i = 0; i < 64 && !seen; ++i) { draw_frame(); seen = renderer.stats().direct.geometry_misses > misses; }
     check(seen, "a list rewritten without a report is found by the periodic comparison");
+    check(renderer.unreported_writes().total(WriteCheck::list) == 1, "the unreported list write is counted once");
 }
 void direct_source_geometry() {
     struct Sourced : test::Memory {

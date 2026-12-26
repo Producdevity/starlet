@@ -689,7 +689,8 @@ bool StreamGeometry::settled() const {
     return true;
 }
 
-StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format) {
+StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
+                                    UnreportedWrites* unreported) {
     const bool full = (++updates_ & 63) == 0;
     Draw flat = draw;
     if (valid_) {
@@ -716,7 +717,11 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         const auto generation = memory.range_generation(view, base + old.span.first, old.span.end - old.span.first);
         if (!full && !old.volatile_data && base == old.base && generation && generation == old.generation) continue;
         if (std::memcmp(view.bytes.data + old.span.first, old.bytes.data(), old.bytes.size())) {
-            if (base == old.base && generation == old.generation) old.volatile_data = true;
+            if (base == old.base && generation == old.generation) {
+                old.volatile_data = true;
+                if (generation && unreported)
+                    unreported->note(WriteCheck::array, base + old.span.first, old.span.end - old.span.first);
+            }
             changed_ |= 1u << i;
         }
         else { old.base = base; old.generation = generation; }

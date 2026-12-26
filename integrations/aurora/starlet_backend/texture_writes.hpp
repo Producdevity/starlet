@@ -1,5 +1,7 @@
 #pragma once
 
+#include <starlet/gx/unreported_writes.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -57,7 +59,10 @@ public:
         ++hits;
         return bytes;
       }
-      if (!k.stale) k.rewritten(frames_);
+      if (!k.stale) {
+        k.rewritten(frames_);
+        unreported.note(starlet::gx::WriteCheck::texture, at, size);
+      }
     } else if (kept != kept_.end()) {
       kept->second.replaced(frames_);
     }
@@ -103,6 +108,8 @@ public:
   const std::uint8_t* kept_pool() const { return pool_ + frame_bytes; }
 
   std::uint64_t copies = 0, copied_bytes = 0, overflows = 0, notes = 0, loads = 0, hits = 0;
+  // By host address.
+  starlet::gx::UnreportedWrites unreported;
 
 private:
   struct Kept {

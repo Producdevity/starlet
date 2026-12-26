@@ -344,6 +344,8 @@ struct Backend {
              frames, failures.total(), s.copies, s.expanded_draws, s.ignored, s.unmapped, s.repaired, s.failed_copies,
              texture_writes().copies, texture_writes().copied_bytes / 1024, texture_writes().overflows,
              texture_writes().notes, texture_writes().loads, texture_writes().hits, r.shader_compiles, failures.summary());
+    Log.info("[starlet] unreported writes: {}; in kept textures: {}", renderer->unreported_writes().describe(8),
+             texture_writes().unreported.describe(4));
   }
 };
 
