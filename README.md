@@ -6,20 +6,21 @@
 </div>
 <br/>
 
-Starlet replaces the GameCube and Wii system libraries for games that run natively on Linux ARM
-handhelds. It draws the console's graphics with OpenGL ES 3.1 and covers discs, memory cards,
-audio, controllers and the operating system calls. Decompilation ports link it directly;
-[gekko-recomp](https://github.com/Producdevity/gekko-recomp) uses it for recompiled games.
+Starlet is a C++ library for porting GameCube and Wii games to Linux ARM handhelds. It replaces the
+console's system libraries: graphics (with OpenGL ES 3.1), audio, controllers, discs, memory cards and
+threads.
 
-It is made for devices with a Mali GPU and 1 GB of RAM, and uses the firmware's SDL2.
+Decompiled games link Starlet directly. Recompiled games use it through
+[gekko-recomp](https://github.com/Producdevity/gekko-recomp). The target devices have a Mali GPU and
+1 GB of RAM.
 
 ## Modules
 
-Link the ones a port needs. All are C++17.
+A port links only the modules it needs. They require C++17.
 
 | Target | What it does | Docs |
 |--|--|--|
-| `starlet::gx` | Decodes GX commands and models the graphics hardware | [GX model](docs/GX-model.md) |
+| `starlet::gx` | Decodes GX commands and tracks the graphics state | [GX model](docs/GX-model.md) |
 | `starlet::gx_gles` | Draws the GX model with OpenGL ES 3.1 | [GLES renderer](docs/GLES-renderer.md) |
 | `starlet::gx_fifo` | Write-gather pipe, FIFO, draw sync and video output | [OS and GX FIFO](docs/OS-and-GX-FIFO.md) |
 | `starlet::os` | Threads, interrupts, alarms, time, game memory, crash reports | [OS and GX FIFO](docs/OS-and-GX-FIFO.md) |
@@ -42,6 +43,7 @@ field types and Gekko intrinsics that decompiled code needs to compile.
 | Super Mario Sunshine | [sms-linux-arm-port](https://github.com/Producdevity/sms-linux-arm-port) |
 | Pikmin 2 | [pikmin2-linux-arm-port](https://github.com/Producdevity/pikmin2-linux-arm-port) |
 | Luigi's Mansion | [lm-linux-arm-port](https://github.com/Producdevity/lm-linux-arm-port), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
+| New Super Mario Bros. Wii | Not public yet, on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
 | The Legend of Zelda: The Wind Waker | [tww-linux-arm-port](https://github.com/Producdevity/tww-linux-arm-port), on [SwitchWaker](https://github.com/centollOS/SwitchWaker) |
 | The Legend of Zelda: Twilight Princess | [dusklight-linux-arm-port](https://github.com/Producdevity/dusklight-linux-arm-port), on [Dusklight](https://github.com/bmdhacks/dusklight) |
 
@@ -57,9 +59,9 @@ ctest --test-dir build
 | Option | Effect |
 |--|--|
 | `STARLET_GLES=ON` | Links the target's `libGLESv2`, for device builds |
-| `STARLET_GLES_INCLUDE_DIR` | Path of the OpenGL ES 3.1 headers. Without them the renderer is not built |
+| `STARLET_GLES_INCLUDE_DIR` | Path of the OpenGL ES 3.1 headers. The renderer is only built when the headers are found |
 | `STARLET_HOST=OFF` | Leaves out `starlet::host` |
-| `STARLET_SDL2_INCLUDE_DIR`, `STARLET_SDL2_LIBRARY` | Path of SDL2. Without it `starlet::host` is not built |
+| `STARLET_SDL2_INCLUDE_DIR`, `STARLET_SDL2_LIBRARY` | Path of SDL2. `starlet::host` is only built when SDL2 is found |
 | `STARLET_GX_TRACE=ON` | Adds the [GX trace recorder](docs/Replay-traces.md) to a port |
 
 ## Using Starlet in a port
@@ -86,5 +88,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Starlet is licensed under the GNU General Public License, version 3. See
-[LICENSE](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE).
