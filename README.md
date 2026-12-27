@@ -43,7 +43,7 @@ field types and Gekko intrinsics that decompiled code needs to compile.
 | Super Mario Sunshine | [sms-linux-arm-port](https://github.com/Producdevity/sms-linux-arm-port) |
 | Pikmin 2 | [pikmin2-linux-arm-port](https://github.com/Producdevity/pikmin2-linux-arm-port) |
 | Luigi's Mansion | [lm-linux-arm-port](https://github.com/Producdevity/lm-linux-arm-port), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
-| New Super Mario Bros. Wii | Not public yet, on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
+| New Super Mario Bros. Wii | [nsmbw-linux-arm-port](https://github.com/Producdevity/nsmbw-linux-arm-port), on [gekko-recomp](https://github.com/Producdevity/gekko-recomp) |
 | The Legend of Zelda: The Wind Waker | [tww-linux-arm-port](https://github.com/Producdevity/tww-linux-arm-port), on [SwitchWaker](https://github.com/centollOS/SwitchWaker) |
 | The Legend of Zelda: Twilight Princess | [dusklight-linux-arm-port](https://github.com/Producdevity/dusklight-linux-arm-port), on [Dusklight](https://github.com/bmdhacks/dusklight) |
 
