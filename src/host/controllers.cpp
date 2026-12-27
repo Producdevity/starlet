@@ -2,11 +2,16 @@
 
 #include <SDL.h>
 
+#include "rumble_lease.hpp"
+
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #if defined(__ELF__)
 // From sbc-port-overlay; null unless the port links it.
@@ -54,7 +59,20 @@ struct Controllers::Impl {
     std::array<SDL_GameController*, max_slots> open{};
     mutable std::mutex mutex;
     std::array<Gamepad, max_slots> latest{};
+    std::mutex motor_mutex;
+    std::array<detail::RumbleLease, max_slots> motors{};
+    std::atomic<bool> stopping{false};
     int reported_unmapped = -1;
+
+    static std::uint64_t now_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    auto emit(unsigned slot) {
+        return [this, slot](std::uint16_t low, std::uint16_t high, std::uint32_t ms) {
+            return open[slot] && SDL_GameControllerRumble(open[slot], low, high, ms) == 0;
+        };
+    }
 
     void say(const std::string& line) const {
         if (log) log(line.c_str());
@@ -67,7 +85,7 @@ struct Controllers::Impl {
     }
 
     // Newer SDL keeps a CRC in GUID bytes 2 and 3, which mappings do not have.
-    void report_unmapped() {
+    void report_unmapped(std::vector<std::string>& messages) {
         const int count = SDL_NumJoysticks();
         if (count == reported_unmapped) return;
         reported_unmapped = count;
@@ -80,10 +98,10 @@ struct Controllers::Impl {
             const char* name = SDL_JoystickNameForIndex(i);
             joysticks += std::string(i ? ", " : ": ") + guid + " " + (name ? name : "unnamed");
         }
-        say("Controller: none of " + std::to_string(count) + " joysticks has an SDL mapping" + joysticks);
+        messages.push_back("Controller: none of " + std::to_string(count) + " joysticks has an SDL mapping" + joysticks);
     }
 
-    void attach() {
+    void attach(std::vector<std::string>& messages) {
         const int count = SDL_NumJoysticks();
         for (int index = 0; index < count; ++index) {
             unsigned slot = 0;
@@ -93,37 +111,47 @@ struct Controllers::Impl {
             SDL_GameController* controller = SDL_GameControllerOpen(index);
             if (!controller) {
                 const char* name = SDL_JoystickNameForIndex(index);
-                say(std::string("Controller: cannot open ") + (name ? name : "unnamed") + ": " + SDL_GetError());
+                messages.push_back(std::string("Controller: cannot open ") + (name ? name : "unnamed") + ": " + SDL_GetError());
                 continue;
             }
             open[slot] = controller;
             char* mapping = SDL_GameControllerMapping(controller);
             const char* name = SDL_GameControllerName(controller);
-            say("Controller " + std::to_string(slot + 1) + ": " + (mapping ? mapping : name ? name : "unnamed"));
+            messages.push_back("Controller " + std::to_string(slot + 1) + ": " + (mapping ? mapping : name ? name : "unnamed"));
             SDL_free(mapping);
         }
     }
 
     void update() {
-        SDL_GameControllerUpdate();
-        for (unsigned slot = 0; slot < slots; ++slot)
-            if (open[slot] && !SDL_GameControllerGetAttached(open[slot])) {
-                SDL_GameControllerClose(open[slot]);
-                open[slot] = nullptr;
-                say("Controller " + std::to_string(slot + 1) + ": removed");
-            }
-        attach();
-        bool any = false;
         std::array<Gamepad, max_slots> sampled{};
-        for (unsigned slot = 0; slot < slots; ++slot)
-            if (open[slot]) {
-                sampled[slot] = sample(open[slot]);
-                any = true;
-            }
-        if (any) reported_unmapped = -1;
-        else report_unmapped();
-        std::lock_guard<std::mutex> lock(mutex);
-        latest = sampled;
+        std::vector<std::string> messages;
+        {
+            std::lock_guard<std::mutex> lock(motor_mutex);
+            SDL_GameControllerUpdate();
+            for (unsigned slot = 0; slot < slots; ++slot)
+                if (open[slot] && !SDL_GameControllerGetAttached(open[slot])) {
+                    motors[slot].disconnect(emit(slot));
+                    SDL_GameControllerClose(open[slot]);
+                    open[slot] = nullptr;
+                    messages.push_back("Controller " + std::to_string(slot + 1) + ": removed");
+                }
+            attach(messages);
+            bool any = false;
+            for (unsigned slot = 0; slot < slots; ++slot)
+                if (open[slot]) {
+                    sampled[slot] = sample(open[slot]);
+                    any = true;
+                    if (stopping.load(std::memory_order_relaxed)) motors[slot].stop(emit(slot));
+                    else if (motors[slot].active) motors[slot].tick(now_ms(), emit(slot));
+                }
+            if (any) reported_unmapped = -1;
+            else report_unmapped(messages);
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            latest = sampled;
+        }
+        for (const auto& message : messages) say(message);
     }
 };
 
@@ -136,6 +164,7 @@ Controllers::Controllers(unsigned slots, Log log) : impl_(std::make_unique<Impl>
 }
 
 Controllers::~Controllers() {
+    stop_rumble();
     for (SDL_GameController* controller : impl_->open)
         if (controller) SDL_GameControllerClose(controller);
     SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
@@ -150,5 +179,27 @@ Gamepad Controllers::state(unsigned slot) const {
 }
 
 unsigned Controllers::slots() const noexcept { return impl_->slots; }
+
+void Controllers::rumble(unsigned slot, bool enabled) {
+    if (slot >= impl_->slots || impl_->stopping.load(std::memory_order_relaxed)) return;
+    bool unsupported = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->motor_mutex);
+        if (!impl_->open[slot] || impl_->stopping.load(std::memory_order_relaxed)) return;
+        auto& motor = impl_->motors[slot];
+        const bool was_unsupported = motor.unsupported;
+        motor.command(enabled, enabled && !motor.active && !motor.unsupported ? Impl::now_ms() : 0, impl_->emit(slot));
+        unsupported = !was_unsupported && motor.unsupported;
+    }
+    if (unsupported) impl_->say("Controller " + std::to_string(slot + 1) + ": rumble unavailable");
+}
+
+void Controllers::stop_rumble() {
+    impl_->stopping.store(true, std::memory_order_relaxed);
+    // The quit watcher cannot block on a guest wedged in SDL.
+    std::unique_lock<std::mutex> lock(impl_->motor_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    for (unsigned slot = 0; slot < impl_->slots; ++slot) impl_->motors[slot].stop(impl_->emit(slot));
+}
 
 }

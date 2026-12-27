@@ -42,6 +42,19 @@ For development, `STARLET_AUDIO_PROBE=<file.wav>` records what the device gets (
 - `left_stick_bound` and `right_stick_bound` say whether the mapping has both axes. muOS maps four stick axes on every handheld, so
   a port takes the number of sticks from PortMaster's `ANALOG_STICKS` and lowers it for an unbound stick.
 
+### Rumble
+
+A port passes its guest's explicit motor command to `Controllers::rumble(slot, enabled)` on the SDL event thread. Only the
+controller already assigned to that slot is affected; absent and unsupported devices do not vibrate, and a replacement starts
+stopped. Repeated starts are coalesced. The host asks SDL for 250 ms of full-strength vibration and renews it every 100 ms while
+`update()` runs and the motor is enabled. Stop commands cancel it immediately. `stop_rumble()` is for shutdown, including the
+quit watcher; it prevents further starts and attempts to stop every active motor without waiting on a blocked controller lock.
+
+SDL2's duration is serviced by controller updates, not a universal hardware timeout; a stalled process cannot guarantee a
+250 ms physical cutoff. Normal disconnect and destruction stop/close the SDL handle, and the Linux evdev driver removes its
+force-feedback effect on file close. The guest is responsible for deciding when to start and stop a motor; this host API does
+not infer vibration from buttons, sound or graphics.
+
 ### GameCube layout
 
 `to_gamecube(pad, mapping)` gives a `GameCubePad` as PADRead reports it: buttons, signed sticks with up positive, triggers 0-255. The
