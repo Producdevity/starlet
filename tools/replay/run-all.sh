@@ -7,9 +7,11 @@ set -uo pipefail
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe EGL_PLATFORM=surfaceless
 
 start=$(date +%s)
-cmake -S /starlet -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTARLET_GLES=ON -DSTARLET_REPLAY=ON -DSTARLET_TESTS=OFF ${CMAKE_ARGS:-} >/build/configure.log 2>&1 \
-  && ninja -C /build starlet-replay >/build/build.log 2>&1 \
-  || { echo "build failed:"; tail -n 30 /build/build.log /build/configure.log; exit 2; }
+# shellcheck disable=SC2086 # CMAKE_ARGS holds several arguments.
+if ! cmake -S /starlet -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTARLET_GLES=ON -DSTARLET_REPLAY=ON -DSTARLET_TESTS=OFF ${CMAKE_ARGS:-} >/build/configure.log 2>&1 \
+  || ! ninja -C /build starlet-replay >/build/build.log 2>&1; then
+  echo "build failed:"; tail -n 30 /build/build.log /build/configure.log; exit 2
+fi
 replay=/build/tools/replay/starlet-replay
 echo "built in $(( $(date +%s) - start )) s"
 
@@ -111,7 +113,8 @@ cold_job() { # trace name profile
     awk 'NR == 1 || NR % 2 == 0' "/traces/$name.ref/programs.list" >"$dir/half.list"
     list=(--list "$dir/half.list")
   fi
-  local t0=$(date +%s) rc
+  local t0 rc
+  t0=$(date +%s)
   case "$trace" in
     *.zst) zstd -dcq "$trace" | timeout 120 "$replay" - --cold "$base" "${list[@]}" --limit "${COLD_LIMIT:-30}" --dump "$dir" >"$dir/hashes.txt" 2>"$dir/replay.log" ;;
     *) timeout 120 "$replay" "$trace" --cold "$base" "${list[@]}" --limit "${COLD_LIMIT:-30}" --dump "$dir" >"$dir/hashes.txt" 2>"$dir/replay.log" ;;
@@ -144,6 +147,7 @@ cold_report() { # name profile
 
 if [ "$UPDATE" != 1 ] && [ "$COLD" != off ]; then
   t0=$(date +%s)
+  # shellcheck disable=SC2206 # COLD_PROFILES holds several names.
   profiles=(${COLD_PROFILES:-default waker eager default+half})
   jobs_max=${COLD_JOBS:-5}
   names=()
