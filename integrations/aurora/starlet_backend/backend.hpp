@@ -53,6 +53,7 @@ void use_array(unsigned slot, const void* data, std::size_t size);
 void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format,
                  bool mips);
 void use_palette(const void* data, std::size_t size);
+void use_copy_format(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips);
 void use_copy_destination(const void* data);
 void drop_copy_destination(const void* data);
 // Before GXCmd1u64 writes a pointer: J3D writes its array commands byte by byte.
@@ -69,9 +70,14 @@ void aurora_starlet_note_write(const void* pointer, unsigned size);
 // Any thread: Aurora filled this range from the disc or ARAM. Ignored without a decode thread.
 void aurora_starlet_note_loaded(const void* pointer, unsigned size);
 
-// Game thread, after aurora_begin_frame and before the frame's first draw. The frame is not presented. It is rendered
-// only if it copies or reads the EFB or fills a segment, since later frames may sample the copy.
+// Game thread, after aurora_begin_frame and before the frame's first draw. The frame is not presented. Without
+// a decode thread it is rendered only if it copies or reads the EFB or fills a segment, since later frames may sample the
+// copy. With one, it needs aurora_starlet_commands_complete.
 void aurora_starlet_skip_frame(void);
+// Game thread, right before the frame's last GXDrawDone: no draw or copy follows in this frame. With a decode thread, a
+// skipped frame that has not drained yet then drops its draws and copies, if the last drawn frame made the same copies.
+// Until the next drawn frame, loads of a copy read the older one. Any other frame is drawn and presented.
+void aurora_starlet_commands_complete(void);
 
 enum { AURORA_STARLET_OPTION_TOGGLE = 0, AURORA_STARLET_OPTION_CHOICE = 1 };
 // One row of the overlay menu. Strings are copied. The first option of a page creates it; add a page's options

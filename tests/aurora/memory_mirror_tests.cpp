@@ -271,6 +271,25 @@ void short_uses_alone_are_rarely_compared() {
     check(m.mirror.compared_bytes - compared <= 6 * 1024, "and later uses follow the reports again");
 }
 
+void a_drain_without_draws_leaves_out_vertex_arrays() {
+    Memory m;
+    const auto drain = [&m](bool draws) {
+        m.mirror.compare([&m](const void* data, std::size_t size) { return m.stamp(data, size); }, draws);
+        m.mirror.commit();
+    };
+    m.mirror.use_array(0, &m.bytes[0], 256);
+    m.mirror.use_array(12, &m.bytes[4096], 256);
+    m.texture(8192, 256);
+    drain(true);
+    for (const std::size_t at : {0, 4096, 8192}) m.write(at, 7);
+    drain(false);
+    check(!m.read(0, 256), "vertex arrays are left out");
+    check(m.read(4096, 256) && m.read(4096, 256)[0] == 7, "matrix arrays are read");
+    check(m.read(8192, 256) && m.read(8192, 256)[0] == 7, "textures are read");
+    drain(true);
+    check(m.read(0, 256) && m.read(0, 256)[0] == 7, "the next drain with draws reads the bound arrays");
+}
+
 void a_binding_replaced_after_a_draw_is_compared() {
     const std::function<void(Memory&, std::size_t)> binds[] = {
         [](Memory& m, std::size_t at) { m.mirror.use_array(0, &m.bytes[at], 4096); },
@@ -376,6 +395,7 @@ int main() {
         short_uses_do_not_put_off_the_check_of_the_rest();
         short_uses_alone_are_rarely_compared();
         a_binding_replaced_after_a_draw_is_compared();
+        a_drain_without_draws_leaves_out_vertex_arrays();
         memory_the_drain_does_not_name_is_not_found();
         a_copy_destination_is_not_read();
         versions_advance_the_generation();

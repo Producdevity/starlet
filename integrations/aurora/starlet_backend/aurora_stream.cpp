@@ -136,11 +136,15 @@ void AuroraStream::begin_offscreen(std::uint32_t width, std::uint32_t height) {
     write_xf(0x101a, words, 6);
     write_bp(0x20000000u | 342u << 12 | 342u);
     write_bp(0x21000000u | (342u + width - 1) << 12 | (342u + height - 1));
-    efb_.begin_offscreen();
+    if (!dropping_) {
+        efb_.begin_offscreen();
+    }
 }
 
 void AuroraStream::end_offscreen() {
-    efb_.end_offscreen();
+    if (!dropping_) {
+        efb_.end_offscreen();
+    }
     if (suspended_view_) {
         write_xf(0x101a, suspended_view_->viewport.data(), 6);
         write_bp(suspended_view_->scissor0);
@@ -435,7 +439,11 @@ bool AuroraStream::aurora_command(std::size_t& pos) {
         case commands::clear: clear_efb(payload); break;
 #endif
 #ifdef GX_AURORA_REQUEST_DEPTH_SNAPSHOT
-        case commands::request_depth_snapshot: efb_.request_depth(); break;
+        case commands::request_depth_snapshot:
+            if (!dropping_) {
+                efb_.request_depth();
+            }
+            break;
 #endif
         default: fail("unknown Aurora command " + std::to_string(sub)); return false;
         }
@@ -633,6 +641,9 @@ void AuroraStream::set_copy_destination_format(std::uint32_t width, std::uint32_
 }
 
 void AuroraStream::copy_texture(std::uint32_t command) {
+    if (dropping_) {
+        return;
+    }
     if (!copy_destination_set_) {
         issues::report("EFB copy without a destination: copy dropped");
         ++stats_.ignored;
@@ -728,6 +739,9 @@ void AuroraStream::set_texture_image_pointer(const std::uint8_t* payload) {
 }
 
 void AuroraStream::clear_efb(const std::uint8_t* payload) {
+    if (dropping_) {
+        return;
+    }
     const auto flags = payload[0];
     const auto& state = decoder_.state();
     const int height = state.efb().height, width = starlet::gx::EfbLayout::width;

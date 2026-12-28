@@ -51,6 +51,8 @@ public:
     void feed(const std::uint8_t* data, std::size_t size);
     bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
     bool filter_bp(std::uint8_t address, std::uint32_t& value);
+    // Ignores copies, clears, offscreen passes and depth reads: the frame's draws are dropped.
+    void drop_efb_commands(bool drop) { dropping_ = drop; }
     const StreamStats& stats() const { return stats_; }
     // Set once the stream could not be followed; later buffers are skipped.
     const std::string& failure() const { return failure_; }
@@ -94,6 +96,7 @@ private:
     // Aurora names a copy by any pointer, null included.
     const void* copy_destination_ = nullptr;
     bool copy_destination_set_ = false;
+    bool dropping_ = false;
     struct TextureSlot {
         std::array<std::uint8_t, 34> payload{};
         std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.

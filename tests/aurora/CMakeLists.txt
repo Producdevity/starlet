@@ -21,6 +21,12 @@ find_package(Threads REQUIRED)
 target_link_libraries(starlet_aurora_memory_mirror_tests PRIVATE Threads::Threads)
 add_test(NAME starlet_aurora_memory_mirror COMMAND starlet_aurora_memory_mirror_tests)
 
+add_executable(starlet_aurora_frame_dropper_tests frame_dropper_tests.cpp)
+target_compile_features(starlet_aurora_frame_dropper_tests PRIVATE cxx_std_17)
+target_include_directories(starlet_aurora_frame_dropper_tests PRIVATE
+                           "${PROJECT_SOURCE_DIR}/integrations/aurora/starlet_backend")
+add_test(NAME starlet_aurora_frame_dropper COMMAND starlet_aurora_frame_dropper_tests)
+
 add_executable(starlet_aurora_task_thread_tests task_thread_tests.cpp)
 target_compile_features(starlet_aurora_task_thread_tests PRIVATE cxx_std_17)
 target_include_directories(starlet_aurora_task_thread_tests PRIVATE

@@ -224,10 +224,23 @@ Build with `-DSTARLET_OVERLAY_DIR=<sbc-port-overlay checkout>`.
 
 ### Skipping frames
 
-A port that runs two game ticks per presented frame calls `aurora_starlet_skip_frame()` after `aurora_begin_frame` in the first
-tick. That frame is recorded but not drawn or presented. If it copies or reads the EFB, or fills a segment, it is drawn after all,
-because later frames may need the result. The log's `[starlet] rates:` line counts ticks, presented and skipped frames per second,
-and skipped frames that were drawn.
+A port that runs more game ticks than it presents frames calls `aurora_starlet_skip_frame()` after `aurora_begin_frame` in the
+tick to skip.
+
+**Without the decode thread** that frame is recorded but not drawn or presented. If it copies or reads the EFB, or fills a segment, it is
+drawn after all, because later frames may need the result.
+
+**With the decode thread** the port also calls `aurora_starlet_commands_complete()` in every tick, right before the frame's last
+`GXDrawDone`. A skipped frame then only keeps the GX state, palettes and textures up to date. Its draws and copies are dropped, under
+two conditions:
+
+- The last drawn frame made the same copies: address, size and format. Later frames then sample copies that are one frame older.
+- The frame has not drained before that call. A game may draw a picture once and copy it after a drain in the middle of the frame.
+
+Otherwise the frame costs as much as any other, so it is drawn and presented.
+
+The log's `[starlet] rates:` line counts ticks, presented and skipped frames per second, and skipped frames that were drawn.
+`lost_copies` counts dropped copies that no drawn frame had made. It must stay 0; otherwise the second call comes too early.
 
 ### Menu options
 

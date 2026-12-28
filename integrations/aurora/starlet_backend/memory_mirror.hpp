@@ -29,7 +29,8 @@ public:
     explicit MemoryMirror(Hash hash) : hash_(hash) {}
 
     void use_array(unsigned slot, const void* data, std::size_t size) {
-        bind(arrays_[slot % arrays_.size()], data, size, Kind::untracked);
+        // Indexed XF loads read the matrix and light arrays, draws the others.
+        bind(arrays_[slot % arrays_.size()], data, size, slot < 12 ? Kind::array : Kind::untracked);
     }
     void use_texture(unsigned map, const void* data, std::size_t size) {
         // An EFB copy's destination only names the copy: Dusklight copies to address 1.
@@ -42,7 +43,8 @@ public:
     void drop_copy_destination(const void* data) { copy_destinations_.erase(data); }
     bool copy_destination(const void* data) const { return copy_destinations_.count(data) != 0; }
 
-    void compare(const Stamp& stamp);
+    // draws: false leaves out the arrays only draws read.
+    void compare(const Stamp& stamp, bool draws = true);
     void commit();
 
     struct Range {
@@ -82,11 +84,12 @@ public:
     starlet::gx::UnreportedWrites unreported;
 
 private:
-    enum class Kind : std::uint8_t { texture, untracked };
+    enum class Kind : std::uint8_t { texture, array, untracked };
     static constexpr std::uint64_t check_period = 16, idle_drains = 1024;
     struct Use {
         std::size_t size;
         Kind kind;
+        bool array_only;
     };
     struct Binding {
         const void* data = nullptr;
@@ -138,10 +141,12 @@ inline void MemoryMirror::use(const void* data, std::size_t size, Kind kind) {
     if (!data || !size) {
         return;
     }
-    const auto [at, added] = uses_.try_emplace(static_cast<const std::uint8_t*>(data), Use{size, kind});
+    const auto [at, added] =
+        uses_.try_emplace(static_cast<const std::uint8_t*>(data), Use{size, kind, kind == Kind::array});
     if (!added) {
         at->second.size = std::max(at->second.size, size);
         at->second.kind = std::max(at->second.kind, kind);
+        at->second.array_only &= kind == Kind::array;
     }
 }
 
@@ -170,14 +175,18 @@ inline void MemoryMirror::keep(const Binding& binding, const Stamp& stamp) {
     }
 }
 
-inline void MemoryMirror::compare(const Stamp& stamp) {
-    for (const auto& binding : replaced_) keep(binding, stamp);
-    for (const auto& binding : arrays_) keep(binding, stamp);
+inline void MemoryMirror::compare(const Stamp& stamp, bool draws) {
+    for (const auto& binding : replaced_) {
+        if (draws || binding.kind != Kind::array) keep(binding, stamp);
+    }
+    for (const auto& binding : arrays_) {
+        if (draws || binding.kind != Kind::array) keep(binding, stamp);
+    }
     for (const auto& binding : textures_) keep(binding, stamp);
     replaced_.clear();
     ++drain_;
     for (const auto& [source, use] : uses_) {
-        compare(source, use, stamp);
+        if (draws || !use.array_only) compare(source, use, stamp);
     }
     uses_.clear();
 }

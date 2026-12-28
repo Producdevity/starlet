@@ -1323,3 +1323,41 @@ index f8ca1e3..3173aa3 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 82ae5ebf0131ea61b9afa4da0b5ad621439152a1 Mon Sep 17 00:00:00 2001
+From: Producdevity <y.gherbi.dev@gmail.com>
+Date: Tue, 29 Dec 2026 00:26:31 +0100
+Subject: [PATCH 12/12] Report the size and format of EFB copies to the Starlet
+ bridge
+
+---
+ lib/dolphin/gx/GXFrameBuffer.cpp             | 1 +
+ lib/starlet_stub/starlet_backend/backend.hpp | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
+index 83dde05..e24b33f 100644
+--- a/lib/dolphin/gx/GXFrameBuffer.cpp
++++ b/lib/dolphin/gx/GXFrameBuffer.cpp
+@@ -165,6 +165,7 @@ void GXSetTexCopySrc(u16 left, u16 top, u16 wd, u16 ht) {
+ void GXSetDispCopyDst(u16 wd, u16 ht) {}
+ 
+ void GXSetTexCopyDst(u16 wd, u16 ht, GXTexFmt fmt, GXBool mipmap) {
++  aurora::starlet_backend::use_copy_format(wd, ht, fmt, mipmap != GX_FALSE);
+   GX_WRITE_AURORA(GX_AURORA_LOAD_COPY_DST);
+   GX_WRITE_U32(wd);
+   GX_WRITE_U32(ht);
+diff --git a/lib/starlet_stub/starlet_backend/backend.hpp b/lib/starlet_stub/starlet_backend/backend.hpp
+index 3173aa3..3e4618d 100644
+--- a/lib/starlet_stub/starlet_backend/backend.hpp
++++ b/lib/starlet_stub/starlet_backend/backend.hpp
+@@ -23,6 +23,7 @@ inline const void* texture_data(const void* data, std::size_t) { return data; }
+ inline void use_array(unsigned, const void*, std::size_t) {}
+ inline void use_texture(unsigned, const void*, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
+ inline void use_palette(const void*, std::size_t) {}
++inline void use_copy_format(std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
+ inline void use_copy_destination(const void*) {}
+ inline void drop_copy_destination(const void*) {}
+ inline void note_pointer_write() {}
+-- 
+2.54.0 (Apple Git-157)
+

@@ -2,6 +2,7 @@
 
 #include "aurora_stream.hpp"
 #include "direct_limits.hpp"
+#include "frame_dropper.hpp"
 #include "host_memory.hpp"
 #include "issues.hpp"
 #include "memory_mirror.hpp"
@@ -99,6 +100,9 @@ public:
     DrawSink(starlet::gx::GlesRenderer& renderer, Failures& failures) : renderer_(renderer), failures_(failures) {}
     bool draw(const starlet::gx::State& state, const starlet::gx::Draw& draw,
               starlet::gx::MemoryReader& memory) override {
+        if (dropping) {
+            return true;
+        }
         try {
             renderer_.draw_direct(state, draw, memory, starlet::gx::TextureCmprModel::gx_candidate_v1);
             ++draws;
@@ -148,6 +152,7 @@ public:
     }
     AuroraStream* stream = nullptr;
     std::uint64_t draws = 0;
+    bool dropping = false;
 
 private:
     starlet::gx::GlesRenderer& renderer_;
@@ -264,7 +269,7 @@ struct MainReport {
     std::string unreported;
     bool pipelined = false;
     std::chrono::steady_clock::duration compare{}, wait{};
-    std::uint64_t compared_bytes = 0, copied_bytes = 0;
+    std::uint64_t compared_bytes = 0, copied_bytes = 0, lost_copies = 0;
 };
 
 struct Backend {
@@ -300,9 +305,13 @@ struct Backend {
         memory.set_snapshot_pool(texture_writes().pool(), TextureWrites::frames_bytes);
     }
 
-    void feed(const std::uint8_t* data, std::size_t size, bool begins_frame, bool skip) {
+    void feed(const std::uint8_t* data, std::size_t size, bool begins_frame, bool skip, bool drop = false) {
         if (begins_frame) {
-            clear_efb();
+            sink.dropping = drop;
+            stream.drop_efb_commands(drop);
+            if (!drop) {
+                clear_efb();
+            }
             if (skip) {
                 try {
                     renderer->skip_frame();
@@ -363,9 +372,10 @@ struct Backend {
             (d.resident_hits - last_direct.resident_hits) / n, (d.materialized - last_direct.materialized) / n);
         const auto shown = presented.load();
         Log.info(
-            "[starlet] rates: ticks={:.1f}/s presented={:.1f}/s skipped={:.1f}/s rendered_anyway={} dropped_records={}",
+            "[starlet] rates: ticks={:.1f}/s presented={:.1f}/s skipped={:.1f}/s rendered_anyway={} dropped_records={} "
+            "lost_copies={}",
             n / seconds, (shown - last_presented) / seconds, (skipped_frames - last_skipped_frames) / seconds,
-            r.skipped_frames_rendered, d.dropped_draws);
+            r.skipped_frames_rendered, d.dropped_draws, main.lost_copies);
         last_presented = shown;
         last_skipped_frames = skipped_frames;
         Log.info("[starlet] stream per frame: aurora={:.0f} decoder_feeds={:.0f} drains={:.1f}",
@@ -579,6 +589,7 @@ struct DecodePipeline {
     // Swapped with Aurora's FIFO buffer at each drain, so malloc's.
     std::uint8_t* spare_fifo = static_cast<std::uint8_t*>(std::malloc(fifo_capacity));
     std::uint32_t spare_capacity = fifo_capacity;
+    FrameDropper dropper;
     TaskThread thread{task_failed};
 };
 
@@ -644,12 +655,14 @@ void read_pointer_writes(DecodePipeline& p) {
     p.pointer_writes.clear();
 }
 
-void hand_over(Backend& b, DecodePipeline& p) {
+void hand_over(Backend& b, DecodePipeline& p, bool draws) {
     const auto start = std::chrono::steady_clock::now();
     read_pointer_writes(p);
-    p.mirror.compare([&b](const void* at, std::size_t bytes) {
-        return b.memory.in_arena(at, bytes) ? std::optional(b.memory.stamp(at, bytes)) : std::nullopt;
-    });
+    p.mirror.compare(
+        [&b](const void* at, std::size_t bytes) {
+            return b.memory.in_arena(at, bytes) ? std::optional(b.memory.stamp(at, bytes)) : std::nullopt;
+        },
+        draws);
     const auto compared = std::chrono::steady_clock::now();
     p.thread.wait_idle();
     p.compare += compared - start;
@@ -694,6 +707,7 @@ std::optional<MainReport> main_report(Backend& b) {
     if (const auto& p = pipeline()) {
         report.unreported += "; in mirrored textures: " + p->mirror.unreported.describe(4);
         report.pipelined = true;
+        report.lost_copies = p->dropper.lost_copies();
         report.compare = p->compare;
         report.wait = p->wait;
         report.compared_bytes = p->mirror.compared_bytes;
@@ -739,6 +753,8 @@ void process(const std::uint8_t* data, std::size_t size) {
         return;
     }
     std::vector<std::uint8_t> held;
+    const bool begins_frame = !b->frame_started;
+    bool skip = skip_requested.load(), drop = false;
 #if STARLET_AURORA_UPSTREAM
     if (auto& p = pipeline()) {
         if (p->pointer_writes.empty() && p->held.size() + size <= p->most_held && registers_only(data, size)) {
@@ -746,15 +762,19 @@ void process(const std::uint8_t* data, std::size_t size) {
             return;
         }
         held.swap(p->held);
-        hand_over(*b, *p);
+        drop = p->dropper.drain(begins_frame, skip);
+        if (begins_frame && skip && !drop) {
+            skip_requested = skip = false; // It costs a full frame, so show it.
+        }
+        hand_over(*b, *p, !drop);
     }
 #endif
-    const bool begins_frame = !std::exchange(b->frame_started, true), skip = skip_requested.load();
+    b->frame_started = true;
     run_after_feeds(*b, [=, held = std::move(held)] {
         if (!held.empty()) {
-            b->feed(held.data(), held.size(), begins_frame, skip);
+            b->feed(held.data(), held.size(), begins_frame, skip, drop);
         }
-        b->feed(data, size, begins_frame && held.empty(), skip);
+        b->feed(data, size, begins_frame && held.empty(), skip, drop);
     });
 #if STARLET_AURORA_UPSTREAM
     if (auto& p = pipeline(); p && p->verify) {
@@ -912,6 +932,9 @@ void end_frame() {
         run_after_feeds(*b, [b, held = std::exchange(p->held, {}), begins_frame = !fed, skipped] {
             b->feed(held.data(), held.size(), begins_frame, skipped);
         });
+    }
+    if (auto& p = pipeline()) {
+        p->dropper.end_frame();
     }
     const auto presentation = skipped ? Presentation{} : prepare_presentation();
     auto& g = gl_context();
@@ -1097,15 +1120,23 @@ void use_palette(const void* data, std::size_t size) {
     }
 }
 
+void use_copy_format(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
+    if (auto& p = pipeline()) {
+        p->dropper.copy_format(width, height, format, mips);
+    }
+}
+
 void use_copy_destination(const void* data) {
     if (auto& p = pipeline()) {
         p->mirror.use_copy_destination(data);
+        p->dropper.copy(data);
     }
 }
 
 void drop_copy_destination(const void* data) {
     if (auto& p = pipeline()) {
         p->mirror.drop_copy_destination(data);
+        p->dropper.destroy_copy(data);
     }
 }
 
@@ -1152,6 +1183,14 @@ extern "C" void aurora_starlet_skip_frame(void) {
     if (aurora::starlet_backend::enabled()) {
         aurora::starlet_backend::skip_requested = true;
     }
+}
+
+extern "C" void aurora_starlet_commands_complete(void) {
+#if STARLET_AURORA_UPSTREAM
+    if (auto& p = aurora::starlet_backend::pipeline()) {
+        p->dropper.commands_complete();
+    }
+#endif
 }
 
 extern "C" int aurora_starlet_overlay_option(const aurora_starlet_option* option) {
