@@ -37,6 +37,7 @@ For development, `STARLET_AUDIO_PROBE=<file.wav>` records what the device gets (
 
 - `update()`, on the thread that pumps SDL's events, opens and closes controllers and samples each slot. `state(slot)` returns the
   latest sample on any thread. A removed controller leaves its slot empty until another arrives.
+- `motor(slot, on)`, on any thread, starts or stops the controller's motor at the next `update()`, through SDL's rumble.
 - The log gets `Controller 1: <SDL mapping>`, `Controller 1: removed`, or
   `Controller: none of N joysticks has an SDL mapping: <GUID> <name>, ...`. That GUID is the one to use in a new mapping.
 - A `Gamepad` has SDL's 15 buttons by position (`south`, `east`, `west`, `north` are SDL's A, B, X, Y), raw stick axes with y down

@@ -208,7 +208,7 @@ private:
     std::uint32_t report_run_ = 0;
 
     std::uint8_t mode_ = kInButtons, leds_ = 0;
-    bool continuous_ = false, ir_ = false, speaker_ = false;
+    bool continuous_ = false, ir_ = false, speaker_ = false, motor_ = false;
     std::uint16_t last_buttons_ = 0xFFFF;
     std::uint32_t shake_phase_ = 0;
     std::array<std::uint8_t, 0x1700> eeprom_ = initial_eeprom();
@@ -732,6 +732,12 @@ private:
         input_report(r);
     }
 
+    void set_motor(bool on) {
+        if (on == motor_) return;
+        motor_ = on;
+        host().motor(0, on);
+    }
+
     void output_report(const std::uint8_t* p, std::uint32_t n) {
         const std::uint8_t id = p[0];
         const std::uint8_t* d = p + 1;
@@ -739,6 +745,7 @@ private:
         const std::uint32_t size = n - 1;
         if (!size && id != kOutStatusRequest) return;
         const bool wants_ack = size && (d[0] & 0x02);
+        if (size) set_motor(d[0] & 0x01);
         switch (id) {
         case kOutRumble: break;
         case kOutLeds:
@@ -863,6 +870,7 @@ private:
     void stop_reports() {
         reporting_ = false;
         ++report_run_;
+        set_motor(false);
     }
     void report_tick() {
         schedule_tick();

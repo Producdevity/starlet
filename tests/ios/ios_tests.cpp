@@ -40,6 +40,7 @@ public:
     std::vector<std::uint32_t> replies;
     std::vector<std::string> lines;
     ios::Remote pad;
+    std::vector<bool> motor_changes;
     unsigned writes = 0;
 
     std::uint8_t* memory(std::uint32_t physical, std::uint32_t size) override {
@@ -54,6 +55,7 @@ public:
         replies.push_back(request);
     }
     ios::Remote remote(int index) override { return index == 0 ? pad : ios::Remote{}; }
+    void motor(int, bool on) override { motor_changes.push_back(on); }
     void log(const char* line) override { lines.emplace_back(line); }
 
     bool step() {
@@ -406,7 +408,7 @@ private:
 
 std::uint16_t le16(const std::vector<std::uint8_t>& p, std::size_t at) { return std::uint16_t(p[at] | p[at + 1] << 8); }
 
-void accept_channel(Stack& stack, std::uint16_t psm, std::uint16_t ours) {
+std::uint16_t accept_channel(Stack& stack, std::uint16_t psm, std::uint16_t ours) {
     std::vector<std::uint8_t> p = stack.acl();
     check(p.size() >= 16 && le16(p, 6) == 1 && p[8] == 0x02 && le16(p, 12) == psm, "the remote opens a channel");
     const std::uint16_t theirs = le16(p, 14);
@@ -420,6 +422,7 @@ void accept_channel(Stack& stack, std::uint16_t psm, std::uint16_t ours) {
     p = stack.acl();
     check(p.size() >= 18 && p[8] == 0x05 && le16(p, 12) == ours && le16(p, 16) == 0,
           "the remote accepts our configuration");
+    return theirs;
 }
 
 void bluetooth() {
@@ -464,7 +467,7 @@ void bluetooth() {
     check(reject.size() >= 10 && reject[8] == 0x01 && reject[9] == 0x41, "a signal too short for its code is rejected");
 
     accept_channel(stack, 0x11, 0x0050);
-    accept_channel(stack, 0x13, 0x0051);
+    const std::uint16_t interrupt = accept_channel(stack, 0x13, 0x0051);
 
     host.pad = {true, ios::remote::kA | ios::remote::kTwo, false};
     std::vector<std::uint8_t> report = stack.acl();
@@ -474,6 +477,16 @@ void bluetooth() {
     host.pad.buttons = ios::remote::kUp;
     report = stack.acl();
     check(report[10] == 0x08 && report[11] == 0x00, "a new report when the buttons change");
+
+    host.motor_changes.clear();
+    stack.send(interrupt, {0xA2, 0x10, 0x01});
+    stack.send(interrupt, {0xA2, 0x11, 0x11});
+    check(host.motor_changes == std::vector<bool>{true}, "the motor starts once");
+    stack.send(interrupt, {0xA2, 0x11, 0x10});
+    check(host.motor_changes == std::vector<bool>{true, false}, "any output report sets the motor");
+    stack.send(interrupt, {0xA2, 0x10, 0x01});
+    stack.send_signal(0x06, 0x42, {std::uint8_t(interrupt), std::uint8_t(interrupt >> 8), 0x51, 0});
+    check(host.motor_changes == std::vector<bool>{true, false, true, false}, "the motor stops with the channel");
     call(2, fd, {});
 }
 

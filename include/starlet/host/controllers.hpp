@@ -22,6 +22,8 @@ public:
     void update();
     // Any thread.
     Gamepad state(unsigned slot) const;
+    // Any thread, for the next update(). Without a motor it does nothing.
+    void motor(unsigned slot, bool on);
     unsigned slots() const noexcept;
 
 private:

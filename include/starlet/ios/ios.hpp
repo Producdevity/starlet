@@ -46,6 +46,8 @@ public:
     // The port must deliver replies in order.
     virtual void reply(std::uint32_t request) = 0;
     virtual Remote remote(int) { return {}; }
+    // On changes.
+    virtual void motor(int /*remote*/, bool /*on*/) {}
     virtual void log(const char* line) = 0;
 };
 

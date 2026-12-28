@@ -365,6 +365,42 @@ using Detach = int (*)(int);
 using SetButton = int (*)(SDL_Joystick*, int, Uint8);
 using SetAxis = int (*)(SDL_Joystick*, int, Sint16);
 
+void motor() {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    SDL_version version;
+    SDL_GetVersion(&version);
+    if (version.patch >= 50) return; // sdl2-compat takes the Rumble callback's 0 for a failure.
+    std::vector<unsigned> strengths;
+    SDL_VirtualJoystickDesc virtual_pad{};
+    virtual_pad.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+    virtual_pad.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
+    virtual_pad.naxes = 6;
+    virtual_pad.nbuttons = 15;
+    virtual_pad.userdata = &strengths;
+    virtual_pad.Rumble = [](void* user, Uint16 low, Uint16 high) {
+        static_cast<std::vector<unsigned>*>(user)->push_back(unsigned(low) << 16 | high);
+        return 0;
+    };
+    Controllers pads;
+    const int index = SDL_JoystickAttachVirtualEx(&virtual_pad);
+    require(index >= 0 && SDL_IsGameController(index), "a virtual controller with a motor");
+    pads.update();
+    pads.motor(0, true);
+    require(strengths.empty(), "the motor waits for the update");
+    pads.update();
+    pads.update();
+    require(strengths == std::vector<unsigned>{0xFFFFFFFF}, "the motor starts once");
+    pads.motor(0, false);
+    pads.motor(1, true);
+    pads.update();
+    require(strengths == std::vector<unsigned>{0xFFFFFFFF, 0}, "the motor stops");
+    SDL_JoystickDetachVirtual(index);
+    pads.update();
+    pads.motor(0, true);
+    pads.update();
+#endif
+}
+
 // SDL 2.0.9's buttons and axes; newer headers count more buttons.
 constexpr int button_count = int(Input::dpad_right) + 1, axis_count = 6;
 
@@ -503,6 +539,7 @@ int controllers() {
     (void)third_index;
     std::printf("controllers: %sfirmware mappings, slots across hotplug\n",
                 unmapped ? "an unmapped joystick reported, " : "");
+    motor();
     return 0;
 }
 

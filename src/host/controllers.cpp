@@ -3,6 +3,7 @@
 #include <SDL.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
@@ -56,6 +57,8 @@ struct Controllers::Impl {
     std::array<SDL_GameController*, max_slots> open{};
     mutable std::mutex mutex;
     std::array<Gamepad, max_slots> latest{};
+    std::array<std::atomic<bool>, max_slots> motor{};
+    std::array<bool, max_slots> motor_on{};
     int reported_unmapped = -1;
 
     void say(const std::string& line) const {
@@ -106,15 +109,27 @@ struct Controllers::Impl {
         }
     }
 
+    void run_motors() {
+        for (unsigned slot = 0; slot < slots; ++slot) {
+            const bool on = motor[slot];
+            if (!open[slot] || on == motor_on[slot]) continue;
+            const Uint16 strength = on ? 0xFFFF : 0;
+            SDL_GameControllerRumble(open[slot], strength, strength, on ? 0xFFFF : 0);
+            motor_on[slot] = on;
+        }
+    }
+
     void update() {
         SDL_GameControllerUpdate();
         for (unsigned slot = 0; slot < slots; ++slot)
             if (open[slot] && !SDL_GameControllerGetAttached(open[slot])) {
                 SDL_GameControllerClose(open[slot]);
                 open[slot] = nullptr;
+                motor_on[slot] = false;
                 say("Controller " + std::to_string(slot + 1) + ": removed");
             }
         attach();
+        run_motors();
         bool any = false;
         std::array<Gamepad, max_slots> sampled{};
         for (unsigned slot = 0; slot < slots; ++slot)
@@ -149,6 +164,10 @@ Gamepad Controllers::state(unsigned slot) const {
     if (slot >= impl_->slots) return {};
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->latest[slot];
+}
+
+void Controllers::motor(unsigned slot, bool on) {
+    if (slot < impl_->slots) impl_->motor[slot] = on;
 }
 
 unsigned Controllers::slots() const noexcept { return impl_->slots; }
