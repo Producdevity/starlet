@@ -23,6 +23,8 @@ that one game needs belongs in that game's port. If you aren't sure, ask in an i
 
 ## Testing
 
+- Install [pre-commit](https://pre-commit.com) and run `pre-commit install` once. `pre-commit run --all-files` checks
+  the whole repository.
 - Run the tests: `cmake --build build && ctest --test-dir build`.
 - Test renderer and performance changes in a port on a handheld as well. Name the ports and the GPU driver (for example Mali r20p0 or
   Panfrost).
