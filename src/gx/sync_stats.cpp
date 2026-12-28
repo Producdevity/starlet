@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <time.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -21,11 +22,27 @@ struct Entry {
     unsigned long long count = 0;
     double ms = 0, max_ms = 0;
 };
+// The game's thread allocates what the GL thread frees, and its new may use the game's heap. Not host_allocation_scope:
+// it would link starlet::os and its global new into ports that use GX alone.
+template <class T> struct Malloc {
+    using value_type = T;
+    Malloc() = default;
+    template <class U> Malloc(const Malloc<U>&) {}
+    T* allocate(std::size_t count) {
+        if (void* p = std::malloc(count * sizeof(T))) return static_cast<T*>(p);
+        std::abort();
+    }
+    void deallocate(T* p, std::size_t) { std::free(p); }
+    template <class U> bool operator==(const Malloc<U>&) const { return true; }
+    template <class U> bool operator!=(const Malloc<U>&) const { return false; }
+};
+using Text = std::basic_string<char, std::char_traits<char>, Malloc<char>>;
+template <class Key, class Value> using Map = std::map<Key, Value, std::less<Key>, Malloc<std::pair<const Key, Value>>>;
 struct State {
     std::mutex mutex;
-    std::map<std::pair<std::string, std::string>, Entry> entries;
-    std::map<std::string, unsigned long long> counters;
-    std::map<std::string, std::string> states;
+    Map<std::pair<Text, Text>, Entry> entries;
+    Map<Text, unsigned long long> counters;
+    Map<Text, Text> states;
     long long last = 0;
     bool on = [] {
         const char* v = std::getenv("STARLET_GX_SYNC_STATS");
@@ -80,7 +97,7 @@ Task::~Task() {
     if (!start) return;
     const double wall = double(now_ns() - start) / 1e6, used = double(cpu_ns() - cpu) / 1e6;
     note(tag, wall);
-    std::string blocked = std::string(tag) + " blocked";
+    const Text blocked = Text(tag) + " blocked";
     auto& s = st();
     char name[32] = "?";
     pthread_getname_np(pthread_self(), name, sizeof name);
@@ -135,7 +152,7 @@ void state(const std::string& text) {
     auto& s = st();
     if (!s.on) return;
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.states[text.substr(0, text.find('='))] = text;
+    s.states[Text(text.data(), std::min(text.find('='), text.size()))] = text.c_str();
 }
 
 } // namespace starlet::gx::sync_stats
