@@ -13,8 +13,7 @@ cmake -S /starlet -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTARLET_GLES=O
 replay=/build/tools/replay/starlet-replay
 echo "built in $(( $(date +%s) - start )) s"
 
-# Every program the renderer generates outside draws, and the programs listed by the traces'
-# references (fast shading) and by the ports' shipped lists in /traces/programs.
+# Also the programs in the traces' references and in the ports' lists in /traces/programs.
 status=0
 shopt -s nullglob
 COLD=${COLD:-also}
@@ -102,10 +101,8 @@ for trace in /traces/*.trace /traces/*.trace.zst; do
   fi
 done
 
-# Cold-cache mode: each trace again and again on one renderer with the program builder on and an empty
-# program cache, until no draw waits for a program; the last pass is compared with the reference.
-# A profile is the unready-link and builder settings (default, waker, eager), plus "+half" for a program
-# list of every second program of the reference's list.
+# A profile names the unready-link and builder settings (default, waker, eager); "+half" adds a
+# program list of every second program of the reference's list.
 cold_job() { # trace name profile
   local trace=$1 name=$2 profile=$3 base=${3%+half} dir list=()
   dir=/out/$name/cold-$profile

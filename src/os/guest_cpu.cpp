@@ -31,8 +31,7 @@ namespace {
 
 constexpr int interrupt_priority = -1;
 constexpr int priority_slots = OS_PRIORITY_MAX + 2;  // Slot 0 is the interrupt thread.
-// Native frames are larger than the console's, and host library calls (stdio,
-// SDL, GL) run on guest stacks, so stacks get at least this much.
+// Native frames are larger than the console's, and stdio, SDL and GL run on guest stacks.
 constexpr std::size_t minimum_stack = std::size_t{1} << 20;
 
 struct Guest {
@@ -40,15 +39,15 @@ struct Guest {
     fiber::Context fiber;
     bool interrupts = true;  // MSR[EE] of this thread's context.
     bool interrupt_thread = false;
-    bool queued = false;      // In a ready slot.
-    bool killed = false;      // Cancelled while it held the CPU: it ends at its next switch.
-    bool detached = false;    // Ended detached: the context that frees its stack deletes it.
+    bool queued = false;
+    bool killed = false;    // Ends at its next switch.
+    bool detached = false;  // Deleted by the context that frees its stack.
     void* stack = nullptr;
     std::size_t stack_size = 0;
     void* (*entry)(void*) = nullptr;
-    int (*main)() = nullptr;  // The entry of run_main_thread's thread, instead of entry.
+    int (*main)() = nullptr;  // Runs instead of entry on the main thread.
     void* parameter = nullptr;
-    void* entry_frame = nullptr;  // fiber::call_entry's frame record on this thread's stack.
+    void* entry_frame = nullptr;  // From fiber::call_entry.
     char name[16] = {};
     int priority() const { return interrupt_thread ? interrupt_priority : os->priority; }
 };
@@ -56,7 +55,7 @@ struct Guest {
 std::mutex scheduler;
 Guest* running = nullptr;
 std::array<std::deque<Guest*>, priority_slots> ready;
-std::atomic<int> best_ready{priority_slots};  // Slot index of the best ready thread.
+std::atomic<int> best_ready{priority_slots};  // A slot index.
 std::deque<std::function<void()>> pending;
 std::condition_variable interrupt_raised;
 std::atomic<bool> pending_flag{false};
@@ -65,25 +64,32 @@ std::atomic<std::uint64_t> pending_since_ns{0};  // CLOCK_MONOTONIC; 0 while non
 std::unordered_map<OSThread*, Guest*> guests;
 int scheduler_disabled = 0;
 Guest interrupt_guest;
+struct WaitingSend {
+    OSMessageQueue* queue;
+    OSMessage message;
+};
+// In order. A handler cannot sleep until its queue has room.
+std::deque<WaitingSend> waiting_sends;
+constexpr std::size_t maximum_waiting_sends = 1024;
 OSThread* last_guest = nullptr;
-// OSSetSwitchThreadCallback: called as the CPU passes from one OS thread to another.
 OSSwitchThreadCallback switch_callback = nullptr;
 std::atomic<SwitchTrace> switch_trace{nullptr};
 
-// The guest CPU's host thread: its own context runs only while no guest thread is ready.
+// Runs only while no guest thread is ready.
 fiber::Context idle;
 std::atomic<pid_t> cpu_thread{0};
 std::condition_variable cpu_wake;
 bool cpu_waiting = false;
-bool cpu_stopped = false;  // The main thread ended.
+bool cpu_stopped = false;
 Guest* main_guest = nullptr;
 int main_result = 0;
-// A thread that ended and switched away from its stack, which the next context frees.
+// The next context frees its stack.
 Guest* exited = nullptr;
 
-// The guest thread running on this host thread (only the guest CPU's thread has one).
 thread_local Guest* self = nullptr;
 thread_local bool handling_in_place = false;
+// Set inside the switch callback: the thread switched from.
+thread_local OSThread* const* switch_from = nullptr;
 std::uint64_t run_cpu_start = 0;
 
 std::uint64_t thread_cpu_us() {
@@ -92,7 +98,6 @@ std::uint64_t thread_cpu_us() {
     return std::uint64_t(t.tv_sec) * 1000000u + std::uint64_t(t.tv_nsec) / 1000u;
 }
 
-std::atomic<bool> in_handler{false};
 
 std::uint64_t monotonic_ns() {
     timespec t{};
@@ -100,7 +105,6 @@ std::uint64_t monotonic_ns() {
     return std::uint64_t(t.tv_sec) * 1000000000u + std::uint64_t(t.tv_nsec);
 }
 
-// Takes the next pending handler, with the scheduler locked.
 std::function<void()> next_handler() {
     auto handler = std::move(pending.front());
     pending.pop_front();
@@ -112,7 +116,6 @@ std::function<void()> next_handler() {
 
 int slot(const Guest* g) { return g->priority() + 1; }
 
-// Diagnostics (set_switch_trace): h handed the CPU, g resumed, x released with its CPU time.
 void trace_dispatch(const Guest* g) {
     if (const auto trace = switch_trace.load(std::memory_order_relaxed)) trace('h', std::uint32_t(slot(g)));
 }
@@ -153,6 +156,12 @@ void dequeue(Guest* g) {
     update_best();
 }
 
+void report_switch(OSThread* from, OSThread* to) {
+    switch_from = &from;
+    switch_callback(from, to);
+    switch_from = nullptr;
+}
+
 Guest* take_next() {
     if (running) throw std::logic_error("dispatch with the CPU held");
     for (int i = 0; i < priority_slots; ++i) {
@@ -165,7 +174,11 @@ Guest* take_next() {
         trace_dispatch(next);
         if (!next->interrupt_thread) {
             next->os->state = OS_THREAD_STATE_RUNNING;
-            if (switch_callback && last_guest != next->os) switch_callback(last_guest, next->os);
+            // Two calls, as the console's SelectThread makes.
+            if (switch_callback && last_guest != next->os) {
+                if (last_guest) report_switch(last_guest, nullptr);
+                report_switch(nullptr, next->os);
+            }
             last_guest = next->os;
         }
         return next;
@@ -173,7 +186,6 @@ Guest* take_next() {
     return nullptr;
 }
 
-// Host threads (interrupts, wakeups) that find the CPU idle wake its host thread.
 void wake_cpu() {
     if (!running && cpu_waiting) cpu_wake.notify_one();
 }
@@ -184,8 +196,7 @@ void release_fiber(Guest* g) {
     g->stack = nullptr;
 }
 
-// Each context does this when it resumes, under the scheduler lock: the thread that ended and
-// switched here is off its stack now.
+// Called by each context as it resumes, when the ended thread is off its stack.
 void free_exited() {
     Guest* g = exited;
     if (!g) return;
@@ -194,9 +205,7 @@ void free_exited() {
     if (g->detached) delete g;
 }
 
-// Continues on to (the CPU thread's own context when null) and returns once this context is
-// switched to again. The lock is not held across the switch: a host thread may raise an interrupt
-// in between, which only queues it.
+// A null to means idle. The lock is not held across the switch: an interrupt raised in between is only queued.
 void transfer(fiber::Context& from, Guest* to, std::unique_lock<std::mutex>& lock) {
     lock.unlock();
     self = to;
@@ -205,7 +214,6 @@ void transfer(fiber::Context& from, Guest* to, std::unique_lock<std::mutex>& loc
     free_exited();
 }
 
-// The running thread g ended: its stack is freed by the next context.
 [[noreturn]] void end_current(Guest* g, std::unique_lock<std::mutex>& lock) {
     trace_release(g);
     running = nullptr;
@@ -219,8 +227,7 @@ void transfer(fiber::Context& from, Guest* to, std::unique_lock<std::mutex>& loc
     std::abort();
 }
 
-// Gives up the CPU (the caller has already queued or parked itself) and returns once this
-// thread is dispatched again.
+// The caller has already queued or parked itself.
 void switch_away(std::unique_lock<std::mutex>& lock) {
     Guest* g = self;
     if (g->killed) end_current(g, lock);
@@ -231,11 +238,9 @@ void switch_away(std::unique_lock<std::mutex>& lock) {
     trace_resume(g);
 }
 
-// Runs the pending interrupt handlers on the running thread, as the console's CPU takes an
-// interrupt on the thread it interrupts, instead of handing the CPU to the interrupt thread and back.
+// As the console's CPU does.
 void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     handling_in_place = true;
-    in_handler.store(true, std::memory_order_relaxed);
     const bool enabled = g->interrupts;
     while (!pending.empty()) {
         auto handler = next_handler();
@@ -249,12 +254,10 @@ void handle_in_place(Guest* g, std::unique_lock<std::mutex>& lock) {
     }
     dequeue(&interrupt_guest);
     g->interrupts = enabled;
-    in_handler.store(false, std::memory_order_relaxed);
     handling_in_place = false;
 }
 
-// Takes pending interrupts while this thread has interrupts enabled, then lets a
-// better thread run. A yield also gives way to equal priority.
+// A yield also gives way to equal priority.
 void reschedule(std::unique_lock<std::mutex>& lock, bool yield) {
     Guest* g = self;
     if (!g || running != g || g->interrupt_thread || handling_in_place) return;
@@ -299,14 +302,13 @@ Guest* guest_of(OSThread* thread) {
     return found == guests.end() ? nullptr : found->second;
 }
 
-// The interrupt thread runs the handlers raised while no guest thread held the CPU.
+// For handlers raised while no guest thread held the CPU.
 [[noreturn]] void interrupt_loop() {
-    host_allocation_scope host_;  // Scheduler containers must not take game memory.
+    host_allocation_scope host_;
     std::unique_lock<std::mutex> lock(scheduler);
     free_exited();
     trace_resume(&interrupt_guest);
     for (;;) {
-        in_handler.store(true, std::memory_order_relaxed);
         while (!pending.empty()) {
             auto handler = next_handler();
             interrupt_guest.interrupts = false;
@@ -314,7 +316,6 @@ Guest* guest_of(OSThread* thread) {
             handler();
             lock.lock();
         }
-        in_handler.store(false, std::memory_order_relaxed);
         trace_release(&interrupt_guest);
         running = nullptr;
         Guest* next = take_next();
@@ -332,7 +333,7 @@ Guest* guest_of(OSThread* thread) {
         free_exited();
         trace_resume(g);
     }
-    // Through call_entry, so the asynchronous interrupt signal finds where the thread's own frames end.
+    // call_entry marks the end of this thread's frames for asynchronous interrupts.
     const void* code = g->main ? reinterpret_cast<const void*>(g->main) : reinterpret_cast<const void*>(g->entry);
     const std::uintptr_t result = fiber::call_entry(code, g->parameter, &g->entry_frame);
     if (g->main) main_result = int(result);
@@ -349,8 +350,6 @@ void start_fiber(Guest* g, std::size_t requested) {
     g->fiber.sample_id = guest_sample_base + std::uint32_t(slot(g));
 }
 
-// The guest CPU's host thread: runs guest threads until the main thread ends, sleeping while none
-// is ready.
 void cpu_loop() {
     host_allocation_scope host_;
     std::unique_lock<std::mutex> lock(scheduler);
@@ -405,7 +404,6 @@ void require_guest(const char* call) {
     }
 }
 
-// OSSleepThread with the scheduler locked.
 void sleep_on(OSThreadQueue* queue, std::unique_lock<std::mutex>& lock) {
     Guest* g = self;
     if (g->interrupt_thread || handling_in_place) throw std::logic_error("an interrupt handler tried to sleep");
@@ -421,6 +419,20 @@ void wake_all(OSThreadQueue* queue) {
         thread->queue = nullptr;
         if (Guest* g = guest_of(thread)) make_ready(g);
     }
+}
+
+void put_message(OSMessageQueue* queue, OSMessage message) {
+    queue->msgArray[(queue->firstIndex + queue->usedCount) % queue->msgCount] = message;
+    ++queue->usedCount;
+}
+
+// Called when the queue has room for one message.
+void take_waiting_send(OSMessageQueue* queue) {
+    const auto found = std::find_if(waiting_sends.begin(), waiting_sends.end(),
+                                    [queue](const WaitingSend& send) { return send.queue == queue; });
+    if (found == waiting_sends.end()) return;
+    put_message(queue, found->message);
+    waiting_sends.erase(found);
 }
 
 void terminate(Guest* g, void* value) {
@@ -481,7 +493,6 @@ void wait_for_interrupt() {
 void checkpoint() {
     Guest* g = self;
     if (!g || g->interrupt_thread) return;
-    // reschedule() leaves the interrupt thread out while this thread has interrupts disabled.
     if (best_ready.load(std::memory_order_acquire) >= slot(g)) return;
     host_allocation_scope host_;
     std::unique_lock<std::mutex> lock(scheduler);
@@ -490,7 +501,7 @@ void checkpoint() {
 
 int run_main_thread(int (*entry)()) {
     name_thread(guest_cpu_thread_name);
-    install_signal_stack();  // A guest stack overflow still gets its crash report.
+    install_signal_stack();  // So a guest stack overflow is reported.
     {
         host_allocation_scope host_;
         std::lock_guard<std::mutex> lock(scheduler);
@@ -519,8 +530,7 @@ namespace async {
 
 const char* const nothing_pending = "no interrupt pending";
 
-// On the guest CPU thread, from a signal that interrupted its code: the code holds no scheduler
-// state unless Starlet's frames are on the stack, which the caller rules out before acting on this.
+// Reads scheduler state without the lock: the caller first rules out that Starlet's own code was interrupted.
 Interruptee interruptee() {
     Interruptee out;
     const Guest* g = self;
@@ -586,6 +596,7 @@ OSSwitchThreadCallback OSSetSwitchThreadCallback(OSSwitchThreadCallback callback
 }
 
 OSThread* OSGetCurrentThread() {
+    if (switch_from) return *switch_from;
     if (!self) return nullptr;
     if (self->interrupt_thread) return last_guest;
     return self->os;
@@ -640,12 +651,10 @@ BOOL OSCreateThread(OSThread* thread, OSThreadStartFunction func, void* param, v
     thread->linkActive.next = thread->linkActive.prev = nullptr;
     thread->stackBase = static_cast<u8*>(stack);
     thread->stackEnd = reinterpret_cast<u32*>(static_cast<u8*>(stack) - stackSize);
-    // The SDK marks the end of the game's stack; games check it for overflows. The thread itself
-    // runs on a larger native stack, so the game's stack memory only carries the mark.
+    // Games check this mark for overflows, although the thread runs on a larger native stack.
     if (stack && stackSize >= sizeof(u32)) *thread->stackEnd = OS_THREAD_STACK_MAGIC;
     thread->error = 0;
     thread->specific[0] = thread->specific[1] = nullptr;
-    host_allocation_scope host_;
     std::lock_guard<std::mutex> lock(scheduler);
     guests[thread] = g;
     start_fiber(g, stackSize);
@@ -672,8 +681,7 @@ void OSCancelThread(OSThread* thread) {
     }
     g->killed = true;
     terminate(g, nullptr);
-    // A thread that holds the CPU (a host thread cancelled it) ends at its next switch; any other
-    // never runs again.
+    // It ends at its next switch.
     if (g == running) return;
     release_fiber(g);
     if (thread->attr & OS_THREAD_ATTR_DETACH) delete g;
@@ -763,7 +771,6 @@ BOOL OSJoinThread(OSThread* thread, void** val) {
     if (val) *val = thread->val;
     thread->state = OS_THREAD_STATE_NULL;
     if (Guest* g = guest_of(thread)) {
-        // It ended (its stack is free) or was cancelled.
         guests.erase(thread);
         release_fiber(g);
         delete g;
@@ -899,6 +906,11 @@ void OSWaitCond(OSCond* cond, OSMutex* mutex) {
 void OSSignalCond(OSCond* cond) { OSWakeupThread(&cond->queue); }
 
 void OSInitMessageQueue(OSMessageQueue* queue, OSMessage* msgArray, s32 msgCount) {
+    host_allocation_scope host_;
+    std::lock_guard<std::mutex> lock(scheduler);
+    waiting_sends.erase(std::remove_if(waiting_sends.begin(), waiting_sends.end(),
+                                       [queue](const WaitingSend& send) { return send.queue == queue; }),
+                        waiting_sends.end());
     init_queue(&queue->queueSend);
     init_queue(&queue->queueReceive);
     queue->msgArray = msgArray;
@@ -913,10 +925,13 @@ BOOL OSSendMessage(OSMessageQueue* queue, OSMessage msg, s32 flags) {
     while (queue->msgCount <= queue->usedCount) {
         if (!(flags & OS_MESSAGE_BLOCK)) return FALSE;
         require_guest("OSSendMessage");
+        if (in_interrupt() && waiting_sends.size() < maximum_waiting_sends) {
+            waiting_sends.push_back({queue, msg});
+            return TRUE;
+        }
         sleep_on(&queue->queueSend, lock);
     }
-    queue->msgArray[(queue->firstIndex + queue->usedCount) % queue->msgCount] = msg;
-    ++queue->usedCount;
+    put_message(queue, msg);
     wake_all(&queue->queueReceive);
     reschedule(lock, false);
     return TRUE;
@@ -949,6 +964,7 @@ BOOL OSReceiveMessage(OSMessageQueue* queue, OSMessage* msgPtr, s32 flags) {
     if (msgPtr) *msgPtr = queue->msgArray[queue->firstIndex];
     queue->firstIndex = (queue->firstIndex + 1) % queue->msgCount;
     --queue->usedCount;
+    if (!waiting_sends.empty()) take_waiting_send(queue);
     wake_all(&queue->queueSend);
     reschedule(lock, false);
     return TRUE;

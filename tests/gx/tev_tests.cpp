@@ -95,7 +95,6 @@ void decode_capture_and_keys() {
     require(generate_tev_shader(changed, model).key != shader.key, "active equation included in key");
     changed = p; changed.stages[1].texture_map ^= 1;
     require(generate_tev_shader(changed, model).key != shader.key, "texture routing included in pipeline key");
-    // Same-bank masks update only selected bits, then material decode reads the retained bank.
     bp(d, 0xfe, 0xff); bp(d, 0xe4, 99);
     auto masked = capture_tev(d.state());
     require(masked.material->uniforms.konst[2] == TevColor{{99,6,7,8}} && masked.material->uniforms.registers[2] == TevSignedColor{{1,2,3,4}},
@@ -206,7 +205,6 @@ void comparisons_and_stage_order() {
         const bool alpha_pass=width==3?true:pass[0];
         require(result.registers[0][3]==(alpha_pass?0:-100),"alpha RGB compares use color operands; A8 uses alpha operands");
     }
-    // Same-stage color writes cannot alter alpha's color-input comparison.
     p=blank();p.stage_count=2;auto& a=p.stages[0];auto& b=p.stages[1];
     a.color.inputs[0]=TevColorInput::reg0_rgb;a.color.inputs[2]=TevColorInput::one;a.color.destination=TevRegister::reg0;
     a.alpha.inputs[2]=TevAlphaInput::konst;a.alpha.operation=TevOperation::r8_gt;
@@ -235,7 +233,7 @@ void alpha_tests_and_errors() {
     }
     p=blank();p.stage_count=0;require(evaluate_tev(p,{}, {},model).status.error==TevError::invalid_pipeline,"zero stage count");
     p.stage_count=17;require(!generate_tev_shader(p,model),"stage bound in generator");
-    // A last stage writing other registers still outputs its own results; PREV keeps its value.
+    // PREV keeps its value when the last stage writes other registers.
     p=blank();p.stages[0].color.inputs[3]=TevColorInput::reg1_rgb;p.stages[0].alpha.inputs[3]=TevAlphaInput::reg2;
     p.stages[0].color.destination=TevRegister::reg0;p.stages[0].alpha.destination=TevRegister::reg2;
     u={};u.registers[0]={{200,200,200,200}};u.registers[2]={{11,12,13,14}};u.registers[3]={{1,2,3,77}};
@@ -263,7 +261,7 @@ void alpha_tests_and_errors() {
 
 void z_texture_stages() {
     Memory memory;Sink sink;Decoder d(memory,sink);
-    bp(d,0x28,(1u<<6)|(7u<<7)); // Stage0 looks up map0/coord0 and reads no raster colour.
+    bp(d,0x28,(1u<<6)|(7u<<7)); // Stage0 looks up map0/coord0 and reads no raster color.
     bp(d,0xf4,0x123456);
     auto base=capture_tev(d.state());require(static_cast<bool>(base),"base capture");
     require(base.material->uniforms.z_texture_bias==0 && !tev_stage_samples(base.material->pipeline,0),"inactive Z texture: no bias, no lookup");
@@ -281,9 +279,9 @@ void z_texture_stages() {
     bp(d,0xf5,2);
     require(capture_tev(d.state()).material->pipeline.z_texture_type==0,"type of an inactive Z texture is ignored");
     for(unsigned word:{12u,4u|3u,8u|16u}) {bp(d,0xf5,word);require(!capture_tev(d.state()),"reserved Z-texture state");}
-    bp(d,0xf5,10);bp(d,0xc0,0x8fff8); // Stage0 colour D reads the texture.
+    bp(d,0xf5,10);bp(d,0xc0,0x8fff8); // Stage0 color D reads the texture.
     require(capture_tev(d.state()).status.message=="the Z texture occupies the last TEV stage's texture input","Z texel is no TEV input");
-    // Two stages: stage0 colours with its texture; the last stage's lookup is the Z texel.
+    // The last stage's lookup is the Z texel.
     bp(d,0x00,1u<<10);bp(d,0x28,(1u<<6)|(7u<<7)|(((1u<<6)|(7u<<7)|1u)<<12));bp(d,0xc2,0x8fff0);
     auto two=capture_tev(d.state());require(static_cast<bool>(two),two.status.message.c_str());
     require(tev_stage_samples(two.material->pipeline,0) && tev_stage_samples(two.material->pipeline,1) &&
@@ -340,8 +338,7 @@ void emit_cases(const std::filesystem::path& directory) {
     }
     manifest<<"]}\n";require(static_cast<bool>(manifest),"write fixture manifest");
 }
-// A stage reading its texture with the lookup disabled reads a constant: 255 with texture
-// coordinates enabled in BP genMode, 0 without.
+// 255 with texture coordinates enabled in BP genMode, 0 without.
 void disabled_lookup_constant() {
     Memory memory; Sink sink; Decoder d(memory, sink);
     bp(d, 0x00, 1); // One texgen, one stage.
@@ -373,7 +370,6 @@ void disabled_lookup_constant() {
             black_shader.functions.find("textures[0]") == std::string::npos, "generated TEV reads zero");
     require(black_shader.key != white_shader.key, "the constant is pipeline identity");
 
-    // Stages not reading their disabled lookup keep their keys and text.
     auto unused = blank(), unused_black = blank(); unused_black.disabled_texture = 0;
     const auto a = generate_tev_shader(unused, model), b = generate_tev_shader(unused_black, model);
     require(a && b && a.key == b.key && a.fragment == b.fragment, "an unread disabled lookup is no identity");

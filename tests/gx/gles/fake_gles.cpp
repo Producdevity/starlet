@@ -2,6 +2,7 @@
 #include <GLES3/gl32.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <set>
 #include <thread>
 #include <deque>
@@ -33,18 +34,20 @@ GLuint current_program=0;
 std::map<std::pair<GLuint,std::string>,GLint> uniform_locations;
 std::map<GLint,std::array<double,4>> uniform_values;
 GLenum error = GL_NO_ERROR;
-// Atomic: tests change it while the submission thread polls fences.
+// Tests change it while the submission thread polls fences.
 std::atomic<GLenum> wait_result{GL_ALREADY_SIGNALED};
-// Waits that time out before wait_result applies: a fence that signals late.
+// Waits that time out before wait_result applies.
 std::atomic<int> timeouts_before_signal{0};
 // Mapped pack buffers hold byte i % 251 instead of zeros.
 bool map_pattern = false;
-// With map_pattern, a read into client memory gets the same pattern as a mapped pack
-// buffer of read_pattern_row texels per row read from (0, 0).
+// GL refuses a read into a buffer that is still mapped.
+bool read_into_mapped = false;
+std::set<unsigned> mapped_packs;
+// With map_pattern, texels per row of the pattern that a read into client memory gets.
 int read_pattern_row = 0;
+GLenum read_attachment = 0;
 unsigned blits = 0;
 GLint draw_buffer_limit = 8;
-// The last glUniform2iv.
 std::vector<std::array<GLint, 2>> last_ivec2s;
 unsigned selections[16]{};
 GLuint next = 0, active = 0, bound[16]{}, samplers[16]{}, pack_buffer = 0, unpack_buffer = 0;
@@ -52,31 +55,30 @@ std::map<GLuint, unsigned char> first;
 std::map<GLenum, GLint> pixel;
 unsigned clears = 0;
 GLuint framebuffer = 0, read_framebuffer = 0;
-// glCopyTexSubImage2D calls; the last one's read framebuffer, destination texture and
-// x, y, width and height. The framebuffer the last glDrawArrays rendered into.
+// The last glCopyTexSubImage2D's read framebuffer, texture and rectangle, and the last glDrawArrays' framebuffer.
 unsigned texture_copies = 0;
-GLuint copy_source = 0, copy_texture = 0, array_framebuffer = 0;
+GLuint copy_source = 0, copy_texture = 0, array_framebuffer = 0, element_framebuffer = 0;
 std::array<GLint, 4> copy_rect{};
-// The texture bound to unit 3 at the last indexed draw.
+// Unit 3 at the last indexed draw.
 GLuint draw_texture = 0;
-// Each glDrawArrays: the texture bound to the active unit and the scissor box then.
+// Each glDrawArrays: the texture bound to the active unit, and the scissor box.
 std::vector<std::pair<GLuint, std::array<GLint, 4>>> array_draws;
 std::map<GLuint, GLuint> color_attachments;
 std::map<GLuint, GLuint> depth_attachments;
 unsigned uniform_ranges = 0, read_pixels = 0;
 std::thread::id read_thread;
 unsigned draws_at_read = 0;
-// Compute dispatches, and the last int and ivec4 uniforms: for texel stores the buffer
-// offset and source x, y, width and row stride, in texels.
+// A texel store's buffer offset, then source x, y, width and row stride, in texels.
 unsigned dispatches = 0;
 GLint last_int = 0;
 std::array<GLint, 4> last_ivec4{};
-// Instanced draws: count, last instance count, the binding-1 range and the uniform buffer's bytes.
+std::array<GLint, 3> last_ivec3{};
+// Of the last instanced draw.
 unsigned instanced_draws = 0, instance_count = 0;
 GLintptr instance_offset = 0;
 GLsizeiptr instance_size = 0;
 std::vector<unsigned char> uniform_bytes;
-// The last uniform buffer range bound at each index, and the last constant matrix indices.
+// Per index.
 std::map<GLuint, std::pair<GLintptr, GLsizeiptr>> uniform_bindings;
 std::array<GLuint, 4> matrix_latches{};
 GLint uniform_alignment = 0;
@@ -89,31 +91,29 @@ GLboolean binary_links = GL_TRUE, last_link = GL_TRUE, links = GL_TRUE;
 GLenum binary_format = 0x1234;
 std::vector<unsigned char> program_binary{1, 2, 3, 4, 5}, loaded_binary;
 unsigned retrievable_hints = 0;
+std::chrono::milliseconds link_time{0};
 const char* renderer_name = "private dispatch fixture";
-// Shader sources in compile order; depth state as last set.
+// In compile order.
 std::vector<std::string> shader_sources;
+std::set<GLuint> deleted_programs;
+std::vector<std::string> extensions;
 std::vector<GLenum> invalidated;
 // Per invalidated attachment: the framebuffer and the texture attached there.
 std::vector<GLuint> invalidated_framebuffers, invalidated_textures;
 unsigned scissored_clears = 0;
-// Colour attachments by framebuffer and attachment, each framebuffer's draw buffers, the textures
-// the last blit and the last glDrawArrays wrote (their draw framebuffer's draw buffers), and the
-// draw count at the last blit.
+// attached: by framebuffer and attachment. The targets are what the last blit and glDrawArrays wrote.
 std::map<std::pair<GLuint, GLenum>, GLuint> attached;
 std::map<GLuint, std::vector<GLenum>> draw_buffers;
 std::vector<GLuint> blit_targets, array_targets;
-// Each texture's swizzle as last set.
 std::map<GLuint, std::array<GLint, 4>> swizzles;
 unsigned draws_at_blit = 0;
 unsigned clears_at_blit = 0;
-// The last blit's read framebuffer, draw framebuffer and source rectangle (x0, y0, x1, y1).
+// The rectangle is x0, y0, x1, y1.
 GLuint blit_source = 0, blit_destination = 0;
 std::array<GLint, 4> blit_rect{};
-// The viewport and scissor box as last set.
 std::array<GLint, 4> viewport{}, scissor{};
-// The scissor box of the last scissored clear.
 std::array<GLint, 4> clear_scissor{};
-// Capabilities other than the depth test, for glIsEnabled.
+// Except the depth test.
 std::set<GLenum> enabled;
 std::vector<GLuint> written_targets() {
     const auto found = draw_buffers.find(framebuffer);
@@ -122,20 +122,20 @@ std::vector<GLuint> written_targets() {
     for (auto b : buffers) textures.push_back(attached[{framebuffer, b}]);
     return textures;
 }
-// Fences in creation order, and the fences glClientWaitSync waited for.
+// In creation order.
 std::vector<GLsync> fences, waited_fences;
+// Waited for on the GPU, by glWaitSync.
+std::vector<GLsync> server_waited_fences;
 GLenum depth_func = GL_LESS;
 std::array<GLboolean, 4> color_mask{{GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE}};
-// Draws that write only alpha: count, and at the last one the depth function, depth mask,
-// blending and constant alpha uniform.
+// Draws that write only alpha, and the state of the last one.
 unsigned alpha_only_draws = 0;
 GLenum alpha_only_depth_func = 0;
 GLboolean alpha_only_depth_mask = GL_TRUE;
 bool alpha_only_blend = false;
 std::array<double, 4> alpha_only_constant{};
 GLboolean depth_mask = GL_TRUE, depth_test = GL_FALSE;
-// While hold_readbacks is set, glReadPixels and glClientWaitSync wait for it to clear;
-// readback_held tells a test that one waits.
+// While set, glReadPixels and glClientWaitSync wait, and readback_held is true.
 std::atomic<bool> hold_readbacks{false}, readback_held{false};
 void hold_readback() {
     if (!hold_readbacks.load()) return;
@@ -173,15 +173,20 @@ void glBindBuffer(GLenum target, GLuint buffer) {
         fake::unpack_buffer = buffer;
 }
 void glBindBufferBase(GLenum target, GLuint index, GLuint buffer) {}
-void* glMapBufferRange(GLenum, GLintptr offset, GLsizeiptr length, GLbitfield) {
-    // Each mapping keeps its own bytes: renderers hold several snapshot buffers mapped at once.
+void* glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield) {
+    if (target == GL_PIXEL_PACK_BUFFER) fake::mapped_packs.insert(fake::pack_buffer);
+    // Renderers hold several mappings at once.
     static std::deque<std::vector<unsigned char>> mappings;
     auto& mapped = mappings.emplace_back(std::size_t(length), 0);
     if (fake::map_pattern) for (GLsizeiptr i = 0; i < length; ++i) mapped[i] = static_cast<unsigned char>((offset + i) % 251);
     return mapped.data();
 }
-GLboolean glUnmapBuffer(GLenum) { return GL_TRUE; }
+GLboolean glUnmapBuffer(GLenum target) {
+    if (target == GL_PIXEL_PACK_BUFFER) fake::mapped_packs.erase(fake::pack_buffer);
+    return GL_TRUE;
+}
 void glFlush() {}
+void glWaitSync(GLsync sync, GLbitfield, GLuint64) { fake::server_waited_fences.push_back(sync); }
 void glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
     ++fake::uniform_ranges;
     fake::uniform_bindings[index] = {offset, size};
@@ -235,6 +240,7 @@ void glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint
     fake::blit_source = fake::read_framebuffer; fake::blit_destination = fake::framebuffer;
     fake::blit_rect = {srcX0, srcY0, srcX1, srcY1};
 }
+void glReadBuffer(GLenum source) { fake::read_attachment = source - GL_COLOR_ATTACHMENT0; }
 void glDrawBuffers(GLsizei n, const GLenum* buffers) { fake::draw_buffers[fake::framebuffer].assign(buffers, buffers + n); }
 void glBufferSubData(GLenum, GLintptr, GLsizeiptr, const void*) {}
 void glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
@@ -279,9 +285,11 @@ void glColorMask(GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha
 void glCompileShader(GLuint shader) {}
 GLuint glCreateProgram(void) { return ++fake::next; }
 GLuint glCreateShader(GLenum type) { return ++fake::next; }
-void glDeleteBuffers(GLsizei n, const GLuint *buffers) { for (GLsizei i = 0; i < n; ++i) fake::buffers.erase(buffers[i]); }
+void glDeleteBuffers(GLsizei n, const GLuint *buffers) {
+    for (GLsizei i = 0; i < n; ++i) { fake::buffers.erase(buffers[i]); fake::mapped_packs.erase(buffers[i]); }
+}
 void glDeleteFramebuffers(GLsizei n, const GLuint *framebuffers) {}
-void glDeleteProgram(GLuint program) {}
+void glDeleteProgram(GLuint program) { fake::deleted_programs.insert(program); }
 void glDeleteRenderbuffers(GLsizei n, const GLuint *renderbuffers) {}
 void glDeleteShader(GLuint shader) {}
 void glDeleteSync(GLsync sync) {}
@@ -331,6 +339,7 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices
         if (location != fake::uniform_locations.end()) fake::alpha_only_constant = fake::uniform_values[location->second];
     }
     ++fake::draws;fake::submitted_index_count=count;
+    fake::element_framebuffer = fake::framebuffer;
     fake::draw_first = fake::first[fake::bound[3]];
     fake::draw_texture = fake::bound[3];
     fake::sampler_seen = fake::samplers[3];
@@ -399,6 +408,9 @@ void glGetIntegerv(GLenum pname, GLint *data) {
     case GL_MINOR_VERSION:
         *data = 1;
         break;
+    case GL_NUM_EXTENSIONS:
+        *data = static_cast<GLint>(fake::extensions.size());
+        break;
     case GL_MAX_DRAW_BUFFERS:
     case GL_MAX_COLOR_ATTACHMENTS:
         *data = fake::draw_buffer_limit;
@@ -451,7 +463,9 @@ void glProgramBinary(GLuint, GLenum format, const void *binary, GLsizei length) 
 }
 void glGetShaderInfoLog(GLuint shader, GLsizei bufSize, GLsizei *length, GLchar *infoLog) {}
 void glGetShaderiv(GLuint shader, GLenum pname, GLint *params) { *params = GL_TRUE; }
-const GLubyte *glGetStringi(GLenum,GLuint) { return nullptr; }
+const GLubyte *glGetStringi(GLenum name, GLuint index) {
+    return name == GL_EXTENSIONS && index < fake::extensions.size() ? reinterpret_cast<const GLubyte *>(fake::extensions[index].c_str()) : nullptr;
+}
 const GLubyte *glGetString(GLenum name) {
     if (name == GL_RENDERER) return reinterpret_cast<const GLubyte *>(fake::renderer_name);
     return reinterpret_cast<const GLubyte *>("OpenGL ES 3.1 private dispatch fixture");
@@ -466,7 +480,10 @@ GLint glGetUniformLocation(GLuint program, const GLchar *name) {
 }
 void glUniform4f(GLint l, GLfloat a, GLfloat b, GLfloat c, GLfloat d) { uniform(l,{a,b,c,d}); }
 void glUniform1f(GLint l, GLfloat a) { uniform(l,{a,0,0,0}); }
-void glLinkProgram(GLuint program) { fake::last_link = fake::links; }
+void glLinkProgram(GLuint program) {
+    std::this_thread::sleep_for(fake::link_time);
+    fake::last_link = fake::links;
+}
 void glPixelStorei(GLenum pname, GLint param) {
     if (pname == 0xffffffffu)
         fake::error = GL_INVALID_ENUM;
@@ -479,13 +496,15 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
     fake::read_thread = std::this_thread::get_id(); fake::draws_at_read = fake::draws;
     fake::pack_seen = fake::pixel[GL_PACK_SKIP_ROWS];
     fake::pack_pbo_seen = fake::pack_buffer;
+    if (fake::pack_buffer && fake::mapped_packs.count(fake::pack_buffer)) fake::read_into_mapped = true;
     fake::pack_required = transfer_bytes(width, height, true);
     if (fake::map_pattern && fake::read_pattern_row && !fake::pack_buffer && pixels)
         for (GLsizei row = 0; row < height; ++row)
             for (GLsizei column = 0; column < width; ++column)
                 for (int k = 0; k < 4; ++k)
                     static_cast<unsigned char*>(pixels)[(std::size_t(row) * width + column) * 4 + k] = static_cast<unsigned char>(
-                        ((std::size_t(y + row) * fake::read_pattern_row + std::size_t(x + column)) * 4 + k) % 251);
+                        ((std::size_t(y + row) * fake::read_pattern_row + fake::read_attachment * fake::read_pattern_row / 2 +
+                          std::size_t(x + column)) * 4 + k) % 251);
 }
 void glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, GLsizei height) {}
 void glSamplerParameteri(GLuint sampler, GLenum pname, GLint param) {}
@@ -522,7 +541,7 @@ void glUniform2fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsize
 void glUniform1fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i],0,0,0}); }
 void glUniform3fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i*3],v[i*3+1],v[i*3+2],0}); }
 void glUniform4fv(GLint location, GLsizei count, const GLfloat* v) { for (GLsizei i = 0; i < count; ++i) uniform(location + i,{v[i*4],v[i*4+1],v[i*4+2],v[i*4+3]}); }
-void glUniform3i(GLint location, GLint v0, GLint v1, GLint v2) { uniform(location,{double(v0),double(v1),double(v2),0}); }
+void glUniform3i(GLint location, GLint v0, GLint v1, GLint v2) { fake::last_ivec3={v0,v1,v2}; uniform(location,{double(v0),double(v1),double(v2),0}); }
 void glUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2) { uniform(location,{v0,v1,v2,0}); }
 void glUniform2iv(GLint, GLsizei count, const GLint* v) {
     fake::last_ivec2s.clear();
@@ -532,7 +551,7 @@ void glUniform2i(GLint location, GLint v0, GLint v1) { uniform(location,{double(
 void glUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3) { fake::last_ivec4={v0,v1,v2,v3}; uniform(location,{double(v0),double(v1),double(v2),double(v3)}); }
 void glDispatchCompute(GLuint x, GLuint y, GLuint) {
     ++fake::dispatches;
-    // Bytes up to the last texel a store writes, as glReadPixels reports them.
+    // Up to the last texel written, as glReadPixels reports them.
     const auto& r = fake::last_ivec4;
     if (x * 64 >= GLuint(r[2]))
         fake::pack_required = (std::size_t(fake::last_int) + (y - 1) * std::size_t(r[3]) + r[2]) * 4;

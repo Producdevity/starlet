@@ -1,5 +1,6 @@
 #include "draw_fixture.hpp"
 #include "starlet/gx/direct.hpp"
+#include "starlet/gx/fast_shader.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -278,6 +279,23 @@ void indirect_formats_and_lod() {
     }
 }
 
+void fast_indirect_offsets() {
+    std::mt19937 random(1);
+    bool same = true;
+    for (int exponent = -17; exponent <= 46; ++exponent) for (unsigned n = 0; n < 200; ++n) {
+        IndirectMatrix matrix;
+        for (auto& row : matrix.rows) row = {{int(random() % 2048) - 1024, int(random() % 2048) - 1024, int(random() % 2048) - 1024, exponent}};
+        const TevColor sample{0, std::uint8_t(random()), std::uint8_t(random()), std::uint8_t(random())};
+        const auto rows = fast_indirect_rows({matrix.rows[0], matrix.rows[1]});
+        std::array<std::int32_t, 2> offset{};
+        for (unsigned r = 0; r < 2; ++r) {
+            const int dot = rows[r][0] * (sample[3] - 128) + rows[r][1] * (sample[2] - 128) + rows[r][2] * (sample[1] - 128);
+            offset[r] = std::int32_t(std::uint32_t(dot >> rows[0][3]) * std::uint32_t(rows[1][3]) << 8) >> 8;
+        }
+        same = same && offset == evaluate_indirect_offset(matrix, sample, 7);
+    }
+    check(same, "the fast shader's shift and multiplier give the exact offset for every exponent");
+}
 void indirect_lookup_and_offsets() {
     IndirectMatrix matrix;
     matrix.rows = {{{{512,0,0,-2}},{{0,512,0,-2}}}};
@@ -320,7 +338,11 @@ void indirect_lookup_and_offsets() {
     check(shared && packet(shared).texture_mask==8 &&
           pipeline(plan_gles_draw(packet(shared))).fragment.find("indirectSample0=gxQuantize(texture(uGxTexture3")!=std::string::npos,
           "one map serves indirect and regular lookups and is captured once");
-    f.bp(0x27,1 | (7u<<3)); check(!f.capture(),"missing indirect coordinate rejected before source lookup");
+    f.bp(0x27,1); const auto first=f.capture(); const auto first_plan=plan_gles_draw(packet(first));
+    f.bp(0x27,1 | (7u<<3)); const auto absent=f.capture(); const auto absent_plan=plan_gles_draw(packet(absent));
+    check(packet(absent).indirect->lookups[0].coordinate==0 && pipeline(absent_plan).fragment==pipeline(first_plan).fragment &&
+          pipeline(absent_plan).indirect_scale==pipeline(first_plan).indirect_scale,
+          "an indirect coordinate no texgen makes reads coordinate 0");
     // A stage reading a disabled lookup gets no offset (undefined on the console); its wraps still apply.
     f.bp(0x27,1); f.bp(0,0x12); const auto disabled=f.capture();
     check(disabled && packet(disabled).indirect->lookup_mask==0 && packet(disabled).indirect->stages[0].matrix==0,
@@ -335,7 +357,6 @@ void indirect_lookup_and_offsets() {
     for (const auto extra : {128u,256u,7u<<13,7u<<16,1u<<20}) {
         f.bp(0x10,0x270|extra); check(!f.capture(),"unimplemented indirect effects fail explicitly");
     }
-    // Wrapping keeps the regular coordinate modulo 256..16 texels, or drops it (GX_ITW_0).
     f.bp(0x10,0x270|(6u<<13)|(1u<<16)); const auto wrapped=f.capture();
     check(wrapped && packet(wrapped).indirect->stages[0].wrap_s==6 && packet(wrapped).indirect->stages[0].wrap_t==1 &&
           pipeline(plan_gles_draw(packet(wrapped))).fragment.find("fixed0=(ivec2(0,(base0.y&32767))+offset0)")!=std::string::npos,
@@ -528,7 +549,8 @@ void direct_parity_cases() {
     { Fixture f; f.bp(0,0x10012); f.bp(0x10,0x270); f.bp(0x27,1);
       f.bp(6,0xc00200); f.bp(7,0xd00000); f.bp(8,0);
       f.bp(0x81,0); f.bp(0x85,0); f.bp(0x89,0x100c07); f.bp(0x95,0x8000>>5);
-      direct_parity(f, FramebufferFetch::none, "direct indirect"); }
+      direct_parity(f, FramebufferFetch::none, "direct indirect");
+      f.bp(0x27,1 | (7u<<3)); direct_parity(f, FramebufferFetch::none, "direct indirect without its coordinate"); }
     { Fixture f; f.bp(0,0x10012); f.bp(0x10,0x270); f.bp(0x27,3 | (1u<<3));
       f.bp(6,0xc00200); f.bp(7,0xd00000); f.bp(8,0);
       direct_parity(f, FramebufferFetch::none, "direct indirect sharing the regular map"); }
@@ -563,8 +585,6 @@ void fast_program_rebuild(Fixture& f, const char* name) {
         check(rebuilt && rebuilt.program->vertex == fast.program->vertex && rebuilt.program->fragment == fast.program->fragment, name);
     }
 }
-// A lit draw without normals lights with the latched normal; program lists record the latch
-// in the words, and a list entry must plan the same program the draw did.
 void latched_normal_program_rebuild() {
     Fixture f; f.xf(0x1009, 1); f.xf(0x100e, (1u << 1) | (1u << 2) | (2u << 7));
     const auto command = f.command();
@@ -616,8 +636,6 @@ void fast_program_rebuilds() {
     { Fixture f; f.bp(0xe2, 0x7ffu | (300u << 12)); fast_program_rebuild(f, "fast program with wide registers rebuilds"); }
     { Fixture f; f.bp(0xf1, 4u << 21); f.bp(0xe8, 1u << 10); fast_program_rebuild(f, "fast program with fog rebuilds"); }
     {
-        // Fog off with projection and range adjustment left set: they are not program identity,
-        // and the state plan accepts the program.
         Fixture plain, f; f.bp(0xf1, 1u << 20); f.bp(0xe8, 1u << 10);
         const auto command = f.command();
         std::vector<std::uint32_t> a, b;
@@ -638,8 +656,7 @@ void fast_program_rebuilds() {
     check(!direct_program_state(words, state, layout), "words without the fast flag are refused");
     latched_normal_program_rebuild();
 }
-// The default fixture's stage reads TEXC from map 3; with its lookup disabled the draw binds and
-// samples no texture and reads the constant.
+// The default fixture's stage reads TEXC from map 3.
 void disabled_lookup_draws() {
     for (const bool texgens : {true, false}) {
         Fixture f; f.bp(0x28, 0x0b);
@@ -717,7 +734,6 @@ void draw_register_groups() {
     check(!f.decoder.state().draw_registers().matches(original, false), "host texture extents reach state-plan keys");
 }
 void lazy_register_sync() {
-    // Keys read after every write against keys read after bursts: the same final registers give the same keys.
     Fixture eager, lazy;
     std::mt19937 random(0x1a2b);
     for (unsigned i = 0; i < 6000; ++i) {
@@ -738,9 +754,7 @@ void lazy_register_sync() {
     }
 }
 
-// Every BP and XF address, one write at a time, against the register words read back from the
-// decoder. Random writes can leave a mapping error unvisited; this walk visits each address and
-// compares both register images with a copy whose keys the same writes rebuilt in one flat pass.
+// Random writes can miss a register, so this visits every BP and XF address.
 void every_register_updates_its_keys() {
     Fixture stepped, flat;
     const auto layout = stepped.command().layout;
@@ -784,7 +798,7 @@ int main(int argc, char** argv) {
         direct_parity_cases();
         fast_program_rebuilds();
         disabled_lookup_draws();
-        clipped_texture_projection(); clip_disabled_draws(); offscreen_clip_disabled_draws(); clip_disabled_depth(); deferred_shader_source(); mipmap_lod_controls(); perspective_integration(); inactive_indirect_inputs(); indirect_formats_and_lod(); indirect_lookup_and_offsets(); rgb8_full_replacement(); rgb8_alpha_update(); rgba6_fetch_boundary(); depth_shader_order(); routing_ownership_and_keys(); automatic_repeat_coordinates(); shared_maps_and_dead_inputs(); rejection_and_limits();
+        clipped_texture_projection(); clip_disabled_draws(); offscreen_clip_disabled_draws(); clip_disabled_depth(); deferred_shader_source(); mipmap_lod_controls(); perspective_integration(); inactive_indirect_inputs(); indirect_formats_and_lod(); fast_indirect_offsets(); indirect_lookup_and_offsets(); rgb8_full_replacement(); rgb8_alpha_update(); rgba6_fetch_boundary(); depth_shader_order(); routing_ownership_and_keys(); automatic_repeat_coordinates(); shared_maps_and_dead_inputs(); rejection_and_limits();
         if (argc == 2) {
             Fixture f; const auto c = f.capture(); const auto p = plan_gles_draw(packet(c));
             std::ofstream(std::string(argv[1]) + ".vert") << pipeline(p).vertex;

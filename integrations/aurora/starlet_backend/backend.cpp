@@ -4,8 +4,11 @@
 #include "direct_limits.hpp"
 #include "host_memory.hpp"
 #include "issues.hpp"
+#include "memory_mirror.hpp"
+#include "named_memory.hpp"
 #include "overlay.hpp"
 #include "rmlui.hpp"
+#include "task_thread.hpp"
 #include "texture_writes.hpp"
 
 #include "aurora_host.hpp"
@@ -16,10 +19,12 @@
 #include <GLES3/gl31.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_video.h>
+#include <xxhash.h>
 #endif
 
 #include "starlet/gx/efb_clear.hpp"
 #include "starlet/gx/gles/renderer.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -29,26 +34,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <exception>
 #include <filesystem>
-#include <future>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace aurora::starlet_backend {
 namespace {
 Module Log("aurora::starlet");
 #if !STARLET_AURORA_UPSTREAM
-// Aurora's non-stencil UI passes can leave an invalid cached stencil enum pending.
-// Check at ownership boundaries so Starlet still diagnoses only its own GL calls.
+// Aurora's UI passes can leave a GL error pending, which Starlet's checks would report as Starlet's.
 void clear_aurora_errors() {
   static std::unordered_set<gl::GLenum> reported;
   for (unsigned i = 0; i < 16; ++i) {
@@ -61,10 +65,9 @@ void clear_aurora_errors() {
 }
 #endif
 
-// Microseconds the GL thread spent in Starlet's GL tasks.
 std::atomic<std::uint64_t> gl_task_us{0};
 
-// Counts failures by message, so a frame of rejected draws logs once per kind.
+// Logs each kind of failure once, however many draws a frame rejects.
 class Failures {
 public:
   void note(const char* what, const starlet::gx::State* state = nullptr) {
@@ -94,7 +97,6 @@ private:
 class DrawSink final : public starlet::gx::CommandSink {
 public:
   DrawSink(starlet::gx::GlesRenderer& renderer, Failures& failures) : renderer_(renderer), failures_(failures) {}
-  // Rejected draws are skipped and counted; the decoder keeps going.
   bool draw(const starlet::gx::State& state, const starlet::gx::Draw& draw, starlet::gx::MemoryReader& memory) override {
     try {
       renderer_.draw_direct(state, draw, memory, starlet::gx::TextureCmprModel::gx_candidate_v1);
@@ -132,6 +134,7 @@ public:
     }
     return true;
   }
+  bool observes_bp(std::uint8_t) const override { return false; }
   bool bp_write(const starlet::gx::State&, std::uint8_t, std::uint32_t) override { return true; }
   bool invalidate_vertices() override { return true; }
   bool host_command(const starlet::gx::State&, starlet::gx::ByteView input, std::size_t& consumed) override {
@@ -203,8 +206,7 @@ public:
     }
   }
 
-  // GXPeekZ, from the latest readback that has arrived: like Aurora's own renderer it answers one
-  // frame or more behind the request, so the game never waits for the GPU.
+  // From a readback at least one frame old, as in Aurora's own renderer, so the game never waits for the GPU.
   bool peek_depth(int x, int y, std::uint32_t& value) {
     try {
       promote_depth();
@@ -241,7 +243,6 @@ starlet::gx::Limits decoder_limits() {
 }
 
 std::string data_directory() {
-  // Compiled programs and the program list persist here between runs.
   std::filesystem::path path = g_config.cachePath ? g_config.cachePath : ".";
   path /= "starlet";
   std::error_code error;
@@ -254,6 +255,15 @@ TextureWrites& texture_writes() {
   return writes;
 }
 
+struct MainReport {
+  double seconds;
+  TextureWriteStats writes;
+  std::string unreported;
+  bool pipelined = false;
+  std::chrono::steady_clock::duration compare{}, wait{};
+  std::uint64_t compared_bytes = 0, copied_bytes = 0;
+};
+
 struct Backend {
   starlet::gx::EfbLayout efb;
   int frame_width; // The game's frame; the EFB is always 640 wide.
@@ -264,15 +274,14 @@ struct Backend {
   starlet::gx::Decoder decoder;
   Efb efb_target;
   AuroraStream stream;
-  bool frame_started = false;
-  // The frame in progress was marked with aurora_starlet_skip_frame.
-  bool skipping = false;
+  bool frame_started = false; // Main thread's.
   std::atomic<bool> drawn{false};
   std::atomic<bool> last_skipped{false};
   std::atomic<std::uint64_t> presented{0};
   std::uint64_t skipped_frames = 0, last_presented = 0, last_skipped_frames = 0;
   bool reported = false;
-  std::uint64_t frames = 0, feed_us = 0;
+  std::uint64_t frames = 0;
+  std::atomic<std::uint64_t> feed_us{0};
   starlet::gx::GlesDirectStats last_direct;
   std::uint64_t last_frames = 0, last_feed_us = 0, last_gl_us = 0, last_draws = 0;
   std::chrono::steady_clock::time_point last_report = std::chrono::steady_clock::now();
@@ -288,12 +297,32 @@ struct Backend {
   , stream(memory, decoder, efb_target) {
     sink.stream = &stream;
     memory.map_region(texture_writes().pool(), TextureWrites::pool_bytes);
-    memory.set_snapshot_pool(texture_writes().pool(), TextureWrites::frame_bytes);
+    memory.set_snapshot_pool(texture_writes().pool(), TextureWrites::frames_bytes);
   }
 
-  // Aurora's GXCopyDisp does not run; Aurora clears colour, alpha and depth to the copy-clear
-  // values when a frame begins, whatever the update masks, and the game relies on it. Nothing
-  // draws or reads the EFB's columns right of the frame, so the clear covers them too.
+  void feed(const std::uint8_t* data, std::size_t size, bool begins_frame, bool skip) {
+    if (begins_frame) {
+      clear_efb();
+      if (skip) {
+        try {
+          renderer->skip_frame();
+        } catch (const std::exception& e) {
+          failures.note(e.what());
+        }
+      }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    memory.begin_feed();
+    stream.feed(data, size);
+    feed_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    if (!stream.failure().empty() && !reported) {
+      Log.error("Starlet stopped following the GX stream: {}", stream.failure());
+      reported = true;
+    }
+  }
+
+  // Games rely on Aurora clearing colour, alpha and depth when a frame begins, whatever the update masks. The clear
+  // includes the unused EFB columns right of the frame.
   void clear_efb() {
     try {
       auto clear = starlet::gx::plan_copy_clear(decoder.state(), {0, 0, starlet::gx::EfbLayout::width, efb.height});
@@ -307,13 +336,9 @@ struct Backend {
   }
 
   StreamStats last_stream{};
-  void report() {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - last_report < std::chrono::seconds(5)) {
-      return;
-    }
-    const double seconds = std::chrono::duration<double>(now - last_report).count();
-    last_report = now;
+  MainReport last_main{};
+  void report(const MainReport& main) {
+    const double seconds = main.seconds;
     const auto& s = stream.stats();
     const auto r = renderer->stats();
     const auto& d = r.direct;
@@ -342,13 +367,22 @@ struct Backend {
     Log.info("[starlet] stream per frame: aurora={:.0f} decoder_feeds={:.0f} drains={:.1f}",
              (s.aurora_commands - last_stream.aurora_commands) / n, (s.decoder_feeds - last_stream.decoder_feeds) / n,
              (s.drains - last_stream.drains) / n);
+    if (main.pipelined) {
+      const auto ms = [n](auto spent) { return std::chrono::duration<double, std::milli>(spent).count() / n; };
+      Log.info("[starlet] decode thread per frame: compare_ms={:.1f} wait_ms={:.1f} compared_kb={:.0f} copied_kb={:.0f}",
+               ms(main.compare - last_main.compare), ms(main.wait - last_main.wait),
+               (main.compared_bytes - last_main.compared_bytes) / n / 1024,
+               (main.copied_bytes - last_main.copied_bytes) / n / 1024);
+    }
+    last_main = main;
     last_stream = s;
     last_direct = d; last_frames = frames; last_feed_us = feed_us; last_gl_us = gl_us; last_draws = sink.draws;
-    Log.info("[starlet] totals: frames={} rejected={} copies={} expanded={} ignored={} unmapped={} repaired={} "
+    Log.info("[starlet] totals: frames={} rejected={} copies={} expanded={} ignored={} unmapped={} "
              "failed_copies={} texture_snapshots={} ({} KB, {} overflows, {} notes, {} loads, {} kept) shaders={}{}",
-             frames, failures.total(), s.copies, s.expanded_draws, s.ignored, s.unmapped, s.repaired, s.failed_copies,
-             texture_writes().copies, texture_writes().copied_bytes / 1024, texture_writes().overflows,
-             texture_writes().notes, texture_writes().loads, texture_writes().hits, r.shader_compiles, failures.summary());
+             frames, failures.total(), s.copies, s.expanded_draws, s.ignored, s.unmapped, s.failed_copies,
+             main.writes.copies, main.writes.copied_bytes / 1024, main.writes.overflows, main.writes.notes,
+             main.writes.loads, main.writes.hits, r.shader_compiles, failures.summary());
+    Log.info("[starlet] unreported writes: {}; {}", renderer->unreported_writes().describe(8), main.unreported);
   }
 };
 
@@ -358,99 +392,16 @@ std::atomic<int> render_divisor{1};
 std::once_flag created;
 
 #if STARLET_AURORA_UPSTREAM
-// The thread that owns the GL context from initialize() on. SDL creates the context on the
-// main thread; the renderer, its submission work and the swap all run here, so Aurora's main
-// thread never issues a GL call.
-class GlThread {
-public:
-  bool start(SDL_Window* window, SDL_GLContext context) {
-    std::promise<bool> ready;
-    auto result = ready.get_future();
-    thread_ = std::thread([this, window, context, &ready] {
-      const bool bound = SDL_GL_MakeCurrent(window, context);
-      if (!bound) {
-        Log.error("Starlet could not bind the OpenGL ES context to its thread: {}", SDL_GetError());
-      }
-      ready.set_value(bound);
-      if (!bound) {
-        return;
-      }
-      loop();
-      SDL_GL_MakeCurrent(window, nullptr);
-    });
-    if (!result.get()) {
-      thread_.join();
-      return false;
-    }
-    return true;
-  }
-
-  // Runs task on the GL thread after the tasks posted before it.
-  void post(std::function<void()> task) {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      tasks_.push_back(std::move(task));
-    }
-    ready_.notify_one();
-  }
-
-  // post, and wait for it.
-  void run(std::function<void()> task) {
-    std::promise<void> done;
-    post([&] {
-      task();
-      done.set_value();
-    });
-    done.get_future().get();
-  }
-
-  void stop() {
-    if (!thread_.joinable()) {
-      return;
-    }
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stopping_ = true;
-    }
-    ready_.notify_one();
-    thread_.join();
-  }
-
-private:
-  void loop() {
-    for (;;) {
-      std::function<void()> task;
-      {
-        std::unique_lock<std::mutex> lock(mutex_);
-        ready_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
-        if (tasks_.empty()) {
-          return;
-        }
-        task = std::move(tasks_.front());
-        tasks_.pop_front();
-      }
-      try {
-        task();
-      } catch (const std::exception& e) {
-        Log.error("Starlet GL task failed: {}", e.what());
-      }
-    }
-  }
-
-  std::thread thread_;
-  std::mutex mutex_;
-  std::condition_variable ready_;
-  std::deque<std::function<void()>> tasks_;
-  bool stopping_ = false;
-};
+void task_failed(const char* message) { Log.error("Starlet task failed: {}", message); }
 
 struct GlContext {
   SDL_Window* window = nullptr;
   SDL_GLContext context = nullptr;
-  GlThread thread;
+  TaskThread thread{task_failed}; // Owns the context from initialize() on; the main thread issues no GL calls.
   std::mutex mutex;
   std::condition_variable idle;
-  unsigned presents_pending = 0; // Frames posted to the GL thread and not yet swapped.
+  unsigned presents_pending = 0; // Posted to the GL thread and not yet swapped.
+  unsigned overlapped_frames = 0; // Ended by the game with a decode thread and not yet swapped.
 };
 
 GlContext& gl_context() {
@@ -460,9 +411,8 @@ GlContext& gl_context() {
 
 void post_on_gl(std::function<void()> task) { gl_context().thread.post(std::move(task)); }
 void run_on_gl(std::function<void()> task) { gl_context().thread.run(std::move(task)); }
-// Main thread, before the first frame: builds the listed programs the cache lacks behind a
-// progress bar, then leaves the builder to programs no list names. On Mali, builds beside the
-// running game stall its GL thread for up to seconds each (R36S, Mali-G31 r13p0).
+// Main thread, before the first frame: builds the missing listed programs behind a progress bar. On Mali, builds beside
+// the running game stall its GL thread for up to seconds each (R36S, Mali-G31 r13p0).
 void prepare_programs(starlet::gx::GlesRenderer& renderer) {
   auto s = renderer.program_builder();
   while (s.running && !s.planned) {
@@ -474,7 +424,7 @@ void prepare_programs(starlet::gx::GlesRenderer& renderer) {
     Log.info("Preparing {} shaders", s.to_build);
     auto& g = gl_context();
     for (; s.running && !s.lists_done; s = renderer.program_builder()) {
-      // A quit stays queued for the game, which exits once the builder is in the background.
+      // A quit stays queued for the game.
       SDL_PumpEvents();
       if (SDL_HasEvent(SDL_EVENT_QUIT)) {
         break;
@@ -518,7 +468,7 @@ void run_on_gl(std::function<void()> task) {
 }
 #endif
 
-// The list a package ships beside the executable, then the one this device's runs add to.
+// The package's list beside the executable, then this device's own.
 std::vector<std::string> program_lists(const std::string& cache) {
   std::vector<std::string> lists;
   std::error_code error;
@@ -587,6 +537,152 @@ Backend* backend() {
   });
   return instance.load();
 }
+
+#if STARLET_AURORA_UPSTREAM
+// AURORA_STARLET_DECODE_THREAD (docs/Aurora-integration.md). The members belong to the main thread.
+struct DecodePipeline {
+  static constexpr std::uint32_t fifo_capacity = 64 * 1024;
+  static constexpr std::size_t most_held = 4096;
+
+  explicit DecodePipeline(bool verify) : verify(verify) {
+    thread.start([] { starlet::os::name_thread("starlet-decode"); return true; }, [] {});
+  }
+  ~DecodePipeline() {
+    thread.stop();
+    std::free(spare_fifo);
+  }
+
+  const bool verify;
+  MemoryMirror mirror{[](const void* data, std::size_t size) { return std::uint64_t{XXH3_64bits(data, size)}; }};
+  std::chrono::steady_clock::duration compare{}, wait{};
+  std::vector<std::uint32_t> pointer_writes; // FIFO offsets.
+  // Register writes kept for the next drain: Dusklight drains some between its game logic and its drawing, and waiting
+  // for the decoder there would end the overlap.
+  std::vector<std::uint8_t> held;
+  // Swapped with Aurora's FIFO buffer at each drain, so malloc's.
+  std::uint8_t* spare_fifo = static_cast<std::uint8_t*>(std::malloc(fifo_capacity));
+  std::uint32_t spare_capacity = fifo_capacity;
+  TaskThread thread{task_failed};
+};
+
+std::atomic<bool> decode_thread_on{false}; // For the disc's thread.
+
+std::unique_ptr<DecodePipeline>& pipeline() {
+  static std::unique_ptr<DecodePipeline> p = [] {
+    const char* value = std::getenv("AURORA_STARLET_DECODE_THREAD");
+    const bool on = enabled() && value && *value && *value != '0';
+    texture_writes().overlap_frames(on);
+    decode_thread_on = on;
+    return on ? std::make_unique<DecodePipeline>(std::strcmp(value, "verify") == 0) : nullptr;
+  }();
+  return p;
+}
+
+void stop_pipeline(Backend* b) {
+  auto& p = pipeline();
+  if (!p) {
+    return;
+  }
+  p->thread.stop();
+  if (b) {
+    b->renderer->adopt_thread();
+    b->memory.set_mirror(nullptr);
+  }
+  p.reset();
+  decode_thread_on = false;
+  texture_writes().overlap_frames(false);
+}
+
+// Null while a display list is recorded: what it names is read when it is called.
+DecodePipeline* recording_pipeline() { return gx::fifo::in_display_list() ? nullptr : pipeline().get(); }
+
+struct RecordUses {
+  void array(unsigned slot, const void* data, std::size_t size) { p.mirror.use_array(slot, data, size); }
+  void texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
+    p.mirror.use_texture(map, texture_writes().in_pool(data) ? nullptr : data, texture_bytes(width, height, format, mips));
+  }
+  void mipmaps(unsigned map, std::uint32_t width, std::uint32_t height, std::uint32_t format) {
+    texture(map, p.mirror.bound_texture(map), width, height, format, true);
+  }
+  void palette(const void* data, std::size_t size) {
+    // GX loads an arena's palettes in 32-byte lines.
+    const auto lines = (size + 31) / 32 * 32;
+    const auto* begin = static_cast<const std::uint8_t*>(data);
+    p.mirror.use_palette(data, begin >= MEM1Start && begin + lines <= MEM1End ? lines : size);
+  }
+  DecodePipeline& p;
+};
+
+// Reads the array commands behind note_pointer_write, before a later command names the same slots.
+void read_pointer_writes(DecodePipeline& p) {
+  const auto* fifo = gx::fifo::get_buffer_data();
+  for (const auto at : p.pointer_writes) {
+    const auto id = be16(fifo + at - 2);
+    if (fifo[at - 3] == GX_AURORA && id >= commands::arraybase && id <= (commands::arraybase | 0x0f)) {
+      visit_named_memory(id, fifo + at, RecordUses{p});
+    }
+  }
+  p.pointer_writes.clear();
+}
+
+void hand_over(Backend& b, DecodePipeline& p) {
+  const auto start = std::chrono::steady_clock::now();
+  read_pointer_writes(p);
+  p.mirror.compare([&b](const void* at, std::size_t bytes) {
+    return b.memory.in_arena(at, bytes) ? std::optional(b.memory.stamp(at, bytes)) : std::nullopt;
+  });
+  const auto compared = std::chrono::steady_clock::now();
+  p.thread.wait_idle();
+  p.compare += compared - start;
+  p.wait += std::chrono::steady_clock::now() - compared;
+  if (const auto miss = b.memory.mirror_miss(); miss.data) {
+    Log.warn("The GX stream reads {} bytes at {} that no hook reported: decoding on the game thread from now on",
+             miss.size, static_cast<const void*>(miss.data));
+    stop_pipeline(&b);
+    return;
+  }
+  b.memory.set_mirror(&p.mirror);
+  b.memory.verify_mirror(p.verify);
+  p.mirror.commit();
+  std::swap(gx::fifo::detail::sBufferData, p.spare_fifo);
+  std::swap(gx::fifo::detail::sBufferCapacity, p.spare_capacity);
+}
+#endif
+
+void run_after_feeds(Backend& b, std::function<void()> step) {
+#if STARLET_AURORA_UPSTREAM
+  if (auto& p = pipeline()) {
+    p->thread.post([&b, step = std::move(step)] {
+      b.renderer->adopt_thread();
+      step();
+    });
+    return;
+  }
+#endif
+  step();
+}
+
+std::optional<MainReport> main_report(Backend& b) {
+  const auto now = std::chrono::steady_clock::now();
+  const auto passed = now - b.last_report;
+  if (passed < std::chrono::seconds(5)) {
+    return std::nullopt;
+  }
+  b.last_report = now;
+  MainReport report{std::chrono::duration<double>(passed).count(), texture_writes(),
+                    "in kept textures: " + texture_writes().unreported.describe(4)};
+#if STARLET_AURORA_UPSTREAM
+  if (const auto& p = pipeline()) {
+    report.unreported += "; in mirrored textures: " + p->mirror.unreported.describe(4);
+    report.pipelined = true;
+    report.compare = p->compare;
+    report.wait = p->wait;
+    report.compared_bytes = p->mirror.compared_bytes;
+    report.copied_bytes = p->mirror.copied_bytes;
+  }
+#endif
+  return report;
+}
 } // namespace
 
 bool enabled() noexcept {
@@ -599,14 +695,23 @@ bool enabled() noexcept {
 
 bool peek_depth(std::uint16_t x, std::uint16_t y, std::uint32_t& value) {
   auto* b = instance.load();
-  return b && b->efb_target.peek_depth(x, y, value);
+  if (!b) {
+    return false;
+  }
+#if STARLET_AURORA_UPSTREAM
+  if (auto& p = pipeline()) {
+    p->thread.wait_idle();
+    b->renderer->adopt_thread();
+  }
+#endif
+  return b->efb_target.peek_depth(x, y, value);
 }
 
 void set_frame_buffer_scale(float scale) { render_divisor = scale == .5f ? 2 : 1; }
 
 std::uint64_t feed_microseconds() {
   auto* b = instance.load();
-  return b ? b->feed_us : 0;
+  return b ? b->feed_us.load() : 0;
 }
 
 void process(const std::uint8_t* data, std::size_t size) {
@@ -614,32 +719,33 @@ void process(const std::uint8_t* data, std::size_t size) {
   if (!b) {
     return;
   }
-  if (!b->frame_started) {
-    b->clear_efb();
-    b->frame_started = true;
-    if (skip_requested.load()) {
-      try {
-        b->renderer->skip_frame();
-        b->skipping = true;
-      } catch (const std::exception& e) {
-        b->failures.note(e.what());
-      }
+  std::vector<std::uint8_t> held;
+#if STARLET_AURORA_UPSTREAM
+  if (auto& p = pipeline()) {
+    if (p->pointer_writes.empty() && p->held.size() + size <= p->most_held && registers_only(data, size)) {
+      p->held.insert(p->held.end(), data, data + size);
+      return;
     }
+    held.swap(p->held);
+    hand_over(*b, *p);
   }
-  const auto start = std::chrono::steady_clock::now();
-  b->memory.begin_feed();
-  b->stream.feed(data, size);
-  b->feed_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
-  if (!b->stream.failure().empty() && !b->reported) {
-    Log.error("Starlet stopped following the GX stream: {}", b->stream.failure());
-    b->reported = true;
+#endif
+  const bool begins_frame = !std::exchange(b->frame_started, true), skip = skip_requested.load();
+  run_after_feeds(*b, [=, held = std::move(held)] {
+    if (!held.empty()) {
+      b->feed(held.data(), held.size(), begins_frame, skip);
+    }
+    b->feed(data, size, begins_frame && held.empty(), skip);
+  });
+#if STARLET_AURORA_UPSTREAM
+  if (auto& p = pipeline(); p && p->verify) {
+    p->thread.wait_idle();
   }
+#endif
 }
 
 #if STARLET_AURORA_UPSTREAM
 bool set_gl_attributes() {
-  // SDL needs these before the window exists. The EFB is the only depth and colour Starlet
-  // renders; the window's framebuffer only receives the presented frame.
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -666,7 +772,7 @@ bool initialize() {
     Log.error("Starlet could not create an OpenGL ES 3.1 context: {}", SDL_GetError());
     return false;
   }
-  // The game paces its own frames; the swap should not wait for the display unless asked to.
+  // The game paces its own frames.
   int interval = 0;
   if (const char* value = std::getenv("AURORA_STARLET_VSYNC"); value && *value) {
     interval = std::atoi(value);
@@ -674,11 +780,18 @@ bool initialize() {
   if (!SDL_GL_SetSwapInterval(interval)) {
     Log.warn("Starlet could not set swap interval {}: {}", interval, SDL_GetError());
   }
-  // One thread owns the context at a time: the GL thread takes it from here.
+  // The GL thread takes the context.
   if (!SDL_GL_MakeCurrent(g.window, nullptr)) {
     Log.warn("Starlet could not release the OpenGL ES context: {}", SDL_GetError());
   }
-  if (!g.thread.start(g.window, g.context)) {
+  const auto bind = [&g] {
+    const bool bound = SDL_GL_MakeCurrent(g.window, g.context);
+    if (!bound) {
+      Log.error("Starlet could not bind the OpenGL ES context to its thread: {}", SDL_GetError());
+    }
+    return bound;
+  };
+  if (!g.thread.start(bind, [&g] { SDL_GL_MakeCurrent(g.window, nullptr); })) {
     SDL_GL_DestroyContext(g.context);
     g.context = nullptr;
     return false;
@@ -693,22 +806,33 @@ bool initialize() {
   return true;
 }
 
-// Optional frame-capture hooks a game's bench tools may define.
+// Optional hooks of a game's bench tools.
 extern "C" __attribute__((weak)) unsigned aurora_bench_take_capture();
 extern "C" __attribute__((weak)) void aurora_bench_present(unsigned framebuffer, unsigned width, unsigned height,
                                                            unsigned tag);
 
-// Main thread: hands the finished frame to the GL thread, which draws it into the window's
-// framebuffer at 4:3 and swaps. At most two frames wait there, so the game cannot run ahead.
-static void present_frame(Backend& b) {
-  auto& g = gl_context();
-  if (!b.drawn) {
-    return;
-  }
+struct Presentation {
   int surface_width = 0, surface_height = 0;
-  if (!SDL_GetWindowSizeInPixels(g.window, &surface_width, &surface_height) || surface_width <= 0 || surface_height <= 0) {
+  std::shared_ptr<rmlui::Frame> ui;
+  unsigned capture = 0;
+};
+
+static Presentation prepare_presentation() {
+  Presentation p;
+  if (SDL_GetWindowSizeInPixels(gl_context().window, &p.surface_width, &p.surface_height) && p.surface_width > 0 &&
+      p.surface_height > 0) {
+    p.ui = rmlui::take_frame();
+    p.capture = aurora_bench_take_capture ? aurora_bench_take_capture() : 0;
+  }
+  return p;
+}
+
+static void present_frame(Backend& b, const Presentation& presentation) {
+  auto& g = gl_context();
+  if (!b.drawn || presentation.surface_width <= 0 || presentation.surface_height <= 0) {
     return;
   }
+  const int surface_width = presentation.surface_width, surface_height = presentation.surface_height;
   const double content_width = b.frame_width, content_height = b.efb.height;
   int width = surface_width;
   int height = std::min(surface_height, std::max(1, static_cast<int>(std::lround(width * content_height / content_width))));
@@ -721,9 +845,8 @@ static void present_frame(Backend& b) {
     g.idle.wait(lock, [&] { return g.presents_pending < 2; });
     ++g.presents_pending;
   }
-  std::shared_ptr<rmlui::Frame> ui = rmlui::take_frame();
-  const unsigned capture = aurora_bench_take_capture ? aurora_bench_take_capture() : 0;
-  g.thread.post([&b, &g, ui, capture, left, bottom, width, height, surface_width, surface_height] {
+  g.thread.post([&b, &g, ui = presentation.ui, capture = presentation.capture, left, bottom, width, height, surface_width,
+                 surface_height] {
     try {
       if (ui) rmlui::prepare(*ui);
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -761,35 +884,73 @@ void end_frame() {
   if (!b) {
     return;
   }
-  const bool skipped = std::exchange(b->skipping, false) || skip_requested.load();
-  skip_requested = false;
-  try {
-    b->renderer->end_frame();
-    if (!skipped) {
-      b->drawn = true;
-    }
-  } catch (const std::exception& e) {
-    b->failures.note(e.what());
-  }
-  b->last_skipped = skipped;
-  b->skipped_frames += skipped;
+  const bool skipped = skip_requested.exchange(false);
+  const bool fed = std::exchange(b->frame_started, false);
 #if STARLET_AURORA_UPSTREAM
-  if (!skipped) {
-    present_frame(*b);
+  if (auto& p = pipeline(); p && !p->held.empty()) {
+    run_after_feeds(*b, [b, held = std::exchange(p->held, {}), begins_frame = !fed, skipped] {
+      b->feed(held.data(), held.size(), begins_frame, skipped);
+    });
+  }
+  const auto presentation = skipped ? Presentation{} : prepare_presentation();
+  auto& g = gl_context();
+  const bool overlapped = pipeline() && !skipped;
+  if (overlapped) {
+    std::lock_guard<std::mutex> lock(g.mutex);
+    ++g.overlapped_frames;
+  }
+#endif
+  run_after_feeds(*b, [=, report = main_report(*b)] {
+    try {
+      b->renderer->end_frame();
+      if (!skipped) {
+        b->drawn = true;
+      }
+    } catch (const std::exception& e) {
+      b->failures.note(e.what());
+    }
+    b->last_skipped = skipped;
+    b->skipped_frames += skipped;
+#if STARLET_AURORA_UPSTREAM
+    if (!skipped) {
+      present_frame(*b, presentation);
+    }
+    if (overlapped) {
+      post_on_gl([] {
+        auto& g = gl_context();
+        {
+          std::lock_guard<std::mutex> lock(g.mutex);
+          --g.overlapped_frames;
+        }
+        g.idle.notify_all();
+      });
+    }
+#endif
+    ++b->frames;
+    issues::set_frame(b->frames);
+    if (report) {
+      b->report(*report);
+    }
+  });
+#if STARLET_AURORA_UPSTREAM
+  // The next drain waits for this frame. Wait here if no drain began one, or before its copies are dropped.
+  if (auto& p = pipeline(); p && (!fed || texture_writes().reset_pending())) {
+    p->thread.wait_idle();
+  }
+  // The game reads its input next: a third frame under way would only add delay.
+  if (overlapped) {
+    std::unique_lock<std::mutex> lock(g.mutex);
+    g.idle.wait(lock, [&] { return g.overlapped_frames < 2; });
   }
 #else
-  // Aurora's own passes this frame (UI, overlays) run after Starlet's work on the same
-  // context and must not trust their state shadow.
+  // Aurora's own passes follow on the same context and must not trust their state shadow.
   gfx::render_worker::enqueue_work([] {
     gl::reset_state_cache();
     gl::invalidate_texture_bindings();
   });
 #endif
+  b->memory.forget_snapshots();
   if (texture_writes().end_frame()) b->memory.note_write(texture_writes().kept_pool(), TextureWrites::kept_bytes);
-  b->frame_started = false;
-  ++b->frames;
-  issues::set_frame(b->frames);
-  b->report();
 }
 
 #if !STARLET_AURORA_UPSTREAM
@@ -825,6 +986,7 @@ bool present(std::uint32_t target, std::uint32_t surface_width, std::uint32_t su
 void shutdown() {
   auto* b = instance.exchange(nullptr);
 #if STARLET_AURORA_UPSTREAM
+  stop_pipeline(b);
   auto& g = gl_context();
   if (b) {
     try {
@@ -862,7 +1024,7 @@ void shutdown() {
 }
 
 #if STARLET_AURORA_UPSTREAM
-bool overlay_event(const SDL_Event& event) { return overlay::event(event); }
+bool overlay_event(SDL_Event& event) { return overlay::event(event); }
 #endif
 
 void note_write(const void* pointer, std::size_t size) {
@@ -877,10 +1039,68 @@ void note_write(const void* pointer, std::size_t size) {
 
 const void* texture_data(const void* data, std::size_t size) {
   auto* b = instance.load();
-  return b ? texture_writes().load(data, size, b->memory.copy_destination(data)) : data;
+  if (!b) {
+    return data;
+  }
+#if STARLET_AURORA_UPSTREAM
+  // The hooks report a copy before its first load, so no snapshot stands in for one.
+  if (const auto& p = pipeline()) {
+    return texture_writes().load(data, size, p->mirror.copy_destination(data));
+  }
+#endif
+  const void* bytes = texture_writes().load(data, size, b->memory.copy_destination(data));
+  if (bytes != data) {
+    b->memory.note_snapshot(bytes, data);
+  }
+  return bytes;
 }
 
+#if STARLET_AURORA_UPSTREAM
+void use_array(unsigned slot, const void* data, std::size_t size) {
+  if (auto* p = recording_pipeline()) {
+    read_pointer_writes(*p);
+    RecordUses{*p}.array(slot, data, size);
+  }
+}
+
+void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
+  if (auto* p = recording_pipeline()) {
+    RecordUses{*p}.texture(map, data, width, height, format, mips);
+  }
+}
+
+void use_palette(const void* data, std::size_t size) {
+  if (auto* p = recording_pipeline()) {
+    RecordUses{*p}.palette(data, size);
+  }
+}
+
+void use_copy_destination(const void* data) {
+  if (auto& p = pipeline()) {
+    p->mirror.use_copy_destination(data);
+  }
+}
+
+void drop_copy_destination(const void* data) {
+  if (auto& p = pipeline()) {
+    p->mirror.drop_copy_destination(data);
+  }
+}
+
+void note_pointer_write() {
+  if (auto* p = recording_pipeline(); p && gx::fifo::get_buffer_size() >= 3) {
+    p->pointer_writes.push_back(gx::fifo::get_buffer_size());
+  }
+}
+#endif
+
 void note_display_list(const void* data, std::size_t size) {
+#if STARLET_AURORA_UPSTREAM
+  if (auto* p = recording_pipeline()) {
+    read_pointer_writes(*p);
+    visit_display_list(static_cast<const std::uint8_t*>(data), size, RecordUses{*p});
+  }
+#endif
   auto* b = instance.load();
   if (!b || !size || !b->memory.in_arena(data, size)) {
     return;
@@ -897,6 +1117,14 @@ void note_display_list(const void* data, std::size_t size) {
 extern "C" void aurora_starlet_note_write(const void* pointer, unsigned size) {
   aurora::starlet_backend::note_write(pointer, size);
 }
+
+#if STARLET_AURORA_UPSTREAM
+extern "C" void aurora_starlet_note_loaded(const void* pointer, unsigned size) {
+  if (aurora::starlet_backend::decode_thread_on) {
+    aurora::starlet_backend::note_write(pointer, size);
+  }
+}
+#endif
 
 extern "C" void aurora_starlet_skip_frame(void) {
   if (aurora::starlet_backend::enabled()) {

@@ -40,7 +40,7 @@ enum VIXFBMode {
 
 using VIRetraceCallback = void (*)(u32 retraceCount);
 
-// Defined in starlet/sdk/gx.h, as the SDK's GXStruct.h defines it.
+// Defined in starlet/sdk/gx.h.
 struct GXRenderModeObj;
 
 } // namespace starlet::sdk

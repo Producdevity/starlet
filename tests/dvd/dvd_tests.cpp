@@ -76,11 +76,10 @@ int remove_entry(const char* path, const struct stat*, int, struct FTW*) { retur
 
 }
 
-// A caller that polls the drive status until it reports idle finds its block final and its
-// callback run: the drive stays busy until the completion interrupt has delivered.
+// The drive stays busy until the completion interrupt has run.
 int async_callbacks = 0;
 int async_reads() {
-    // Other interrupts (the game's retraces) wake a waiting status poll before the read's own.
+    // Other interrupts wake a waiting status poll before the read's own.
     static std::atomic<bool> stop{false};
     std::thread retraces([] {
         while (!stop) {
@@ -114,11 +113,9 @@ int main() {
     {
         const auto fst = table();
         std::ofstream(root + "/sys/fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
-        // The disc header: game GTST, maker 01, disc 0.
         std::vector<char> boot(0x440, 0);
         std::memcpy(boot.data(), "GTST01", 6);
         std::ofstream(root + "/sys/boot.bin", std::ios::binary).write(boot.data(), std::streamsize(boot.size()));
-        // The files, four bytes each as the table says.
         for (const char* dir : {"/files", "/files/dir", "/files/dir/Sub"}) mkdir((root + dir).c_str(), 0755);
         for (const char* file : {"/files/b.bin", "/files/dir/x.bin", "/files/dir/Sub/deep.bin", "/files/c.szs"})
             std::ofstream(root + file, std::ios::binary) << "data";
@@ -137,14 +134,13 @@ int main() {
     expect_entry("/dir", 2);
     expect_entry("/", 0);
     expect_entry("", 0);
-    // Every '/' restarts at the root: the game builds "dir//full/path" names.
+    // Games build "dir//full/path" names: an empty component restarts at the root.
     expect_entry("/dir//b.bin", 1);
     expect_entry("/dir/Sub///dir/x.bin", 3);
     expect_entry("/dir/../c.szs", 6);
     expect_entry("/dir/./x.bin", 3);
     expect_entry("/dir/sub/..", 2);
     expect_entry("/dir/.", 2);
-    // A component followed by '/' names a directory.
     expect_entry("/dir/x.bin/", -1);
     expect_entry("/b.bin/x", -1);
     expect_entry("/missing", -1);
@@ -164,7 +160,6 @@ int main() {
     char current[64];
     expect(DVDGetCurrentDir(current, sizeof current) && std::string(current) == "/dir", "DVDGetCurrentDir");
 
-    // Listings: a directory's entries in table order, its subdirectories skipped over.
     DVDDir listing;
     DVDDirEntry item;
     std::string seen;
@@ -188,6 +183,6 @@ int main() {
     nftw(root.c_str(), remove_entry, 16, FTW_DEPTH | FTW_PHYS);
     std::printf("%s\n", failures ? "dvd: failures" : "dvd: ok");
     std::fflush(stdout);
-    // The arena is game memory: returning would hand its storage to the game heap's delete.
+    // The arena is game memory: static destructors would return host allocations to it.
     std::_Exit(failures ? 1 : 0);
 }

@@ -1,6 +1,4 @@
-// GpuSetup::frame_ahead, or STARLET_GX_FRAME_AHEAD=1, reaches the renderer on the GPU thread before
-// it decodes a command; draw done, tokens and exact peeks still come after every command written
-// before them. Modes: "setup", "env" (run under STARLET_GX_FRAME_AHEAD=1) and "off".
+// Modes: "setup" (GpuSetup::frame_ahead), "env" (run under STARLET_GX_FRAME_AHEAD=1) and "off".
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"

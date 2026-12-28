@@ -1,9 +1,8 @@
 #ifndef STARLET_COMPAT_GX_FIFO_H
 #define STARLET_COMPAT_GX_FIFO_H
 
-/* The write-gather pipe at 0xCC008000. Writes append big-endian command bytes
- * to the current CPU FIFO target: a staging chunk the GPU thread decodes, or a
- * display list being recorded. */
+/* The write-gather pipe at 0xCC008000. Writes append big-endian command bytes to a staging chunk that the
+ * GPU thread decodes, or to a display list being recorded. */
 
 #include <stdint.h>
 #include <string.h>
@@ -28,7 +27,7 @@ typedef struct StarletGxStateCache {
 } StarletGxStateCache;
 extern StarletGxStateCache starlet_gx_state_cache;
 
-/* Lists and FIFO switches can change registers without going through SDK setters. */
+/* Lists and FIFO switches change registers without the SDK's setters. */
 static inline void starlet_gx_state_forget(StarletGxStateCache* cache)
 {
     if (++cache->generation == 0) {
@@ -54,7 +53,7 @@ static inline int starlet_gx_bp_keep(StarletGxStateCache* cache, uint32_t word, 
     }
     full = cache->full_mask;
     cache->full_mask = 1;
-    /* Only pure draw state; texture loads, cache operations and sync always emit. */
+    /* Texture loads, cache operations and sync always emit. */
     if (!(address == 0 || (address >= 6 && address <= 0x44 && address != 0x0f) || address == 0x59 ||
           address == 0x68 || (address >= 0xc0 && address < 0xfe))) return 1;
     if (address >= 0xe0 && address <= 0xe7) {
@@ -167,16 +166,15 @@ static inline int starlet_gx_indexed_draw_list(const StarletGxStateCache* cache,
 
 int starlet_gx_draw_list_keeps_state(const void* data, unsigned size);
 
-/* Arrays of 32-bit numbers the game fills natively for GXSetArray (not file
- * data): the GX converts them to canonical order while the registration lasts.
- * Release before the memory is reused. */
+/* An array of 32-bit numbers that the game fills natively for GXSetArray. Release before the memory is
+ * reused. */
 void starlet_gx_host_order_array(const void* base, unsigned long bytes);
 void starlet_gx_release_array(const void* base);
-/* With GpuSetup::arrays_host_order: an array that holds canonical big-endian GX bytes (retail
- * bytes the port does not convert). Release before the memory is reused. */
+/* With GpuSetup::arrays_host_order: an array that holds big-endian GX bytes. Release before the memory is
+ * reused. */
 void starlet_gx_big_endian_array(const void* base, unsigned long bytes);
 
-/* Makes room for bytes more bytes (submits the chunk, or flags list overflow). */
+/* Submits the chunk, or flags list overflow, when bytes do not fit. */
 void starlet_gx_reserve(unsigned bytes);
 
 static inline void starlet_gx_u8(uint8_t value)

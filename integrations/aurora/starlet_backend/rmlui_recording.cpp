@@ -23,7 +23,7 @@ void scale(Draw& draw, const std::array<float, 4>& tint) {
   for (int c = 0; c < 4; ++c) draw.tint[c] *= tint[c];
 }
 
-// The outermost layers that save a texture. RmlUi keeps the texture, so it must still render.
+// RmlUi keeps the saved textures, so the outermost layers that save one must still render.
 void keep_saved_layers(const std::vector<Command>& commands, std::vector<Command>& out) {
   for (std::size_t i = 0; i < commands.size(); ++i) {
     if (!std::holds_alternative<Push>(commands[i].op)) continue;
@@ -41,8 +41,7 @@ void keep_saved_layers(const std::vector<Command>& commands, std::vector<Command
     i = end;
   }
 }
-// Draws at layer 0, coloured by the composites' opacity and brightness; layers saved as textures
-// move into saved.
+// Draws at layer 0, coloured by the composites' opacity and brightness.
 std::vector<Command> flat(std::vector<Command>& commands, std::vector<SavedLayer>& saved) {
   std::vector<Command> out;
   std::vector<std::size_t> starts{0};
@@ -115,7 +114,7 @@ void Recording::publish() {
   dead_geometry_.clear();
   dead_textures_.clear();
   if (pending_) {
-    // The earlier frame was never presented; its saved layers and releases still have to reach the GL thread.
+    // The earlier frame was never presented, but the GL thread still needs its layers and releases.
     frame.prelude = std::move(pending_->prelude);
     Prelude kept{pending_->width, pending_->height, {}};
     keep_saved_layers(pending_->commands, kept.commands);
@@ -176,7 +175,7 @@ void Recording::composite(int source, int destination, bool replace, std::vector
   }
   auto& commands = frame_->commands;
   if (!effects_) {
-    // Scales every draw since the source layer started; the base layer's start is the frame's.
+    // Since the source layer started.
     const auto tint = tint_of(filters);
     if (tint == kNoTint) return;
     const std::size_t start = source > 0 && source <= depth_ ? starts_[source] : 0;
@@ -238,8 +237,7 @@ std::shared_ptr<MaskImage> Recording::save_mask() {
   return mask;
 }
 
-// Scaling the draws' colours gives the composited result exactly for brightness, and for opacity
-// when one draw is all the layer holds.
+// Scaling colours equals compositing for brightness, and for opacity when the layer holds one draw.
 bool Recording::foldable(int layer, const std::vector<Filter>& filters) const {
   const auto& commands = frame_->commands;
   std::size_t draws = 0;
@@ -268,8 +266,8 @@ void Recording::fold(int layer, const std::array<float, 4>& tint) {
   }
 }
 
-// A layer that reads nothing from the window or from textures saved in the window's pass, and
-// whose result goes only into the window or a saved texture or mask, renders before the window's pass.
+// Renders a layer before the window's pass when it reads nothing from it and its result goes only into the window, a
+// saved texture or a mask.
 void Recording::hoist(int layer) {
   auto& commands = frame_->commands;
   const std::size_t start = starts_[layer];

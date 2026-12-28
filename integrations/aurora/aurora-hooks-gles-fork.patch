@@ -122,6 +122,19 @@ index 86b5d16..2dea1ef 100644
        if (rmlTexture.id != 0) {
          webgpu::composite_ui_overlay(rmlTexture, rmlSampler, rmlOverlay);
        }
+diff --git a/lib/dolphin/gd/GDTexture.cpp b/lib/dolphin/gd/GDTexture.cpp
+index c3c1a6c..7fed545 100644
+--- a/lib/dolphin/gd/GDTexture.cpp
++++ b/lib/dolphin/gd/GDTexture.cpp
+@@ -16,7 +16,7 @@ void GDSetTexLookupMode(GXTexMapID id, GXTexWrapMode wrap_s,
+                         GXTexFilter mag_filt, f32 min_lod, f32 max_lod,
+                         f32 lod_bias, u8 bias_clamp, u8 do_edge_lod,
+                         GXAnisotropy max_aniso) {
+-    GDWriteBPCmd(BP_TEX_MODE0(wrap_s, wrap_t, mag_filt == TRUE, GD2HWFiltConv[min_filt], !do_edge_lod, (u8)(32.0f * lod_bias), max_aniso, bias_clamp, GDTexMode0Ids[id]));
++    GDWriteBPCmd(BP_TEX_MODE0(wrap_s, wrap_t, mag_filt == TRUE, GD2HWFiltConv[min_filt], !do_edge_lod, (u8)(int)(32.0f * lod_bias), max_aniso, bias_clamp, GDTexMode0Ids[id]));
+     GDWriteBPCmd(BP_TEX_MODE1((u8)(16.0f * min_lod), (u8)(16.0f * max_lod), GDTexMode1Ids[id]));
+ }
+ 
 diff --git a/lib/dolphin/gx/GXAurora.cpp b/lib/dolphin/gx/GXAurora.cpp
 index af3c4cb..a85be4d 100644
 --- a/lib/dolphin/gx/GXAurora.cpp
@@ -228,7 +241,7 @@ index eaabadb..82d6a21 100644
  void GXSetDispCopyGamma(GXGamma gamma) {}
  
 diff --git a/lib/dolphin/gx/GXTexture.cpp b/lib/dolphin/gx/GXTexture.cpp
-index 04f97f5..ce17ba0 100644
+index 04f97f5..5432ea5 100644
 --- a/lib/dolphin/gx/GXTexture.cpp
 +++ b/lib/dolphin/gx/GXTexture.cpp
 @@ -1,3 +1,4 @@
@@ -252,6 +265,24 @@ index 04f97f5..ce17ba0 100644
    GX_WRITE_U32(obj.width());
    GX_WRITE_U32(obj.height());
    GX_WRITE_U32(obj.format());
+@@ -120,7 +126,7 @@ void GXInitTexObjLOD(GXTexObj* obj_, GXTexFilter minFilt, GXTexFilter magFilt, f
+                      float lodBias, GXBool biasClamp, GXBool doEdgeLod, GXAnisotropy maxAniso) {
+   auto* obj = reinterpret_cast<GXTexObj_*>(obj_);
+   const float clampedBias = std::clamp(lodBias, -4.0f, 3.99f);
+-  const auto lbias = static_cast<u8>(32.0f * clampedBias);
++  const auto lbias = static_cast<u8>(static_cast<int>(32.0f * clampedBias));
+   SET_REG_FIELD(0, obj->mode0, 8, 9, lbias);
+   SET_REG_FIELD(0, obj->mode0, 1, 4, magFilt == GX_LINEAR ? 1 : 0);
+   SET_REG_FIELD(0, obj->mode0, 3, 5, GX2HWFiltConv[minFilt]);
+@@ -174,7 +180,7 @@ void GXInitTexObjMinLOD(GXTexObj* obj_, float minLod) {
+ void GXInitTexObjLODBias(GXTexObj* obj_, float lodBias) {
+   auto* obj = reinterpret_cast<GXTexObj_*>(obj_);
+   const float clampedBias = std::clamp(lodBias, -4.0f, 3.99f);
+-  const auto lbias = static_cast<u8>(32.0f * clampedBias);
++  const auto lbias = static_cast<u8>(static_cast<int>(32.0f * clampedBias));
+   SET_REG_FIELD(0, obj->mode0, 8, 9, lbias);
+ }
+ 
 diff --git a/lib/dolphin/gx/GXTransform.cpp b/lib/dolphin/gx/GXTransform.cpp
 index 5f97ad8..3c6d2ba 100644
 --- a/lib/dolphin/gx/GXTransform.cpp

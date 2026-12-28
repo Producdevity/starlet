@@ -49,7 +49,6 @@ void a_reported_write_replaces_the_copy() {
     const auto* second = writes.load(data.data(), data.size(), false);
     check(second != first && same(second, data), "a reported write is read at the next load");
     check(same(first, texture(4096, 3)), "the earlier copy keeps the bytes of its load");
-    // A write after the load leaves the loaded copy with the bytes the draw was recorded with.
     auto before = data;
     data[7] ^= 0x11;
     writes.note(data.data() + 7, 1);
@@ -58,12 +57,34 @@ void a_reported_write_replaces_the_copy() {
     check(same(writes.load(data.data(), data.size(), false), data), "the next load sees the write");
 }
 
+void overlapping_frames_keep_their_copies_apart() {
+    TextureWrites writes;
+    writes.overlap_frames(true);
+    // Too large for the kept copies, so each frame copies it.
+    auto data = texture(TextureWrites::frame_bytes - 64, 5);
+    auto filler = texture(TextureWrites::kept_bytes - 64, 6);
+    writes.note(filler.data(), filler.size());
+    writes.load(filler.data(), filler.size(), false);
+    writes.note(data.data(), data.size());
+    const auto* first = writes.load(data.data(), data.size(), false);
+    check(first != data.data() && writes.in_pool(first) && writes.reset_pending(), "the texture is copied for one frame");
+    const auto before = data;
+    writes.end_frame();
+    writes.note(filler.data(), filler.size());
+    writes.load(filler.data(), filler.size(), false);
+    data[9] ^= 0x55;
+    writes.note(data.data(), data.size());
+    const auto* second = writes.load(data.data(), data.size(), false);
+    check(second != first && same(second, data) && same(first, before), "the next frame leaves the copy alone");
+}
+
 void an_unreported_write_is_found_by_the_comparison() {
     TextureWrites writes;
     auto data = texture(4096, 4);
     writes.note(data.data(), data.size());
     writes.load(data.data(), data.size(), false);
     writes.end_frame();
+    check(writes.unreported.total(starlet::gx::WriteCheck::texture) == 0, "a reported write is not counted");
     data[2000] ^= 0x7f;
     bool seen = false;
     for (unsigned frame = 0; frame < 2 * TextureWrites::verify_period && !seen; ++frame) {
@@ -71,6 +92,9 @@ void an_unreported_write_is_found_by_the_comparison() {
         writes.end_frame();
     }
     check(seen, "bytes changed without a report are read within one verification period");
+    const auto found = writes.unreported.top(8);
+    check(found.size() == 1 && found[0].address == reinterpret_cast<std::uintptr_t>(data.data()) && found[0].bytes == 4096 && found[0].count == 1,
+          "the unreported write is counted once, with its range");
 }
 
 void neighbours_do_not_replace_a_copy() {
@@ -104,7 +128,7 @@ void a_texture_that_settles_is_kept_again() {
         writes.load(data.data(), data.size(), false);
         writes.end_frame();
     }
-    for (unsigned frame = 0; frame < TextureWrites::refresh_retry_period; ++frame) {
+    for (unsigned frame = 0; frame < TextureWrites::quiet_frames; ++frame) {
         check(same(writes.load(data.data(), data.size(), false), data), "a settled texture is read as written");
         writes.end_frame();
     }
@@ -114,6 +138,34 @@ void a_texture_that_settles_is_kept_again() {
         writes.end_frame();
     }
     check(writes.copies == copies, "a texture that is no longer rewritten is kept again");
+}
+
+void a_later_scene_at_the_same_address_is_kept() {
+    TextureWrites writes;
+    auto data = texture(4096, 8);
+    for (unsigned scene = 0; scene < 8; ++scene) {
+        const auto before = writes.copies;
+        data[scene] ^= 1;
+        writes.note(data.data(), data.size());
+        for (unsigned frame = 0; frame < 300; ++frame) {
+            if (frame == 2) writes.note(data.data(), data.size());
+            check(same(writes.load(data.data(), data.size(), false), data), "each scene reads its own bytes");
+            writes.end_frame();
+        }
+        check(writes.copies == before + 2, "each write is copied once, however many scenes came before");
+    }
+}
+
+void two_sizes_at_one_address_do_not_fill_the_pool() {
+    TextureWrites writes;
+    auto data = texture(1 << 20, 9);
+    writes.note(data.data(), data.size());
+    for (unsigned frame = 0; frame < 300; ++frame) {
+        for (const auto size : {data.size(), data.size() / 2})
+            check(!std::memcmp(writes.load(data.data(), size, false), data.data(), size), "both sizes read the texture's bytes");
+        check(!writes.end_frame(), "the kept copies are not replaced for ever");
+    }
+    check(writes.hits >= 280, "one of them is kept");
 }
 
 void a_full_pool_falls_back_to_frame_copies() {
@@ -138,10 +190,13 @@ int main() {
         unwritten_textures_are_read_in_place();
         written_textures_are_copied_once();
         a_reported_write_replaces_the_copy();
+        overlapping_frames_keep_their_copies_apart();
         an_unreported_write_is_found_by_the_comparison();
         neighbours_do_not_replace_a_copy();
         textures_rewritten_every_frame_stop_being_kept();
         a_texture_that_settles_is_kept_again();
+        a_later_scene_at_the_same_address_is_kept();
+        two_sizes_at_one_address_do_not_fill_the_pool();
         a_full_pool_falls_back_to_frame_copies();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

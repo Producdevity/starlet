@@ -21,7 +21,7 @@ struct Memory final : MemoryReader {
     std::map<std::uint32_t, std::uint64_t> generations;
     bool array_views = true;
     unsigned range_generation_calls_before_hook = 0;
-    std::function<void()> on_range_generation; // A writer running while a snapshot is taken.
+    std::function<void()> on_range_generation;
     std::uint64_t range_generation(const MemoryArrayView& view, std::uint32_t address, std::size_t size) override {
         if (on_range_generation && range_generation_calls_before_hook-- == 0) { auto hook = std::move(on_range_generation); on_range_generation = nullptr; hook(); }
         return MemoryReader::range_generation(view, address, size);
@@ -235,14 +235,12 @@ void randomized() {
     require(compared > 3000, "too few randomized layouts");
 }
 
-// Arrays native code wrote (Aurora's little-endian arrays) decode like their big-endian
-// copies in both vertex paths: numbers in host order at their own width, bytes as stored.
 void host_order_arrays() {
     const float positions[4][3] = {{1.5f, -2.0f, 3.25f}, {4, 5, 6}, {-7, 8.5f, 9}, {10, 11, -12.75f}};
     const std::uint8_t colors[4][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}, {13, 14, 15, 16}};
     for (const bool host : {false, true}) {
         Fixture f;
-        f.cp(0x50, (2u << 9) | (2u << 13));         // Position and colour 0 by 8-bit index.
+        f.cp(0x50, (2u << 9) | (2u << 13));         // Position and color 0 by 8-bit index.
         f.cp(0x70, 1u | (4u << 1) | (1u << 13) | (5u << 14)); // XYZ f32, RGBA8.
         f.cp(0xa0, 0x1000); f.cp(0xb0, 12); f.cp(0xa2, 0x2000); f.cp(0xb2, 4);
         std::vector<std::uint8_t> position_bytes(sizeof positions), color_bytes(sizeof colors);
@@ -270,7 +268,6 @@ void host_order_arrays() {
     }
 }
 
-// A merged draw converts to the records and indices of its runs converted one by one.
 void merged_runs() {
     Fixture f;
     // Indexed16 XYZ float positions, direct RGBA8 color.
@@ -403,6 +400,64 @@ void merged_tuple_updates() {
         f.cp(0xa0, pass & 1 ? 0x1000 : 0x2000);
     }
 }
+void indexed_float_records() {
+    Fixture f;
+    f.cp(0x50, (3u << 9) | (3u << 11)); f.cp(0x60, 3);
+    f.cp(0x70, 9u | (4u << 10) | (9u << 21));
+    for (unsigned array : {0, 1, 4}) {
+        const auto base = 0x1000 * (array + 1);
+        f.cp(0xa0 + array, base); f.cp(0xb0 + array, 16);
+        auto& bytes = f.memory.regions[base];
+        bytes.resize(32 + (array == 4 ? 8 : 12));
+        for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = i + array * 7;
+    }
+    Draw draw; draw.primitive = 0x90; draw.vertex_count = 3;
+    std::string error; require(f.decoder.state().vertex_layout(0, draw.layout, error), error);
+    std::uint8_t fifo[] = {0,1, 0,2, 0,0, 0,2, 0,0, 0,1, 0,0, 0,1, 0,2};
+    draw.vertices = {fifo, sizeof fifo};
+    for (auto base : {0, 0x1000, 0x2000, 0x5000}) {
+        if (base) f.memory.host_order[base] = true;
+        compare(f, draw, 7, "interleaved float records");
+        std::vector<std::uint8_t> vertices;
+        std::vector<std::uint32_t> indices;
+        std::array<float, 6> box;
+        const auto format = stream_format(draw.layout);
+        const auto result = append_stream_vertices(f.decoder.state(), draw, f.memory, format, vertices, indices, 0, nullptr, &box);
+        StreamGeometry cached;
+        require(result && cached.update(f.decoder.state(), draw, f.memory, format) &&
+                !std::memcmp(box.data(), cached.position_bounds().data(), sizeof box), "record and column bounds differ");
+    }
+    fifo[12] = fifo[13] = 255;
+    compare(f, draw, 7, "interleaved float records with a disabled position");
+    fifo[12] = fifo[13] = 0;
+    f.memory.regions[0x5000].pop_back();
+    compare(f, draw, 7, "interleaved float records with a truncated texcoord");
+}
+
+void indexed_float_bounds() {
+    for (bool wide : {false, true}) {
+        Fixture f;
+        f.cp(0x50, (wide ? 3u : 2u) << 9); f.cp(0x70, 9);
+        f.cp(0xa0, 0x1000); f.cp(0xb0, 12);
+        const float xyz[][3] = {{-0.f, NAN, 2}, {0.f, 4, 3}, {0.f, 1, -2}};
+        auto& bytes = f.memory.regions[0x1000];
+        bytes.resize(sizeof xyz);
+        std::memcpy(bytes.data(), xyz, sizeof xyz);
+        f.memory.host_order[0x1000] = true;
+        Draw draw; draw.primitive = 0x90; draw.vertex_count = 3;
+        std::string error; require(f.decoder.state().vertex_layout(0, draw.layout, error), error);
+        const std::uint8_t narrow[] = {0, 1, 2}, shorts[] = {0, 0, 0, 1, 0, 2};
+        draw.vertices = wide ? ByteView{shorts, sizeof shorts} : ByteView{narrow, sizeof narrow};
+        compare(f, draw, 0, "float bounds with signed zeros and NaNs");
+        bytes.pop_back();
+        std::vector<std::uint8_t> vertices;
+        std::vector<std::uint32_t> indices;
+        const auto result = append_stream_vertices(f.decoder.state(), draw, f.memory, stream_format(draw.layout), vertices, indices, 0);
+        require(result.error == VertexError::memory_read && vertices.empty() && indices.empty(),
+                "a short final float triple rolls back the whole column");
+    }
+}
+
 void cached_gather_bounds() {
     Fixture f; f.cp(0x50, 2u << 9); f.cp(0x70, 1u | (3u << 1));
     f.cp(0xa0, 0x1000); f.cp(0xb0, 6);
@@ -467,7 +522,6 @@ void write_during_conversion() {
     Fixture f; f.cp(0x50, 2u << 9); f.cp(0x70, 1u | (3u << 1));
     f.cp(0xa0, 0x1000); f.cp(0xb0, 6);
     f.memory.regions[0x1000] = std::vector<std::uint8_t>(18);
-    // Untracked writes: the generation stays 0.
     Draw draw; draw.primitive = 0x90; draw.vertex_count = 6;
     const std::uint8_t fifo[] = {0, 1, 2, 0, 1, 2};
     draw.vertices = {fifo, sizeof fifo};
@@ -482,14 +536,13 @@ void write_during_conversion() {
                                  cached.vertices().data() + cached.indices()[i] * format.stride, format.stride),
                     "a write after the conversion read the array is not served as converted data");
     };
-    // The writer runs after the first conversion read the array and before its snapshot.
+    // The writer runs between the first conversion and its snapshot.
     f.memory.on_range_generation = [&] { f.memory.regions[0x1000][1] = 7; };
     require(bool(cached.update(f.decoder.state(), draw, f.memory, format)), "cold update");
     require(!cached.settled(), "a snapshot newer than the conversion is not trusted");
     require(bool(cached.update(f.decoder.state(), draw, f.memory, format)), "refresh");
     fresh_equals_cached();
     require(cached.settled(), "a conversion over unchanged memory is trusted");
-    // The same race on an update that already knows the array's extent.
     f.memory.regions[0x1000][4] = 9;
     f.memory.range_generation_calls_before_hook = 2; // Past the change check and the earlier read.
     f.memory.on_range_generation = [&] { f.memory.regions[0x1000][3] = 5; };
@@ -510,6 +563,8 @@ int main() {
         changed_columns();
         merged_tuple_updates();
         large_merged_tuple_updates();
+        indexed_float_records();
+        indexed_float_bounds();
         cached_gather_bounds();
         write_during_conversion();
         merged_runs();

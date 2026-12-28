@@ -1,6 +1,5 @@
 #!/bin/sh
-# Fetches the Dolphin sources the DSP replayer builds against: the DSP core, Common headers and
-# the free DSP ROM. Usage: fetch_dolphin.sh DIR
+# Fetches the Dolphin sources and free DSP ROM that the DSP replayer needs. Usage: fetch_dolphin.sh DIR
 set -eu
 dir=${1:?usage: fetch_dolphin.sh DIR}
 commit=44f6a703cbf2c49cbb31264126afc28a0debd827

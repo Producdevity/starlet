@@ -1,4 +1,5 @@
 #include "fiber.hpp"
+#include "sanitizers.hpp"
 
 #include "starlet/os/host_allocation.hpp"
 
@@ -7,24 +8,16 @@
 #include <cerrno>
 #include <cstring>
 
-#if defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define STARLET_FIBER_TSAN 1
-#endif
-#endif
-#if defined(__SANITIZE_THREAD__)
-#define STARLET_FIBER_TSAN 1
-#endif
-#if STARLET_FIBER_TSAN
+#if STARLET_TSAN
 #include <sanitizer/tsan_interface.h>
 #endif
+#if STARLET_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
-// starlet_fiber_switch(void** save, void* load): pushes the callee-saved registers, stores the
-// stack pointer to *save, loads load and pops the registers saved there. starlet_fiber_start is
-// where a prepared context's first switch returns: it calls entry(argument) from the registers
-// prepare() stored, with no return address, so unwinders and frame-pointer walks end there.
-// starlet_fiber_call_entry(function, argument, frame) calls function(argument) from a frame record
-// whose address it stores to *frame; its callee's return address is starlet_fiber_entry_return.
+// starlet_fiber_switch(void** save, void* load) keeps the callee-saved registers on each stack. A prepared
+// context starts in starlet_fiber_start, which calls entry(argument) with no return address, so that
+// unwinders stop there.
 #if defined(__aarch64__)
 __asm__(
     ".text\n"
@@ -169,8 +162,7 @@ __asm__(
 #error "starlet::os fibers need a context switch for this architecture"
 #endif
 
-// Hidden: a reference to a local assembler symbol can resolve through a GOT entry that drops its
-// offset in its section (GCC with ld.bfd).
+// Hidden: GCC with ld.bfd can resolve a local assembler symbol through a GOT entry that loses its offset.
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_switch(void** save, void* load);
 extern "C" __attribute__((visibility("hidden"))) void starlet_fiber_start();
 extern "C" __attribute__((visibility("hidden"))) std::uintptr_t starlet_fiber_call_entry(const void* function, void* argument,
@@ -187,19 +179,23 @@ void* exception_globals() { return abi::__cxa_get_globals(); }
 }
 
 void adopt_current(Context& context) {
-#if STARLET_FIBER_TSAN
+#if STARLET_TSAN
     context.tsan = __tsan_get_current_fiber();
 #endif
     context.guest_allocation = allocating_for_guest();
 }
 
 void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void*), void* argument, const char* name) {
+#if STARLET_ASAN
+    // The ended thread's frames never returned.
+    __asan_unpoison_memory_region(stack, size);
+#endif
     auto top = (reinterpret_cast<std::uintptr_t>(stack) + size) & ~std::uintptr_t{15};
     auto entry_word = reinterpret_cast<std::uintptr_t>(entry);
     auto argument_word = reinterpret_cast<std::uintptr_t>(argument);
     auto start_word = reinterpret_cast<std::uintptr_t>(&starlet_fiber_start);
 #if defined(__aarch64__)
-    // x19..x28, x29, x30, d8..d15 as starlet_fiber_switch pops them.
+    // As starlet_fiber_switch pops them: x19..x28, x29, x30, d8..d15.
     auto* frame = reinterpret_cast<std::uintptr_t*>(top - 160);
     std::memset(frame, 0, 160);
     frame[0] = entry_word;      // x19
@@ -217,7 +213,7 @@ void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void
     context.error = 0;
     context.exceptions[0] = context.exceptions[1] = nullptr;
     context.guest_allocation = true;
-#if STARLET_FIBER_TSAN
+#if STARLET_TSAN
     context.tsan = __tsan_create_fiber(0);
     __tsan_set_fiber_name(context.tsan, name);
 #else
@@ -226,7 +222,7 @@ void prepare(Context& context, void* stack, std::size_t size, void (*entry)(void
 }
 
 void release(Context& context) {
-#if STARLET_FIBER_TSAN
+#if STARLET_TSAN
     if (context.tsan) __tsan_destroy_fiber(context.tsan);
 #endif
     context.tsan = nullptr;
@@ -242,7 +238,7 @@ void switch_to(Context& from, Context& to) {
     from.guest_allocation = allocating_for_guest();
     set_guest_allocation(to.guest_allocation);
     sample_id = to.sample_id;
-#if STARLET_FIBER_TSAN
+#if STARLET_TSAN
     __tsan_switch_to_fiber(to.tsan, 0);
 #endif
     starlet_fiber_switch(&from.sp, to.sp);

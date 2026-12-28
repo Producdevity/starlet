@@ -24,14 +24,14 @@ LinePointResult expand_lines_points(std::uint8_t primitive, const std::uint8_t* 
         e.w = setup.orthographic ? 1.0f : -e.z;
         return e;
     };
-    // Screen position in pixels relative to the viewport centre.
+    // In pixels from the viewport centre.
     const auto screen = [&](const Eye& e, float& x, float& y) {
         const float cx = p[0] * e.x + (setup.orthographic ? p[1] : p[1] * e.z);
         const float cy = p[2] * e.y + (setup.orthographic ? p[3] : p[3] * e.z);
         x = cx / e.w * setup.viewport_x;
         y = cy / e.w * setup.viewport_y;
     };
-    // Copies a record moved by (dx, dy) pixels, with the S and T offsets ds and dt (0 or 1).
+    // dx and dy are in pixels; ds and dt (0 or 1) select the S and T offsets.
     const auto emit = [&](std::uint32_t source, float dx, float dy, float ds, float dt) {
         const auto at = vertices.size();
         vertices.insert(vertices.end(), records + source * stride, records + (source + 1) * stride);

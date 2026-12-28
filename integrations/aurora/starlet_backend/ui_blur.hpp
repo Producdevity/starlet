@@ -1,6 +1,6 @@
 #pragma once
 
-// Gaussian blur parameters for RmlUi filters, following RmlUi's GL3 renderer.
+// Follows RmlUi's GL3 renderer.
 // Copyright (c) 2019-2026 The RmlUi Team, and contributors. MIT License, see rmlui_gl.cpp.
 
 #include <algorithm>
@@ -15,7 +15,7 @@ constexpr int kMaxLevels = 10;
 constexpr float kMaxPassSigma = 3.f;
 
 struct Parameters {
-  int levels = 0; // times the image is halved before the blur pass
+  int levels = 0; // how often the image is halved before the blur pass
   float sigma = 0.f;
 };
 
@@ -28,7 +28,7 @@ inline Parameters parameters(float sigma) {
   return p;
 }
 
-// Weights of the centre texel and each side, normalised to sum to one over both sides.
+// The centre texel's and each side's. They sum to one over both sides.
 inline std::array<float, kWeights> weights(float sigma) {
   std::array<float, kWeights> w{};
   float sum = 0.f;

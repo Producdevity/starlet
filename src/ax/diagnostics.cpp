@@ -44,7 +44,7 @@ u64 byte_address(u32 address, u16 format) {
 }
 
 struct Record {
-    std::uint64_t clock = 0;  // the frame (at 32 kHz) the voice started on
+    std::uint64_t clock = 0;  // in 32 kHz frames
     double seconds = 0;
     int index = 0;
     std::uint32_t flags = 0;
@@ -62,10 +62,10 @@ struct State {
     RateLimiter severe{8, frames_per_second};
     RateLimiter info{3, frames_per_second};
     unsigned severe_lines = 0, info_lines = 0;
-    // The counters of the second in progress, and the totals.
+    // This second, then in total.
     std::uint64_t sat_main = 0, sat_a = 0, sat_b = 0, past_end = 0;
     std::uint64_t total_sat_main = 0, total_sat_a = 0, total_sat_b = 0, total_past_end = 0, starts = 0;
-    // The output counters as last seen and at the start of the second in progress.
+    // Now, and at the start of this second.
     OutputTotals output, output_second;
     unsigned clips = 0;
     std::string directory;
@@ -114,7 +114,7 @@ std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes) {
     if (byte_address(loop, format) >= memory_bytes || byte_address(end, format) >= memory_bytes ||
         byte_address(current, format) >= memory_bytes)
         flags |= address_range;
-    if (((format >> 2) & 3) == 0) {  // ADPCM decoding
+    if (((format >> 2) & 3) == 0) {  // ADPCM
         if (pb.adpcm.pred_scale > 0x7F || (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale > 0x7F)) flags |= adpcm_predictor;
         if ((pb.adpcm.pred_scale & 0xF) > 12) flags |= adpcm_scale;
         if (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale == 0 && pb.adpcmLoop.loop_yn1 == 0 && pb.adpcmLoop.loop_yn2 == 0)
@@ -219,7 +219,6 @@ bool write_wav(const std::string& path, const s16* interleaved, std::size_t fram
     put16(16);
     ok = ok && std::fwrite("data", 1, 4, file) == 4;
     put32(std::uint32_t(data_bytes));
-    // Little-endian samples whatever the host is.
     for (std::size_t i = 0; ok && i < frames * channels;) {
         unsigned char block[4096];
         std::size_t n = 0;
@@ -243,8 +242,7 @@ void reset() {
         global.store(s);
         return;
     }
-    // Re-initialisation keeps the clip window and the directory: the game's AXQuit/AXInit between
-    // scenes does not clear what happened just before.
+    // Games call AXQuit and AXInit between scenes, so the clip ring stays.
     std::lock_guard<std::mutex> lock(s->mutex);
     std::memset(s->last_flags, 0, sizeof s->last_flags);
 }

@@ -1,4 +1,5 @@
 #include "starlet/gx/texture.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -23,12 +24,11 @@ bool indexed(TextureFormat f) {
     return f == TextureFormat::ci4 || f == TextureFormat::ci8 || f == TextureFormat::ci14x2;
 }
 bool power_of_two(unsigned n) { return (n & (n - 1)) == 0; }
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>((unsigned{p[0]} << 8) | p[1]); }
 std::uint8_t e4(unsigned n) { return static_cast<std::uint8_t>(n * 17); }
 std::uint8_t e5(unsigned n) { return static_cast<std::uint8_t>((n << 3) | (n >> 2)); }
 std::uint8_t e6(unsigned n) { return static_cast<std::uint8_t>((n << 2) | (n >> 4)); }
 Color rgb565(unsigned n) { return {e5(n >> 11), e6((n >> 5) & 63), e5(n & 31), 255}; }
-// Both encodings are computed and selected, so tile decodes vectorize.
+// Computing both encodings and selecting one lets tile decoding vectorize.
 Color rgb5a3(unsigned n) {
     const unsigned a = (n >> 12) & 7;
     const bool opaque = (n & 0x8000) != 0;
@@ -79,7 +79,7 @@ Color direct_color(TextureFormat format, const std::uint8_t* tile, unsigned n) {
     case TextureFormat::rgb565: return rgb565(be16(tile + n * 2));
     case TextureFormat::rgb5a3: return rgb5a3(be16(tile + n * 2));
     case TextureFormat::rgba8: return {tile[n*2+1],tile[32+n*2],tile[33+n*2],tile[n*2]};
-    default: return {}; // CMPR and indexed formats are decoded by their own walks.
+    default: return {};
     }
 }
 template<class F> void walk(const TextureLevel& level, Tile tile, const std::uint8_t* source, F visit) {
@@ -95,7 +95,7 @@ template<class F> void walk(const TextureLevel& level, Tile tile, const std::uin
         }
     }
 }
-// Writes texel(tile bytes, index in tile, x, y) for every texel of a level; TW x TH texels per TB-byte tile.
+// texel(tile bytes, index in the tile, x, y); a tile is TW x TH texels in TB bytes.
 template<unsigned TW, unsigned TH, unsigned TB, class F> void decode_level(TextureLevel& level, const std::uint8_t* source, F texel) {
     const unsigned width = level.width, height = level.height;
     const std::uint8_t* tile = source + level.source_offset;
@@ -105,7 +105,7 @@ template<unsigned TW, unsigned TH, unsigned TB, class F> void decode_level(Textu
         for (unsigned bx = 0; bx < width; bx += TW, tile += TB) {
             std::uint8_t* out = rgba + (std::size_t{by} * width + bx) * 4;
             if (rows == TH && width - bx >= TW) {
-                // A whole tile into a buffer, then rows out: this form vectorizes.
+                // The buffer lets the decoding vectorize.
                 std::array<Color, TW * TH> texels;
                 for (unsigned i = 0; i < TW * TH; ++i) texels[i] = texel(tile, i, i % TW, i / TW);
                 for (unsigned y = 0; y < TH; ++y, out += std::size_t{width} * 4) std::memcpy(out, texels.data() + y * TW, TW * 4);

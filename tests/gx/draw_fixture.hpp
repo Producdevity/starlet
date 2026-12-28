@@ -92,7 +92,7 @@ struct Fixture {
             std::fill_n(vertices.data()+i*32+12, 4, 255);
         }
     }
-    // The viewport and scissor of a rectangle in the rows below a 456-row frame.
+    // In the rows below a 456-row frame.
     void strip_area(int x, int y, int width, int height) {
         const float viewport[] = {width / 2.0f, -height / 2.0f, 16777216, 342 + x + width / 2.0f, 798 + y + height / 2.0f, 16777216};
         for (unsigned i = 0; i < 6; ++i) f(0x101a + i, viewport[i]);

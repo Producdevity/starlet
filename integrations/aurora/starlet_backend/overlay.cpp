@@ -53,7 +53,7 @@ void register_options() {
     std::lock_guard queue_lock(g_queue_lock);
     queued.swap(g_queue);
   }
-  // The overlay keeps the descriptor's context pointer for the life of the process.
+  // The overlay keeps the descriptor's context pointer until the process ends.
   for (auto& item : queued) {
     auto* option = new QueuedOption(std::move(item));
     spo_id page = 0;
@@ -105,7 +105,6 @@ constexpr std::array<spo_axis, 6> kAxes{SPO_LX, SPO_LY, SPO_RX, SPO_RY, SPO_LT, 
 
 void* resolve(const char* name, void*) { return reinterpret_cast<void*>(SDL_GL_GetProcAddress(name)); }
 
-// Gives the overlay the held buttons and axes of a controller that was connected before it started.
 void sync_gamepad(SDL_JoystickID id) {
   SDL_Gamepad* pad = SDL_GetGamepadFromID(id);
   if (pad == nullptr) {
@@ -164,8 +163,7 @@ void frame(int width, int height) {
     }
     g_ready = true;
   }
-  // The overlay assumes the default state of the window's framebuffer and of texture unit 0;
-  // the renderer's last pass leaves neither.
+  // The overlay assumes this state.
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   const GLenum back = GL_BACK;
   glDrawBuffers(1, &back);
@@ -197,12 +195,12 @@ bool add_option(const aurora_starlet_option& option) {
   return true;
 }
 
-bool event(const SDL_Event& e) {
+bool event(SDL_Event& e) {
   if (!g_ready.load()) {
     return false;
   }
   std::lock_guard lock(g_lock);
-  // The second screen's window and touch events; the overlay keeps its own touches from the game.
+  // The second screen's events. The overlay hides its own touches from the game.
   if (spo_handle_sdl3_screen_event(&e) != 0) {
     return true;
   }
@@ -213,8 +211,8 @@ bool event(const SDL_Event& e) {
                          e.gbutton.down ? 1 : 0) != 0) {
       return true;
     }
-    // Aurora's process_event owns the event and reads it next; "Face buttons" rewrites it there.
-    spo_map_sdl3_event(const_cast<SDL_Event*>(&e));
+    // Aurora's process_event reads the event next. "Face buttons" rewrites it here.
+    spo_map_sdl3_event(&e);
     return false;
   case SDL_EVENT_GAMEPAD_AXIS_MOTION:
     if (e.gaxis.axis >= kAxes.size()) {
@@ -250,7 +248,7 @@ void shutdown() {
 #else
 namespace aurora::starlet_backend::overlay {
 void frame(int, int) {}
-bool event(const SDL_Event&) { return false; }
+bool event(SDL_Event&) { return false; }
 void shutdown() {}
 bool add_option(const aurora_starlet_option&) { return false; }
 } // namespace aurora::starlet_backend::overlay

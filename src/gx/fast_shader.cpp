@@ -1,5 +1,7 @@
 #include "starlet/gx/fast_shader.hpp"
+#include "starlet/gx/raster.hpp"
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -20,7 +22,6 @@ std::string number(float value) {
     if (s.find_first_of(".e") == std::string::npos) s += ".0";
     return s;
 }
-// GX fractional constants: 1, 7/8 ... 1/8 in 8-bit codes.
 float fraction(unsigned index) { return float(index ? 256 - index * 32 : 255) / 255.0f; }
 std::string konst(const TevKonstSelection& k, bool alpha) {
     if (k.kind == TevKonstKind::fraction) return alpha ? number(fraction(k.index)) : "vec3(" + number(fraction(k.index)) + ")";
@@ -52,7 +53,6 @@ std::string alpha_input(TevAlphaInput input) {
     default: return "0.0";
     }
 }
-// a, b and c are 8-bit operands; d keeps the signed 11-bit register range.
 std::string linear(const std::string& a, const std::string& b, const std::string& c, const std::string& d,
                    TevOperation op, TevBias bias, TevScale scale) {
     std::string mix = "mix(" + a + "," + b + "," + c + ")";
@@ -75,24 +75,41 @@ std::string alpha_test(TevCompare op, unsigned index) {
     const char* operators[] = {"", "<", "==", "<=", ">", "!=", ">=", ""};
     return "(alpha " + std::string(operators[code(op)]) + " uGxTevAlphaRef[" + std::to_string(index) + "])";
 }
+const char* indirect_offset = R"(
+ivec2 gxIndirectOffset(ivec4 texel, ivec4 rowS, ivec4 rowT, ivec3 bias) {
+    ivec3 v = texel.abg - bias;
+    ivec2 dots = ivec2(rowS.x*v.x + rowS.y*v.y + rowS.z*v.z, rowT.x*v.x + rowT.y*v.y + rowT.z*v.z);
+    return (dots >> rowS.w) * rowT.w;
+}
+)";
+}
+
+bool fast_fog_skips(std::uint8_t fog) {
+    const unsigned type = fog & 7;
+    return (fog & 16) && (type == 2 || type == 4 || type == 5);
 }
 
 FastFogGlsl fast_fog_glsl(std::uint8_t fog, const std::string& z) {
     const unsigned fog_type = fog & 7;
     std::ostringstream f;
-    // Depths behind the B plane are fully fogged, as the hardware's divide saturates.
+    // Full fog behind the B plane, where the hardware's division saturates.
     f << "    highp float fogDepth=" << (fog & 8 ? "uGxFog.x*" + z
-                                           : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)") << ";\n";
-    // Range adjustment: sample i is the factor (i+1)*32 pixels from the center (GXInitFogAdjTable);
-    // the hardware interpolates two samples, and the factor is 1 at the center itself.
-    if (fog & 16)
-        f << "    highp float fogStep=min(abs(gl_FragCoord.x-uGxFogCenter)/32.0,10.0);\n    int fogIndex=int(fogStep);\n"
-             "    highp float fogBelow=fogIndex==0?1.0:uGxFogTable[min(fogIndex-1,9)];\n"
-             "    fogDepth*=mix(fogBelow,uGxFogTable[min(fogIndex,9)],fogStep-float(fogIndex));\n";
+                                           : "uGxFog.x/max(uGxFog.y-" + z + "*uGxFog.z,1e-9)")
+      << (fog & 16 ? "*uGxFogColumns[int(gl_FragCoord.x)].x" : "") << ";\n";
     f << "    highp float fogX=clamp(fogDepth-uGxFog.w,0.0,1.0);\n";
     const char* factor = fog_type == 2 ? "fogX" : fog_type == 4 ? "1.0-exp2(-8.0*fogX)" : fog_type == 5 ? "1.0-exp2(-8.0*fogX*fogX)"
                          : fog_type == 6 ? "exp2(-8.0*(1.0-fogX))" : "exp2(-8.0*(1.0-fogX)*(1.0-fogX))";
     return {f.str(), factor};
+}
+
+std::array<std::array<std::int32_t, 4>, 6> fast_indirect_rows(const std::array<std::array<std::int32_t, 4>, 6>& rows) {
+    auto out = rows;
+    for (unsigned s = 0; s < 6; s += 2) {
+        const auto exponent = rows[s][3];
+        out[s][3] = 3 + std::max(-exponent, 0);
+        out[s + 1][3] = exponent < 24 ? 1 << std::max(exponent, 0) : 0;
+    }
+    return out;
 }
 
 bool fast_alpha_test(const TevPipeline& tev) {
@@ -115,7 +132,6 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     for (unsigned i = 0; i < 4; ++i) if (indirect.lookup_mask & (1u << i)) coordinates |= 1u << indirect.lookups[i].coordinate;
     for (unsigned i = 0; i < 8; ++i)
         if (coordinates & (1u << i)) f << "in highp " << ((affine >> i) & 1 ? "vec2" : "vec3") << " gx_tex" << i << ";\n";
-    // The coordinate in texel-independent units: divided by q unless it is affine.
     const auto uv_of = [&](unsigned c) {
         const auto t = "gx_tex" + std::to_string(c);
         return (affine >> c) & 1 ? t : "(" + t + ".xy/" + t + ".z)";
@@ -126,22 +142,22 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     f << "uniform vec4 uGxTevKonst[4];\nuniform highp ivec2 uGxTevAlphaRef;\n"
          "uniform highp vec2 uGxCoordinateScale[16];\n";
     if (biased_maps) f << "uniform float uGxSamplerBias[8];\n";
-    // x: the constant, y: keep TEV alpha, z: blend source factor applied here (1: a, 2: 1-a).
     if (constant_alpha) f << "uniform vec3 uGxConstantAlpha;\n";
     const unsigned fog_type = fog & 7;
-    // The Z texture's Z feeds the depth test and fog. Its texel is the last stage's raw lookup.
+    // The lookup before its swap.
     const bool z_code = z_texture.op && (z_texture.depth || fog_type);
     const auto z_glsl = z_code ? z_texture_glsl(z_texture, "gxZLookup") : ZTextureGlsl{};
     f << z_glsl.globals;
     if (fog_type && vertex_fog) f << "flat in highp float gx_fog;\nuniform mediump vec3 uGxFogColor;\n";
     else if (fog_type) f << "uniform highp vec4 uGxFog;\nuniform mediump vec3 uGxFogColor;\n";
-    if (fog_type && (fog & 16) && !vertex_fog) f << "uniform highp float uGxFogCenter;\nuniform highp float uGxFogTable[10];\n";
+    if (fog_type && (fog & 16) && !vertex_fog) f << "layout(std140) uniform GXFogColumns { highp vec4 uGxFogColumns[" << fog_columns << "]; };\n";
+    const bool skips_fog = !vertex_fog && fast_fog_skips(fog);
+    if (skips_fog) f << "uniform highp float uGxFogStart;\n";
     if (indirect_coordinates(indirect)) f << "uniform highp vec2 uGxImageSize[16];\n";
     if (indirect.lookup_mask) f << "uniform highp vec4 uGxIndirectScale[4];\n"
-                                   "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset_glsl();
-    // GX reads a register's low 8 bits as an a, b or c operand and as the final output, so
-    // k/255 becomes (k&255)/255 (Super Mario Galaxy cuts Mario's eye holes with wrapped alphas). Exact on
-    // [0,1]; the offset absorbs mediump rounding of k/255.
+                                   "uniform highp ivec4 uGxIndirectRows[6];\n" << indirect_offset;
+    // GX uses only a register's low 8 bits as an A, B or C operand and as output. gxLow8 turns k/255 into
+    // (k&255)/255; 0.5/256 absorbs mediump rounding.
     f << "layout(location=0) out vec4 gxFragmentColor;\n"
          "vec4 gxLow8(vec4 v) { return v-floor(v*(255.0/256.0)+(0.5/256.0))*(256.0/255.0); }\nvoid main() {\n";
     f << z_glsl.reference;
@@ -161,10 +177,8 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     for (unsigned i = 0; i < 4; ++i)
         f << "    vec4 r" << i << "=" << (batched ? "gx_register" + std::to_string(i) : "uGxTevRegisters[" + std::to_string(i) + "]") << ";\n";
     f << "    vec4 l0,l1,l2,l3;\n";
-    // Whether lN holds the low 8 bits of rN's current value.
     std::array<bool, 4> low_current{};
-    // Registers loaded within 0..255 or written by a clamping stage hold [0,1], as textures,
-    // rasterized colours and constants always do; only other operands need their low 8 bits.
+    // Known to hold 0..1.
     std::array<bool, 4> unit_color{}, unit_alpha{};
     for (unsigned i = 0; i < 4; ++i) {
         unit_color[i] = !(wide_registers & (1u << (2 * i)));
@@ -186,8 +200,7 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
                       << ",uGxIndirectRows[" << (s.matrix - 1) * 2 << "],uGxIndirectRows[" << (s.matrix - 1) * 2 + 1 << "],"
                       << indirect_bias_glsl(s) << ");\n";
                 else f << "        ivec2 offset=ivec2(0);\n";
-                f << "        ivec2 fixedUV=(" << indirect_wrap_glsl(s, "base") << "+offset)&ivec2(0xffffff);\n"
-                  << "        fixedUV=(fixedUV&ivec2(0x7fffff))-(fixedUV&ivec2(0x800000));\n";
+                f << "        ivec2 fixedUV=((" << indirect_wrap_glsl(s, "base") << "+offset)<<8)>>8;\n";
                 uv = "vec2(fixedUV)/(128.0*uGxImageSize[" + std::to_string(i) + "])";
             } else uv = uv_of(stage.texture_coord) + "*uGxCoordinateScale[" + std::to_string(i) + "]";
             auto sampled = sample(stage.texture_map, uv);
@@ -252,7 +265,7 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     }
     const char* logic[] = {" && ", " || ", " != ", " == "};
     const bool test = fast_alpha_test(tev);
-    // The last stage's results leave the TEV, whichever registers it wrote.
+    // GX outputs the registers the last stage wrote.
     const auto& last = tev.stages[tev.stage_count - 1];
     const unsigned rgb = code(last.color.destination), alpha = code(last.alpha.destination);
     const auto output = [&](unsigned reg, bool unit) { return unit ? "r" + std::to_string(reg) : "gxLow8(r" + std::to_string(reg) + ")"; };
@@ -268,7 +281,10 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
         const std::string z = z_code ? "gxDepth" : "gl_FragCoord.z";
         if (z_code) f << "    highp float gxDepth=float(gxZ)/16777216.0;\n";
         const auto fog_glsl = fast_fog_glsl(fog, z);
-        f << fog_glsl.statements << "    color.rgb=mix(color.rgb,uGxFogColor," << fog_glsl.factor << ");\n";
+        if (skips_fog)
+            f << "    highp float fogFactor=0.0;\n    if (" << z << ">uGxFogStart) {\n" << fog_glsl.statements << "    fogFactor=" << fog_glsl.factor
+              << ";\n    }\n    color.rgb=mix(color.rgb,uGxFogColor,fogFactor);\n";
+        else f << fog_glsl.statements << "    color.rgb=mix(color.rgb,uGxFogColor," << fog_glsl.factor << ");\n";
     }
     if (constant_alpha) f << "    color.rgb*=uGxConstantAlpha.z>1.5?1.0-blendAlpha:(uGxConstantAlpha.z>0.5?blendAlpha:1.0);\n";
     f << "    gxFragmentColor=color;\n}\n";

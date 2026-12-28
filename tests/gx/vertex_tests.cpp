@@ -558,7 +558,7 @@ void latched_normal_capture() {
     float_vertex(v, {1, 0, 0}); float_vertex(v, {0, 1, 0}); run(v, 2);
     f.configure(1u << 9 | 1u << 11, 0, 1 | (4u << 1) | (1u << 9) | (4u << 10));
     v.clear(); float_vertex(v, {1, 2, 3, 4, 5, 6, 7, 8, 9}); run(v, 1);
-    // Narrower after wider with no consumer between keeps the wider one's remaining components.
+    // Narrower after wider keeps the wider one's remaining components.
     f.configure(2u << 9 | 1u << 11, 0, 1 | (4u << 1) | (4u << 10));
     v = {0}; for (float c : {7.f, 8.f, 9.f}) be_float(v, c);
     v.push_back(255); for (float c : {1.f, 1.f, 1.f}) be_float(v, c);
@@ -567,7 +567,25 @@ void latched_normal_capture() {
     require(lazy.latch == eager.latch && lazy.components == eager.components,
             "a disabled last vertex and a narrower capture latch like the eager path");
     require(lazy.latch[0] == 7 && lazy.latch[3] == 4 && lazy.components == 9, "disabled vertices do not latch");
-    // Indexed normals read their array when drawn, not when the latch is consumed.
+    {
+        const PrimitiveRun runs[] = {{0x90, 3, 0}, {0x90, 3, 42}};
+        std::vector<std::uint8_t> merged(39);
+        merged.insert(merged.end(), {0x90, 0, 3});
+        for (unsigned i = 0; i < 3; ++i) {
+            merged.push_back(0);
+            for (float c : {1.f, 2.f, 3.f}) be_float(merged, c);
+        }
+        Draw d; d.primitive = 0x90; d.vertex_count = 3; d.runs = runs; d.run_count = 2;
+        std::string error; require(f.decoder.state().vertex_layout(0, d.layout, error), error.c_str());
+        d.vertices = {merged.data(), merged.size()};
+        std::array<float, 9> latch{};
+        require(latest_normal(f.decoder.state(), d, f.memory, latch) == 3 && latch[2] == 3.f,
+                "merged normal skips the next primitive header");
+        merged[42] = merged[55] = merged[68] = 255;
+        require(latest_normal(f.decoder.state(), d, f.memory, latch) == 3 && latch[2] == 0.f,
+                "disabled final run falls back to the previous run");
+    }
+    // Indexed normals read their array when drawn.
     f.configure(1u << 9 | 2u << 11, 0, 1 | (4u << 1) | (3u << 10));
     f.array(1, 0x3000, 6, {0x20, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0x30, 0});
     v = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}; run(v, 1);
@@ -581,7 +599,6 @@ void latched_normal_capture() {
     d.vertices = {v.data(), v.size()};
     require(latest_normal(f.decoder.state(), d, f.memory, later) == 3 && later != old,
             "the array really changed after the capturing draw");
-    // Draws without normals and unreadable arrays leave the latch alone.
     f.configure(1u << 9, 0, 1 | (4u << 1));
     v.assign(12, 0); run(v, 1);
     f.configure(1u << 9 | 2u << 11, 0, 1 | (4u << 1) | (3u << 10));

@@ -1,6 +1,4 @@
-// Texture copies into a written-back range (Renderer::write_back), on the GLES renderer over a
-// recording GL fake: no interrupt waits for a copy's readback, the bytes reach memory after it
-// arrives, and a later copy into the same memory lands the earlier one first.
+// No interrupt waits for the readback of a copy into a written-back range (Renderer::write_back).
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx/texture_copy.hpp"
 #include "starlet/gx_fifo/gles_renderer.hpp"
@@ -56,7 +54,6 @@ void token(std::uint16_t value) {
     bp(0x47, value);
 }
 
-// A 16x8 RGBA8 copy of the EFB's top-left corner to destination.
 void copy() {
     bp(0x49, 0);
     bp(0x4a, (7u << 10) | 15u);
@@ -65,7 +62,7 @@ void copy() {
     bp(0x52, (2u << 15) | (6u << 4));
 }
 
-// The copy's bytes: the fake's readback pattern, stored as the CPU encoder does.
+// The fake's readback pattern.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
     p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
@@ -84,8 +81,7 @@ bool held() {
     return fake::readback_held;
 }
 
-// Until `count` copies have landed. Two draw dones a round: the GPU thread finishes the first
-// one's command, landing what was read back by then, before it starts the second.
+// Two draw dones a round: the first one's readback lands before the second starts.
 bool lands(std::uint64_t count) {
     const auto start = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) {
@@ -111,8 +107,6 @@ int guest_main() {
     });
     GXSetDrawDoneCallback([] { interrupts.push_back("done"); });
 
-    // The readback held on the GL thread: the token and the draw done behind the copy are raised
-    // meanwhile, with memory as it was.
     std::memset(destination, 0x11, copy_bytes);
     fake::hold_readbacks = true;
     copy();
@@ -127,8 +121,6 @@ int guest_main() {
     require(std::equal(expected.begin(), expected.end(), destination), "memory holds the copy");
     interrupts.clear();
 
-    // A second copy into the same memory while the first one's readback is held: the first lands
-    // before the second is made, and nothing is dropped.
     std::memset(destination, 0x22, copy_bytes);
     fake::hold_readbacks = true;
     copy();
@@ -170,7 +162,6 @@ int main() {
     setup.renderer = &backend;
     setup.efb = limits.efb;
     setup.flush_dirty_state = [] {};
-    // GL work runs on the renderer's own submission thread, as in the ports.
     setup.start = [] {
         renderer->adopt_thread();
         renderer->start_submission([] {}, [] {}, [] {});

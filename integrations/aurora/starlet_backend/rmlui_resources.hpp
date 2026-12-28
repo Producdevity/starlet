@@ -7,7 +7,7 @@
 
 #include <vector>
 
-// The resources RmlUi compiles on the main thread, which the GL thread uploads on first use.
+// Compiled by RmlUi on the main thread, uploaded by the GL thread on first use.
 namespace aurora::starlet_backend::rmlui {
 
 constexpr int kMaxStops = 16;

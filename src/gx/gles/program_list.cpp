@@ -6,7 +6,7 @@
 namespace starlet::gx {
 namespace {
 constexpr char header[] = "# starlet program list 1\n";
-// Header of lists written under the format's former name; the layout is the same.
+// The format's former name.
 constexpr char earlier_header[] = "# galaxy program list 1\n";
 
 std::uint64_t key(const std::vector<std::uint32_t>& words) {
@@ -16,8 +16,9 @@ std::uint64_t key(const std::vector<std::uint32_t>& words) {
 }
 } // namespace
 
-std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path) {
+std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path, bool* complete) {
     std::vector<std::vector<std::uint32_t>> lists;
+    if (complete) *complete = false;
     auto* file = std::fopen(path.c_str(), "r");
     if (!file) return lists;
     std::string line;
@@ -36,8 +37,30 @@ std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& pat
         }
         line.clear();
     }
+    if (complete) *complete = known_format && !std::ferror(file);
     std::fclose(file);
     return lists;
+}
+
+std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32_t> words, FramebufferFetch fetch) {
+    if (words.empty()) return nullptr;
+    // Options follow the batched word.
+    std::uint32_t options = 0;
+    if (words.size() == fast_program_words + 2 && words[fast_program_words] == batched_program_word && words.back() && !(words.back() & ~batched_options_mask)) {
+        options = words.back();
+        words.pop_back();
+    }
+    const bool batched = words.size() == fast_program_words + 1 && words.back() == batched_program_word;
+    const bool instanced = words.size() == fast_program_words + 1 && words.back() == instanced_program_word;
+    if (batched || instanced) words.pop_back();
+    words[0] = (words[0] & ~0xf0000u) | (static_cast<std::uint32_t>(fetch) << 16);
+    State state;
+    VertexLayout layout;
+    std::uint8_t latched = 0;
+    if (!direct_program_state(words, state, layout, &latched)) return nullptr;
+    // As the renderer plans them, batched variants have no latch.
+    auto planned = plan_direct_program(state, layout, fetch, DirectShading::fast, batched, batched ? 0 : latched, instanced, options);
+    return planned ? std::move(planned.program) : nullptr;
 }
 
 ProgramList::ProgramList(std::string path) : path_(std::move(path)) {
@@ -49,6 +72,7 @@ ProgramList::~ProgramList() {
 }
 
 void ProgramList::record(const std::vector<std::uint32_t>& words) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (failed_ || !known_.insert(key(words)).second) return;
     if (!file_) {
         file_ = std::fopen(path_.c_str(), "a+");
@@ -56,7 +80,7 @@ void ProgramList::record(const std::vector<std::uint32_t>& words) {
         std::fseek(file_, 0, SEEK_END);
         if (std::ftell(file_) == 0) std::fputs(header, file_);
         else {
-            // A line cut short by an earlier exit stays unparsable instead of joining this one.
+            // Keeps a line cut short by an earlier exit from joining this one.
             std::fseek(file_, -1, SEEK_END);
             const bool complete = std::fgetc(file_) == '\n';
             std::fseek(file_, 0, SEEK_END);

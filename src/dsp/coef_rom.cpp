@@ -16,8 +16,7 @@ double bessel_i0(double x) {
     return sum;
 }
 
-// Dolphin's free DSP ROM coefficients (docs/DSP/free_dsp_rom/generate_coefs.py): windowed-sinc
-// tables with cutoffs 0.5, 0.75 and 1.0, 512 taps split into 128 phases of 4.
+// From Dolphin's docs/DSP/free_dsp_rom/generate_coefs.py.
 struct CoefRom {
     std::int16_t data[kCoefRomWords] = {};
 

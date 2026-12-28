@@ -1,19 +1,27 @@
 #pragma once
 
+#include "starlet/gx/direct.hpp"
+
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 namespace starlet::gx {
 
-// Program words (see direct_program_words) of programs a device has needed: a
-// "# starlet program list 1" line, then one line of hex words per program. Lists
-// travel between devices and versions, so programs can be built before first use.
-std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path);
+// Program words (see direct_program_words) of programs a device has needed: a "# starlet program list 1" line, then
+// one line of hex words per program. Lists work across devices and versions.
+// complete: whether the file was a program list and could be read to its end.
+std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path, bool* complete = nullptr);
 
-// Appends words not yet in the list at path. Owner thread only.
+// Plans a listed draw program for this framebuffer fetch, whatever the recording device had. Null for words this
+// version cannot replay. May throw, like plan_direct_program.
+std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32_t> words, FramebufferFetch fetch);
+
+// Appends new words to the list at path. Any thread.
 class ProgramList {
 public:
     explicit ProgramList(std::string path);
@@ -24,6 +32,7 @@ public:
 
 private:
     std::string path_;
+    std::mutex mutex_;
     std::FILE* file_ = nullptr;
     bool failed_ = false;
     std::unordered_set<std::uint64_t> known_;

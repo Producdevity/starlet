@@ -24,7 +24,7 @@ struct FramebufferView {
 DisplayCopy plan_display_copy(const State &, DisplayCopyRegisters, bool clear);
 std::size_t display_copy_bytes(const DisplayCopy &);
 void validate_framebuffer(const FramebufferView &);
-// Reference arithmetic; RGBA EFB rows run bottom-to-top, XFB rows top-to-bottom.
+// rgba: EFB rows, bottom row first. The returned XFB starts at the top row.
 std::vector<std::uint8_t> copy_display_reference(const DisplayCopy &, ByteView rgba);
 std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView &);
 class DisplayCopyBackend {

@@ -1,4 +1,7 @@
 #include "starlet/gx/vertex_stream.hpp"
+#include "float_array.hpp"
+#include "primitive.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -30,25 +33,19 @@ namespace {
 constexpr std::size_t numeric_size[] = {1, 1, 2, 2, 4};
 constexpr std::size_t color_size[] = {2, 3, 4, 2, 3, 4};
 
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>((unsigned{p[0]} << 8) | p[1]); }
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
-}
 bool indexed(const Attribute& a) { return a.mode == AttributeMode::index8 || a.mode == AttributeMode::index16; }
 std::uint8_t expand(unsigned value, unsigned width) {
     return static_cast<std::uint8_t>((value << (8 - width)) | (value >> (2 * width - 8)));
 }
 
-// One consumed attribute: FIFO bytes for direct data or indices, its array view
-// when indexed, and an output slot. Members are assigned before use.
 struct Input {
     enum Kind : std::uint8_t { numbers, color } kind;
     std::uint8_t format;
     std::uint8_t index_bytes; // 0 for direct data.
     std::uint8_t vectors;
     std::uint8_t components; // Per vector.
-    std::uint8_t width;      // Output floats.
-    std::uint8_t unit;       // Native word width this format can read in place.
+    std::uint8_t width;      // In output floats.
+    std::uint8_t unit;       // Of the format.
     std::uint8_t native_unit;
     bool host_order;
     std::uint8_t array;
@@ -65,10 +62,8 @@ struct Arrays {
     MemoryReader& memory;
     StreamArraySpans* spans;
     std::array<std::uint8_t, 36> scratch;
-    // Returns element bytes and whether they are native-endian words.
     [[gnu::noinline]] const std::uint8_t* read(const Input& in, std::uint16_t element, std::size_t offset, std::size_t size, bool& native) {
         const std::uint64_t relative = std::uint64_t{element} * in.stride + offset;
-        // Native units are 2 or 4, so the mask tests divisibility.
         const unsigned native_unit = in.host_order ? in.unit : in.native_unit;
         if (in.data && relative <= in.size && size <= in.size - relative &&
             (!native_unit || (native_unit == in.unit && !((relative | size) & (in.unit - 1u))))) {
@@ -91,10 +86,8 @@ struct Arrays {
     }
 };
 
-// One input's array, read in place with only a bounds check per element when every
-// element is aligned for its native unit; the consumed range reaches the spans once.
 struct InPlace {
-    const std::uint8_t* data = nullptr; // Null: every read takes Arrays::read.
+    const std::uint8_t* data = nullptr; // Null when every element needs Arrays::read.
     std::size_t size = 0, first = std::numeric_limits<std::size_t>::max(), end = 0;
     bool native = false;
     bool bounded = false;
@@ -191,7 +184,6 @@ void extend_bounds(std::array<float, 6>& box, const float* position) {
     }
 }
 
-// One input across a draw's vertices; disabled vertices (null when none) are skipped.
 struct Column {
     const Input& in;
     const std::uint8_t* fifo;
@@ -204,44 +196,27 @@ struct Column {
     bool bounded = false;
     std::array<float, 6>* bounds = nullptr;
 };
-// Components is the per-vector component count when fixed at compile time, else 0.
+#if defined(__aarch64__)
+using UnalignedFloat [[gnu::aligned(1), gnu::may_alias]] = float;
+#endif
+// Components is 0 when only known at run time.
 template <unsigned IndexBytes, unsigned Format, unsigned Components>
 bool numbers_column(const Column& c) {
     const auto& in = c.in;
     const unsigned components = Components ? Components : in.components;
     InPlace array(in, c.bounded);
     std::size_t start = 0;
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    // Float vectors through 16-bit indices, the common draw, read their words straight from the array.
-    // The first element the array does not hold goes to the general loop below.
-    if constexpr (IndexBytes == 2 && Format == 4 && (Components == 2 || Components == 3)) {
-        if (!c.disabled && in.vectors == 1 && array.data && in.width == Components && in.element_bytes == Components * 4u) {
-            const std::uint8_t* const data = array.data;
-            const std::size_t size = array.size, stride = in.stride;
-            const bool swap = !array.native;
-            std::size_t first = array.first, end = array.end;
-            const std::uint8_t* cursor = c.fifo + in.fifo_offset;
-            std::uint8_t* target = c.out + in.output;
-            for (; start < c.count; ++start, cursor += c.fifo_stride, target += c.out_stride) {
-                const std::size_t relative = std::size_t{be16(cursor)} * stride;
-                if (!c.bounded && (relative > size || Components * 4u > size - relative)) break;
-                std::uint32_t words[Components];
-                std::memcpy(words, data + relative, sizeof words);
-                float values[Components];
-                for (unsigned k = 0; k < Components; ++k) {
-                    const std::uint32_t word = swap ? __builtin_bswap32(words[k]) : words[k];
-                    std::memcpy(&values[k], &word, 4);
-                }
-                if (!c.bounded) { first = std::min(first, relative); end = std::max(end, relative + Components * 4u); }
-                if constexpr (Components == 3) { if (c.bounds) extend_bounds(*c.bounds, values); }
-                std::memcpy(target, values, sizeof values);
-            }
-            array.first = first; array.end = end;
+    if constexpr (IndexBytes && Format == 4 && (Components == 2 || Components == 3)) {
+        if (c.count && !c.disabled && in.vectors == 1 && array.data && in.width == Components && in.element_bytes == Components * 4u) {
+            const FloatArray floats{{array.data, array.size}, in.stride, array.native, c.fifo + in.fifo_offset, c.fifo_stride, c.count};
+            FloatArray::Output output{c.out + in.output, c.out_stride, c.arrays.spans && !c.bounded};
+            start = floats.gather<IndexBytes, Components>(c.bounds, &output);
+            array.first = output.first;
+            array.end = output.end;
         }
     }
-#if defined(__aarch64__)
-    // Signed integer triples through 16-bit indices, the usual CPU-skinned positions and normals.
-    // Elements whose eight-byte load would leave the array go to the general loop below.
+#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // The usual format of CPU-skinned positions and normals. Loads that would leave the array go to the loop below.
     if constexpr (IndexBytes == 2 && (Format == 1 || Format == 3) && Components == 3) {
         if (!c.disabled && in.vectors == 1 && array.data && in.width == 3 && array.size >= 8) {
             const std::uint8_t* const data = array.data;
@@ -262,8 +237,8 @@ bool numbers_column(const Column& c) {
                 const auto values = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(halves))), scale);
                 first = std::min(first, relative); end = std::max(end, relative + in.element_bytes);
                 low = vminq_f32(low, values); high = vmaxq_f32(high, values);
-                vst1_f32(reinterpret_cast<float*>(target), vget_low_f32(values));
-                vst1q_lane_f32(reinterpret_cast<float*>(target) + 2, values, 2);
+                vst1_u8(target, vreinterpret_u8_f32(vget_low_f32(values)));
+                *reinterpret_cast<UnalignedFloat*>(target + 8) = vgetq_lane_f32(values, 2);
             }
             if (!c.bounded) { array.first = first; array.end = end; }
             if (c.bounds && start) {
@@ -275,7 +250,6 @@ bool numbers_column(const Column& c) {
             }
         }
     }
-#endif
 #endif
     for (std::size_t i = start; i < c.count; ++i) {
         if (c.disabled && c.disabled[i]) {
@@ -355,15 +329,6 @@ ColumnFunction column_function(const Input& in) {
         return in.index_bytes == 0 ? color_columns<0>[in.format] : in.index_bytes == 1 ? color_columns<1>[in.format] : color_columns<2>[in.format];
     return in.components == 3 ? numbers_function<3>(in) : in.components == 2 ? numbers_function<2>(in) : numbers_function<0>(in);
 }
-bool primitive_count(std::uint8_t primitive, std::size_t n, std::size_t& count) {
-    switch (primitive) {
-    // Three vertices left after the last full quad draw one triangle (The Wind Waker's stars).
-    case 0x80: count = (n / 4) * 6 + (n % 4 == 3 ? 3 : 0); return n % 4 == 0 || n % 4 == 3;
-    case 0x90: count = n; return n % 3 == 0;
-    case 0x98: case 0xa0: count = n >= 3 ? (n - 2) * 3 : 0; return n == 0 || n >= 3;
-    default: return false;
-    }
-}
 }
 
 std::uint16_t StreamFormat::color_offset(unsigned channel) const {
@@ -397,7 +362,35 @@ std::array<std::uint32_t, 3> stream_matrix_latches(const State& state) {
 }
 
 namespace {
-// Appends one record per vertex; index-disabled vertices keep zeroed slots and are marked.
+// False leaves the draw to the column readers.
+bool gather_float_records(const Input& position, const Input& normal, const Input& texcoord,
+                          const Draw& draw, std::uint8_t* out, std::array<float, 6>* bounds) {
+    if (position.array != 0 || normal.array != 1 || texcoord.array < 4 ||
+        position.components != 3 || normal.components != 3 || texcoord.components != 2) return false;
+    for (const auto* in : {&position, &normal, &texcoord})
+        if (in->index_bytes != 2 || in->format != 4 || in->vectors != 1) return false;
+    const InPlace p(position), n(normal), t(texcoord);
+    if (!p.data || !n.data || !t.data || p.native != n.native || p.native != t.native) return false;
+    const auto* fifo = draw.vertices.data;
+    FloatBounds box;
+    for (std::size_t i = 0; i < draw.vertex_count; ++i, fifo += 6, out += 32) {
+        const auto index = be16(fifo);
+        const auto a = index * position.stride, b = be16(fifo + 2) * normal.stride, c = be16(fifo + 4) * texcoord.stride;
+        if (index == 0xffff || a + 12 > p.size || b + 12 > n.size || c + 8 > t.size) return false;
+        std::uint32_t words[8];
+        std::memcpy(words, p.data + a, 12);
+        std::memcpy(words + 3, n.data + b, 12);
+        std::memcpy(words + 6, t.data + c, 8);
+        if (!p.native && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+            for (auto& word : words) word = __builtin_bswap32(word);
+        std::memcpy(out, words, 32);
+        if (bounds) box.extend(words);
+    }
+    if (bounds) box.store(*bounds);
+    return true;
+}
+
+// Disabled vertices get zeroed records.
 StreamResult convert_records(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
                              std::vector<std::uint8_t>& vertices, StreamArraySpans* spans, std::vector<std::uint8_t>& disabled,
                              std::uint16_t columns = 0xfff, bool overwrite = false,
@@ -474,6 +467,12 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
     vertices.resize(vertex_start + std::size_t{count} * format.stride);
     auto restore = [&](VertexError error, const char* message) { vertices.resize(vertex_start); return fail(error, message); };
     disabled.clear();
+    if (!overwrite && !spans && count && count == draw.vertex_count && input_count == 3 && layout.stride == 6 &&
+        format.stride == 32 && !format.matrices &&
+        gather_float_records(inputs[0], inputs[1], inputs[2], draw, vertices.data() + vertex_start, bounds)) {
+        result.vertices = count;
+        return result;
+    }
     if (spans) *spans = known_spans ? *known_spans : StreamArraySpans{};
     Arrays arrays{memory, spans, {}};
     const auto latches = format.matrices ? stream_matrix_latches(state) : std::array<std::uint32_t, 3>{};
@@ -531,6 +530,7 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
     std::size_t index_count = 0;
     for (std::size_t r = 0; r < run_count; ++r) {
         const auto primitive = runs[r].primitive;
+        Topology topology;
         std::size_t count = 0;
         if (primitive == 0xa8 || primitive == 0xb0 || primitive == 0xb8) {
             result.topology = primitive == 0xb8 ? Topology::points : Topology::lines;
@@ -538,7 +538,7 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
         }
         if (primitive != 0x80 && primitive != 0x90 && primitive != 0x98 && primitive != 0xa0)
             return fail(VertexError::invalid_primitive, "unsupported GX primitive opcode");
-        if (!primitive_count(primitive, runs[r].vertex_count, count))
+        if (!primitive_size(primitive, runs[r].vertex_count, topology, count))
             return fail(VertexError::partial_primitive, "GX draw has an incomplete primitive");
         index_count += count;
     }
@@ -689,9 +689,9 @@ bool StreamGeometry::settled() const {
     return true;
 }
 
-StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format) {
+StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
+                                    UnreportedWrites* unreported) {
     const bool full = (++updates_ & 63) == 0;
-    // Equal FIFO tuples keep the same source attributes even when the arrays move.
     Draw flat = draw;
     if (valid_) {
         flat.vertex_count = static_cast<std::uint16_t>(result_.vertices);
@@ -717,13 +717,16 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         const auto generation = memory.range_generation(view, base + old.span.first, old.span.end - old.span.first);
         if (!full && !old.volatile_data && base == old.base && generation && generation == old.generation) continue;
         if (std::memcmp(view.bytes.data + old.span.first, old.bytes.data(), old.bytes.size())) {
-            if (base == old.base && generation == old.generation) old.volatile_data = true;
+            if (base == old.base && generation == old.generation) {
+                old.volatile_data = true;
+                if (generation && unreported)
+                    unreported->note(WriteCheck::array, base + old.span.first, old.span.end - old.span.first);
+            }
             changed_ |= 1u << i;
         }
         else { old.base = base; old.generation = generation; }
     }
-    // A writer may change an array while it is converted. The snapshot is the bytes before the
-    // conversion, so the cache never holds a snapshot newer than the vertices it describes.
+    // Another thread may write the array meanwhile. Copied first, the snapshot is never newer than the vertices.
     struct Before { std::uint64_t generation = 0; bool read = false; };
     std::array<Before, 12> before;
     for (unsigned i = 0; i < arrays_.size(); ++i) {
@@ -791,9 +794,8 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
         const auto view = memory.array_view(out.base);
         if (!view.bytes.data || out.span.end > view.bytes.size) { valid_ = false; continue; }
         out.generation = memory.range_generation(view, out.base + out.span.first, out.span.end - out.span.first);
-        // Unchanged bytes across the conversion prove it read them. Without an earlier read of
-        // this range, a tracked array's reported writes still bump its generation; an untracked
-        // one is converted again by the next update, which then has the earlier read.
+        // Bytes equal before and after are the ones converted. Without a copy from before, a tracked array relies on
+        // its generation and an untracked one is converted again.
         const bool same_range = before[i].read && previous.first == out.span.first && previous.end == out.span.end;
         if (same_range && !std::memcmp(view.bytes.data + out.span.first, out.bytes.data(), out.bytes.size())) {
             out.generation = before[i].generation;

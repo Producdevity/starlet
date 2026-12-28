@@ -174,7 +174,7 @@ void texture_coordinates() {
     f.xf(0x1052,61|256); f.matrix(0x500,61,{{{2,0,0,3},{0,4,0,5},{0,0,6,7}}});
     o=evaluate(f.capture(v),v); close(o.texcoords[2][2],13,"normalize before loaded post identity row");
     close(o.texcoords[2][0],3,"post translation");
-    // Color texgen consumes computed channel RGB even if no channel is sent to TEV.
+    // The color channel is not sent to TEV.
     Fixture color(false,0,0); auto cv=vertex(); color.xf(0x100c,0x804020ff); color.texgen(0,2,false,false,2);
     auto co=evaluate(color.capture(cv),cv); close(co.texcoords[0][0],128.0f/255,"SRTG red"); close(co.texcoords[0][1],64.0f/255,"SRTG green");
 }
@@ -205,8 +205,6 @@ void emboss() {
     plain.xf(0x103f,2); plain.xf(0x1041,(1u<<4)|(2u<<15));
     require(plain.capture(pv).status.error==TransformError::missing_input,"emboss without NBT is rejected");
 }
-// The instanced variant reads the position and normal matrix rows per instance and
-// everything else from the shared block.
 void instanced_variant() {
     Fixture lit; auto v=vertex(); v.position={0,0,0};
     lit.xf(0x1009,1); lit.xf(0x100c,0xffffffff); lit.xf(0x100a,0);
@@ -228,7 +226,6 @@ void instanced_variant() {
     require(generate_transform_glsl(p,TransformArithmetic::float32_candidate_v1,true,true,0,false,true).status.error==
             TransformError::unsupported_state,"a transform is batched or instanced, not both");
 }
-// Draws without normals light with the vectors the XF latched from an earlier vertex.
 void latched_normals() {
     Fixture lit; auto v=vertex(); v.position={0,0,0};
     lit.xf(0x1009,1); lit.xf(0x100c,0xffffffff); lit.xf(0x100a,0);
@@ -256,7 +253,7 @@ void latched_normals() {
     require(shader.source.find("vec3 normalIn = u_latched_normal[0].xyz;")!=std::string::npos,"latched GLSL reads the uniform");
     TransformPipeline attribute=p; attribute.latched_normal=false;
     require(generate_transform_glsl(attribute,TransformArithmetic::float32_candidate_v1,false).key!=shader.key,"the latch is program identity");
-    // The latch comes from the last enabled vertex of a draw with normals.
+    // From the last enabled vertex of a draw with normals.
     std::vector<std::uint8_t> bytes;
     ExpandedVertex a=vertex(), b=vertex(); b.normal={0,1,0, 1,0,0, 0,0,1};
     for(const auto* x:{&a,&b}) {
@@ -386,8 +383,7 @@ void failures_and_keys() {
     ok(f.diagnose(v)); // A zero divisor saturates the light.
     f.xf(0x1009,0);
     Fixture missing(false,0,0); auto mv=vertex(); missing.texgen(0,1,true); require(missing.capture(mv).status.error==TransformError::missing_input,"absent normals are not zeros");
-    // An absent ST reads (0, 0, 1, 1) whatever the vertex holds: s and t are the
-    // matrix's third and fourth columns summed.
+    // An absent ST reads (0, 0, 1, 1).
     missing.matrix(0,60,{{TransformVector{1,0,2,3},TransformVector{0,1,4,5},TransformVector{0,0,1,0}}});
     missing.texgen(0,5,false); const auto absent_st=missing.capture(mv); ok(absent_st);
     require(evaluate(absent_st,mv).texcoords[0]==std::array<float,3>{{5,9,1}},"absent ST reads (0, 0, 1, 1)");
@@ -557,7 +553,6 @@ void unused_raster_colors() {
     Fixture f(false, 0, 0);auto v=vertex();
     f.xf(0x1009,1);f.channel(0,false,true,false,0,0,0);f.channel(2,false,true,false,0,0,0);
     auto vertices=f.vertices({v});require(bool(vertices),"no-color vertex capture");
-    // A live channel without a vertex color reads white.
     const auto live=capture_transform(f.decoder.state(),*vertices.snapshot);ok(live);
     const auto white=evaluate(live,vertices.snapshot->vertices()[0]);
     require(white.colors[0]==std::array<float,4>{{1,1,1,1}},"missing vertex color reads white");

@@ -5,9 +5,10 @@
 #include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/line_point.hpp"
 #include "starlet/gx/vertex.hpp"
+#include "float_array.hpp"
+#include "gl_util.hpp"
 
 #include <tuple>
-#include <GLES3/gl32.h>
 #include <algorithm>
 #include <optional>
 #include <array>
@@ -29,12 +30,10 @@
 #include <unordered_set>
 
 namespace starlet::gx {
+using namespace gl;
 namespace {
-// A block's stamp: its first eight bytes, unique per copy and block.
 std::uint64_t stamp_word(std::uint64_t stamp, std::size_t block) { return stamp * 0x9e3779b97f4a7c15ull + block; }
-// Up to 64 blocks spread over a copy, its first and last included: a game reusing the
-// memory overwrites far more than that, and stamping every block of full-screen copies
-// costs a cache miss per block on small CPUs.
+// Sampled, because stamping costs a cache miss per block and a game that reuses the memory overwrites far more.
 template<class F> bool sampled_blocks(std::size_t blocks, F f) {
     const std::size_t step = std::max<std::size_t>(1, blocks / 63);
     for (std::size_t block = 0; block < blocks; block += step)
@@ -43,7 +42,7 @@ template<class F> bool sampled_blocks(std::size_t blocks, F f) {
 }
 } // namespace
 namespace {
-// The stamp blocks of a copy's tile rows: block i of them is f's argument's block number.
+// With a wider stride, the blocks between the tile rows are not the copy's.
 template<class F> bool stamp_blocks(const GlesResidentCopy& c, F f) {
     if (!c.rows.count || c.rows.bytes >= c.rows.stride) return sampled_blocks(c.bytes / 32, f);
     const auto per_row = c.rows.bytes / 32, stride = c.rows.stride / 32;
@@ -83,17 +82,23 @@ bool GlesResidentCopy::cover(std::size_t begin, std::size_t end) {
     covered.insert(it, {begin, end});
     return each_owned([](std::size_t, std::size_t) { return false; });
 }
+void GlesResidentCopy::store(const std::vector<std::uint8_t>& pixels) const {
+    std::vector<std::uint8_t> kept;
+    for (const auto& r : covered) kept.insert(kept.end(), destination + r.first, destination + r.second);
+    store_texture_copy(plan, {pixels.data(), pixels.size()}, destination, capacity);
+    auto from = kept.data();
+    for (const auto& r : covered) { std::memcpy(destination + r.first, from, r.second - r.first); from += r.second - r.first; }
+}
 bool GlesResidentCopy::owns(std::size_t begin, std::size_t end) const {
     return !each_owned([begin, end](std::size_t from, std::size_t to) { return !(from < end && begin < to); });
 }
 namespace {
-// The array still holds its numbers in the encoding a span was converted from.
 bool same_encoding(const MemoryArrayView& view, std::uint8_t native_unit, bool host_order) {
     return view.host_order == host_order && (host_order || view.native_unit == native_unit);
 }
 } // namespace
 namespace {
-// Leaves resized elements uninitialized: uniform blocks are written whole after each resize.
+// Leaves resized elements uninitialized: uniform blocks are always written whole.
 template <class T> struct UninitializedAllocator : std::allocator<T> {
     template <class U> struct rebind { using other = UninitializedAllocator<U>; };
     UninitializedAllocator() = default;
@@ -102,52 +107,41 @@ template <class T> struct UninitializedAllocator : std::allocator<T> {
     template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
 };
 using UniformBytes = std::vector<std::uint8_t, UninitializedAllocator<std::uint8_t>>;
-void gl_check(const char* operation) {
-    const auto error = glGetError();
-    if (error != GL_NO_ERROR) throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
-}
 std::uint64_t hash_words(const std::vector<std::uint32_t>& words) {
     std::uint64_t h = 14695981039346656037ull;
     for (auto w : words) { h ^= w; h *= 1099511628211ull; }
     return h;
 }
-// Four independent multiply-rotate lanes; collisions only matter against the
-// same key's previous content, so a 64-bit non-cryptographic mix suffices.
-std::uint64_t hash_bytes(const std::uint8_t* p, std::size_t n) {
-    constexpr std::uint64_t k = 0x9e3779b97f4a7c15ull;
-    std::uint64_t a = n, b = k, c = ~k, d = n * k;
-    auto rotate = [](std::uint64_t x, unsigned r) { return (x << r) | (x >> (64 - r)); };
-    std::size_t i = 0;
-    for (; i + 32 <= n; i += 32) {
-        std::uint64_t w[4]; std::memcpy(w, p + i, 32);
-        a = rotate(a ^ w[0], 29) * k; b = rotate(b ^ w[1], 31) * k;
-        c = rotate(c ^ w[2], 27) * k; d = rotate(d ^ w[3], 33) * k;
+struct HashLanes {
+    std::uint64_t a, b, c, d;
+    static std::uint64_t rotate(std::uint64_t x, unsigned r) { return (x << r) | (x >> (64 - r)); }
+    HashLanes(const std::uint8_t* p, std::size_t n) {
+        constexpr std::uint64_t k = 0x9e3779b97f4a7c15ull;
+        a = n; b = k; c = ~k; d = n * k;
+        std::size_t i = 0;
+        for (; i + 32 <= n; i += 32) {
+            std::uint64_t w[4]; std::memcpy(w, p + i, 32);
+            a = rotate(a ^ w[0], 29) * k; b = rotate(b ^ w[1], 31) * k;
+            c = rotate(c ^ w[2], 27) * k; d = rotate(d ^ w[3], 33) * k;
+        }
+        for (; i < n; ++i) a = rotate(a ^ p[i], 7) * k;
     }
-    for (; i < n; ++i) a = rotate(a ^ p[i], 7) * k;
-    return rotate(a, 1) ^ rotate(b, 7) ^ rotate(c, 13) ^ rotate(d, 19) ^ (a * b) ^ (c + d);
-}
+    std::uint64_t low() const { return rotate(a, 1) ^ rotate(b, 7) ^ rotate(c, 13) ^ rotate(d, 19) ^ (a * b) ^ (c + d); }
+    std::uint64_t high() const {
+        const auto mix = [](std::uint64_t x) {
+            x ^= x >> 32; x *= 0xd6e8feb86659fd93ull; x ^= x >> 32; x *= 0xd6e8feb86659fd93ull; return x ^ (x >> 32);
+        };
+        std::uint64_t high = mix(a);
+        high = mix(high ^ b); high = mix(high ^ c); return mix(high ^ d);
+    }
+};
+// 64 bits suffice, because a collision only matters against the same key's previous content.
+std::uint64_t hash_bytes(const std::uint8_t* p, std::size_t n) { return HashLanes(p, n).low(); }
 struct Hash128 { std::uint64_t low, high; };
-// hash_bytes and a second word from the same four lanes mixed through a different chain,
-// so two byte strings that share the first word still differ in the other.
 Hash128 hash_bytes128(const std::uint8_t* p, std::size_t n) {
-    constexpr std::uint64_t k = 0x9e3779b97f4a7c15ull;
-    std::uint64_t a = n, b = k, c = ~k, d = n * k;
-    auto rotate = [](std::uint64_t x, unsigned r) { return (x << r) | (x >> (64 - r)); };
-    std::size_t i = 0;
-    for (; i + 32 <= n; i += 32) {
-        std::uint64_t w[4]; std::memcpy(w, p + i, 32);
-        a = rotate(a ^ w[0], 29) * k; b = rotate(b ^ w[1], 31) * k;
-        c = rotate(c ^ w[2], 27) * k; d = rotate(d ^ w[3], 33) * k;
-    }
-    for (; i < n; ++i) a = rotate(a ^ p[i], 7) * k;
-    const auto mix = [](std::uint64_t x) {
-        x ^= x >> 32; x *= 0xd6e8feb86659fd93ull; x ^= x >> 32; x *= 0xd6e8feb86659fd93ull; return x ^ (x >> 32);
-    };
-    std::uint64_t high = mix(a);
-    high = mix(high ^ b); high = mix(high ^ c); high = mix(high ^ d);
-    return {rotate(a, 1) ^ rotate(b, 7) ^ rotate(c, 13) ^ rotate(d, 19) ^ (a * b) ^ (c + d), high};
+    const HashLanes lanes(p, n);
+    return {lanes.low(), lanes.high()};
 }
-// hash_words and a second chain over the same words; independent, so they run in parallel.
 std::pair<std::uint64_t, std::uint64_t> hash_words_twice(const std::vector<std::uint32_t>& words) {
     std::uint64_t h = 14695981039346656037ull, g = 0xcbf29ce484222325ull ^ 0x517cc1b727220a95ull;
     for (auto w : words) {
@@ -165,33 +159,7 @@ template<class T> struct Cached {
         value = next; set = true; return true;
     }
 };
-GLenum wrap(TextureWrap value) {
-    switch (value) {
-    case TextureWrap::clamp: return GL_CLAMP_TO_EDGE;
-    case TextureWrap::repeat: return GL_REPEAT;
-    case TextureWrap::mirror: return GL_MIRRORED_REPEAT;
-    }
-    throw std::runtime_error("invalid admitted texture wrap");
-}
-GLenum min_filter(TextureMinFilter filter) {
-    switch (filter) {
-    case TextureMinFilter::nearest: return GL_NEAREST;
-    case TextureMinFilter::nearest_mip_nearest: return GL_NEAREST_MIPMAP_NEAREST;
-    case TextureMinFilter::nearest_mip_linear: return GL_NEAREST_MIPMAP_LINEAR;
-    case TextureMinFilter::linear: return GL_LINEAR;
-    case TextureMinFilter::linear_mip_nearest: return GL_LINEAR_MIPMAP_NEAREST;
-    case TextureMinFilter::linear_mip_linear: return GL_LINEAR_MIPMAP_LINEAR;
-    }
-    throw std::runtime_error("invalid texture minification filter");
-}
-GLenum factor(unsigned value, bool source) {
-    const GLenum factors[] = {GL_ZERO, GL_ONE, static_cast<GLenum>(source ? GL_DST_COLOR : GL_SRC_COLOR),
-        static_cast<GLenum>(source ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR), GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-        GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
-    if (value >= 8) throw std::runtime_error("invalid admitted blend factor");
-    return factors[value];
-}
-// Byte-identical vertices yield identical attributes, so every triangle has zero area.
+// Byte-identical vertices make every triangle's area zero.
 bool zero_area(const Draw& draw) {
     const auto n = draw.vertex_count;
     const bool valid = (draw.primitive == 0x80 && (n % 4 == 0 || n % 4 == 3)) || (draw.primitive == 0x90 && n % 3 == 0) ||
@@ -201,8 +169,7 @@ bool zero_area(const Draw& draw) {
         if (std::memcmp(draw.vertices.data, draw.vertices.data + i * draw.layout.stride, draw.layout.stride)) return false;
     return true;
 }
-// Byte-identical records shade to identical vertices: keeping one of each, in first-use
-// order, lets the GPU reuse a shaded vertex wherever strips and fans repeat it.
+// The GPU then reuses shaded vertices where strips and fans repeat them.
 void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices, std::size_t stride) {
     const std::size_t count = vertices.size() / stride;
     if (count < 2) return;
@@ -236,8 +203,8 @@ std::size_t palette_bytes(TextureFormat format) {
 
 struct GlesDirect::Impl {
     struct Program {
-        std::vector<std::uint32_t> words;
-        std::uint64_t hash = 0;
+        std::vector<std::uint32_t> words; // The first that asked for it.
+        std::uint64_t source_hash = 0;
         std::shared_ptr<const DirectProgram> plan;
         GLuint name = 0;
         std::array<Cached<TevSignedColor>, 4> registers{};
@@ -252,29 +219,23 @@ struct GlesDirect::Impl {
         Cached<std::array<float, 3>> constant_alpha;
         Cached<std::array<float, 4>> fog;
         Cached<std::array<float, 3>> fog_color;
-        Cached<std::array<float, 1>> fog_center;
-        Cached<std::array<float, 10>> fog_table;
+        Cached<std::array<float, 1>> fog_start;
         Cached<std::array<std::uint32_t, 1>> z_bias;
         std::uint64_t used = 0, segment = 0;
-        // Small draws of a batchable program use its batched variant; see draw_batched.
         bool batchable = false;
         Program* batched = nullptr;
-        // A batched program's variants by their options (batched_options_mask).
         std::array<Program*, batched_options_mask + 1> variants{};
-        // Resident draws that differ only in their position and normal matrix share one
-        // instanced draw of this variant; see join_instances.
         bool instanceable = false;
         Program* instanced = nullptr;
-        // GL thread: handed to the builder; the segment that last found it unbuilt; the driver
-        // rejected it.
+        // GL thread.
         bool requested = false, rejected = false;
-        std::uint64_t unbuilt = 0;
+        std::uint64_t unbuilt_segment = 0;
         std::chrono::steady_clock::time_point requested_at{};
-        // Recording thread: the segment that last queued it for warm-up.
-        std::uint64_t warmed = 0;
+        // Recording thread.
+        std::uint64_t warmed_segment = 0;
         std::uint64_t uniform_record_segment = ~std::uint64_t{0};
         std::uint32_t uniform_record_state = 0;
-        bool uniform_chain_valid = false; // GL thread; a skipped record breaks its delta chain.
+        bool uniform_chain_valid = false; // GL thread. A skipped record breaks the delta chain.
     };
     struct TextureKey {
         std::uint32_t address = 0, image = 0, levels = 0, palette = 0;
@@ -291,72 +252,63 @@ struct GlesDirect::Impl {
         GLuint name = 0;
         std::size_t bytes = 0, source_bytes = 0;
         const std::uint8_t* pointer = nullptr;
-        // Source write generation at the last content check; see Geometry for the policy.
+        // Source write generation at the last content check.
         std::uint64_t generation = 0;
         bool volatile_data = false;
-        // Source bytes of a large texture that has changed, as last decoded; see update_rows.
+        // Source bytes as last decoded; see update_rows.
         std::vector<std::uint8_t> shadow;
     };
     struct Run { StreamFormat format; std::uint32_t base = 0, vertices = 0; };
-    // Converted indexed geometry resident in its own GL buffers; only the FIFO
-    // bytes and source-span hashes stay on the CPU for validation.
     struct Geometry {
-        // First, what every hit reads.
+        // First, because every hit reads them.
         std::uint64_t hash = 0, key_hash = 0, key_hash2 = 0;
-        // MemoryReader::write_epoch when every span was last found unchanged.
         std::uint64_t validated_epoch = 0;
         std::uint64_t segment = 0, inserted = 0;
-        // Display-list payload identity: unchanged while its source reports no write.
-        // Set while the entry is the one geometry_pointers names for its source, key and size.
-        const void* fifo_pointer = nullptr; // The payload's source key (MemoryReader::source_identity).
+        // Set while geometry_pointers names this entry.
+        const void* fifo_pointer = nullptr; // MemoryReader::source_identity.
         std::uint64_t fifo_generation = 0;
         GLuint buffer = 0;
         std::int32_t arena = -1, base_vertex = 0;
         std::uint32_t vertex_count = 0, index_count = 0;
         std::uint32_t index_offset = 0, payload = 0;
+        std::uint32_t vertex_base = 0; // From base_vertex; the packed indices include it.
         StreamFormat format;
         bool short_indices = false;
-        // Compared in full every frame once a source changed without a reported write.
+        // A source changed without a reported write: compared in full every frame.
         bool volatile_data = false;
-        std::uint8_t phase = 0; // Frame offset of the entry's periodic full comparison.
-        bool kept = false; // Enough later frames drew it to count as reused (source_hit).
-        // Object-space position bounds (min xyz, max xyz) of single-matrix geometry.
+        std::uint8_t phase = 0; // Of the entry's periodic full comparison.
+        bool kept = false; // Enough later frames drew it (source_hit).
+        // Of single-matrix geometry in object space: min xyz, max xyz.
         bool boxed = false;
         std::array<float, 6> box{};
         struct Span { unsigned array; std::uint32_t base; std::size_t first, end; std::uint8_t native_unit; bool host_order;
                       std::vector<std::uint8_t> bytes; std::uint64_t generation; };
         std::vector<Span> spans;
-        // Second word of the payload-and-key hash: a hit needs both words and the size.
         std::uint64_t hash2 = 0;
         std::vector<std::uint32_t> key;
         std::vector<std::uint8_t> fifo;
-        // Loose entries own buffer and keep data for later packing; packed ones live in an arena.
+        // Loose entries own buffer and keep data for packing; packed ones live in an arena.
         std::vector<std::uint8_t> data;
         std::size_t bytes = 0;
-        // Large meshes also keep bounds per run of consecutive triangles, so draws
-        // submit only the runs inside the clip volume.
-        // Indices [first, first + count) referencing vertices [low, high].
+        // Indices [first, first + count) reference vertices [low, high]. Runs outside the clip volume are not drawn.
         struct Cluster { std::uint32_t first, count; std::array<float, 6> box; std::uint32_t low, high; };
         std::vector<Cluster> clusters;
     };
-    // Mali drivers pay per draw for every live buffer object, and writing into a
-    // buffer that submitted draws use makes them copy it whole. New geometry gets
-    // its own buffer; settled entries are packed into a fresh exact-size arena.
-    // Packed entries share one vertex array per arena and stream format and are
-    // addressed by base vertex, keeping the number of driver objects small.
+    // Mali pays per draw for every live buffer, and copies a whole buffer written while submitted draws use it, so an
+    // arena is written once, before its first draw. Entries of one format are adjacent and share a base vertex, so
+    // draws can merge.
     struct Arena { GLuint buffer = 0; std::size_t capacity = 0, live = 0; };
     std::vector<Arena> arenas;
     std::vector<Geometry*> loose;
     std::size_t loose_bytes = 0;
-    // Draw identities whose sources changed after caching; they are streamed.
+    // Their sources changed after caching, so they are streamed.
     std::unordered_map<std::uint64_t, std::uint8_t> unstable_geometry;
     std::list<Geometry> geometries, retired_geometries;
     std::unordered_set<std::uint32_t> volatile_bases;
     std::vector<std::uint8_t> geometry_vertices;
     std::vector<std::uint32_t> geometry_indices;
     std::unordered_multimap<std::uint64_t, std::list<Geometry>::iterator> geometry_index;
-    // One entry per payload source, geometry key and payload size: a model's list drawn
-    // from several vertex arrays has an entry per array base under one source.
+    // One list drawn from several vertex arrays has an entry per array base.
     struct SourceKey {
         const void* pointer; std::uint64_t key; std::size_t size;
         bool operator==(const SourceKey& o) const { return pointer == o.pointer && key == o.key && size == o.size; }
@@ -422,23 +374,19 @@ struct GlesDirect::Impl {
     }
     std::unordered_map<SourceKey, ConvertedGeometry, SourceKeyHash> converted_geometry;
     std::size_t converted_bytes = 0;
-    // Sources whose new entries are not reused in later frames, such as a model's list drawn
-    // from vertex arrays the CPU rewrites at another address every frame, are streamed.
-    // reused counts the later frames that drew the source's newest entry.
+    // Entries that later frames do not reuse are streamed, such as lists over arrays the CPU rewrites at another
+    // address every frame. reused counts the later frames that drew the newest entry.
     struct SourceUse { std::uint64_t inserted = 0, hit = 0; std::uint8_t reused = 0, unreused = 0; };
     static constexpr unsigned reused_frames = 4;
     std::unordered_map<const void*, SourceUse> source_uses;
-    // Payloads without a source identity, by content hash and the frame last seen. They are
-    // cached once their content shows up again; vertices a port rewrites with new content for
-    // each draw, such as Dusklight's grass, stream instead of being inserted every frame.
+    // Payloads without a source identity, by content hash and the frame last seen. Cached once their content repeats.
     std::unordered_map<std::uint64_t, std::uint64_t> sourceless_seen;
     std::uint64_t sourceless_pruned = 0;
-    MemoryReader::SourceIdentity source; // The current draw's payload source (find_geometry_by_pointer).
+    MemoryReader::SourceIdentity source; // The current draw's.
     std::vector<std::uint32_t> geometry_key;
     std::uint64_t geometry_key_hash = 0, geometry_key_hash2 = 0, draw_hash2 = 0;
     StreamArraySpans spans;
-    // Resident geometry as drawn: copied at record time, since packing moves entries
-    // while earlier segments may still be executing.
+    // Copied at record time, because packing moves entries while earlier segments may still execute.
     struct GeometryDraw {
         GLuint buffer = 0;
         StreamFormat format;
@@ -447,9 +395,12 @@ struct GlesDirect::Impl {
         bool short_indices = false;
         bool split = false;
         std::uint32_t static_offset = 0, dynamic_offset = 0;
+        bool operator==(const GeometryDraw& o) const {
+            return buffer == o.buffer && format == o.format && base_vertex == o.base_vertex && index_offset == o.index_offset &&
+                   short_indices == o.short_indices && split == o.split && static_offset == o.static_offset && dynamic_offset == o.dynamic_offset;
+        }
     };
-    // Mali-G31 r20p0 fetches wrong attributes for some draws whose split vertex bindings start
-    // off this boundary.
+    // Mali-G31 r20p0 fetches wrong attributes for some draws whose split vertex bindings start off this boundary.
     static constexpr std::size_t binding_alignment = 64;
     static std::size_t align_binding(std::size_t offset) { return (offset + binding_alignment - 1) & ~(binding_alignment - 1); }
     GeometryDraw stream_geometry(ConvertedGeometry& entry, const StreamFormat& format) {
@@ -498,8 +449,7 @@ struct GlesDirect::Impl {
         return {stream_pages[entry.page].buffer, format, 0, entry.index_offset, short_indices, true,
                 entry.static_offset, entry.dynamic_offset};
     }
-    // Offsets of a draw's GXMatrices, GXTransform and GXPost blocks in the segment's
-    // uniforms; post is no_block for programs without GXPost.
+    // Offsets in the segment's uniforms. post is no_block for programs without GXPost.
     static constexpr std::uint32_t no_block = ~0u;
     struct Blocks {
         std::uint32_t matrices = 0, shared = 0, post = no_block;
@@ -515,7 +465,7 @@ struct GlesDirect::Impl {
         std::uint32_t run, first, count, low, high;
         std::array<GLuint, 8> textures, samplers;
         std::array<std::uint32_t, 3> latches;
-        // Instanced records: instance count and the offset of their rows in the segment's uniforms.
+        // instance_offset is into the segment's uniforms.
         std::uint32_t instances = 0, instance_offset = 0;
         std::uint16_t uniform_changes = 0xffff;
         std::uint8_t texture_changes = 0xff;
@@ -545,11 +495,9 @@ struct GlesDirect::Impl {
         DrawStateView(const DirectRasterState& r, const DirectTextureState& t, const TevUniforms& v)
             : raster_state(r), tev(v), raster(r.raster), pixel_controls(r.pixel_controls), alpha_write(r.alpha_write), constant_alpha(r.constant_alpha), coordinate_scale(t.coordinate_scale), image_size(t.image_size), indirect_scale(t.indirect_scale), sampler_lod(t.sampler_lod), indirect_rows(t.indirect_rows), textures(t.textures) {}
     };
-    // Everything one flush hands to the GL thread: GL work recorded since the last
-    // flush runs first, then the draws, then deletions of objects they used.
-    // Sources reported unchanged are still compared in full every 64th frame, staggered
-    // per entry, against writes that bypass the report.
-    static constexpr unsigned full_check_period = 63;
+    // Every 64th frame, staggered per entry, sources reported unchanged are still compared, to catch unreported writes.
+    static constexpr unsigned full_check_mask = 63;
+    // before runs first, then the draws, then after (deletions of objects they used).
     struct Segment {
         std::vector<std::function<void()>> before, after;
         std::vector<Program*> warm;
@@ -565,14 +513,13 @@ struct GlesDirect::Impl {
         bool drop = false;
         std::optional<StripTile> tile;
     };
-    std::uint64_t rendered_flushes = 0;
+    std::uint64_t rendered_flushes = 0, strip_states = 0;
     std::vector<std::function<void()>> pending, retiring;
     std::vector<Program*> warming;
-    // Executed segments return here with their storage kept for the next flush.
+    // Kept for their storage.
     std::mutex spare_mutex;
     std::vector<std::shared_ptr<Segment>> spare_segments;
-    // GL names generated on the GL thread ahead of use; recording takes them so
-    // records can name objects whose creation is still queued.
+    // Generated ahead of use, so records can name objects whose creation is still queued.
     struct NamePool {
         std::mutex mutex;
         std::vector<GLuint> textures, buffers, samplers, framebuffers;
@@ -583,70 +530,67 @@ struct GlesDirect::Impl {
     GlesDirectLimits limits;
     FramebufferFetch fetch;
     Target target;
+    gl::RenderPass own_pass;
+    gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
+    UnreportedWrites unreported;
     std::vector<std::unique_ptr<Program>> programs;
     // GL thread.
     std::unique_ptr<GlesProgramCache> program_cache, internal_cache;
-    // Declared after the cache it fills, so it stops first.
+    std::unique_ptr<ProgramList> program_list;
+    // Declared after the cache and the list it fills, so it stops first.
     std::unique_ptr<GlesProgramBuilder> builder;
-    std::unique_ptr<ProgramList> program_list; // GL thread.
     std::atomic<std::uint64_t> link_us{0}, unready_draws{0};
     std::array<std::atomic<std::uint64_t>, 5> program_waits{};
     std::atomic<std::uint64_t> program_wait_max_ms{0}, fallback_links{0}, fallback_link_max_ms{0};
-    std::chrono::steady_clock::time_point last_fallback{}; // GL thread: end of its last link of an unready program.
+    std::chrono::steady_clock::time_point last_fallback{}; // GL thread: the end of its last link of an unready program.
     std::uint64_t gl_segments = 0; // GL thread.
     std::atomic<std::uint64_t> rejected_programs{0};
-    std::unordered_multimap<std::uint64_t, Program*> program_index;
+    struct ProgramWords { std::vector<std::uint32_t> words; Program* program; };
+    std::unordered_multimap<std::uint64_t, ProgramWords> program_index;
     std::vector<std::unique_ptr<Texture>> textures;
     std::unordered_multimap<std::uint64_t, Texture*> texture_index;
     std::vector<std::pair<std::uint32_t, GLuint>> samplers;
     std::map<std::uint32_t, GlesResidentCopy> copies;
-    // Older copies whose bytes newer ones overlap, oldest first. The bytes each writes and no
-    // newer copy covers are disjoint from each other's and from those of every copy in copies.
+    // Copies that newer ones partly overlap, oldest first. No two copies own the same byte.
     std::vector<GlesResidentCopy> shadowed;
+    static constexpr std::size_t max_shadowed = 8;
     std::uint64_t stamps = 0, serials = 0;
-    // The most bytes a copy in copies spans: copies starting this far before an address can reach it.
+    // The most bytes a copy spans, so only copies starting this close before an address can reach it.
     std::size_t widest = 0;
-    // The bytes copies and shadowed hold, as [begin, end) addresses, for resident_in on other
-    // threads: each copy's destination and each shadowed copy's uncovered ranges. Up to
-    // inline_ranges of them are also kept in atomics under a sequence count (odd while being
-    // written), so transfers check them without a lock; more are read under the mutex.
+    // What copies and shadowed hold, for resident_in on other threads. Up to inline_ranges are also in atomics under a
+    // sequence count (odd while written), so transfers check them without a lock.
     static constexpr std::size_t inline_ranges = 32;
     mutable std::mutex published_mutex;
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>> published;
     std::atomic<std::uint64_t> published_sequence{0};
     std::atomic<std::size_t> published_count{0};
     std::array<std::atomic<std::uintptr_t>, 2 * inline_ranges> published_inline{};
-    // Copy targets are reused only once the GPU has retired their last frame of use:
-    // rendering into a texture that pending draws still sample makes the driver wait.
+    // Reused once the GPU has retired their last frame: the driver waits before rendering into a texture in use.
     struct SpareTarget { int width, height; GLuint texture, framebuffer; std::uint64_t frame; };
     std::vector<SpareTarget> spare_targets;
     std::size_t spare_bytes = 0;
-    // Textures made on the GPU from a resident copy, for lookups the copy cannot serve itself:
-    // its top-left part (crop), its rows plus memory rows below (extend), its I4/I8 values
-    // through a CI palette (palette, with key the palette's hash and the palette texture), or
-    // memory with copies over it (compose, with token the lookup's address and key its sources).
+    // Textures made from a resident copy for lookups it cannot serve itself: its top-left part, its rows with memory
+    // rows below, its values through a CI palette (key: the palette's hash), or memory with copies over it (key: the
+    // sources).
     enum class CropKind : std::uint8_t { crop, extend, palette, compose };
     struct Crop {
         std::uint32_t token; unsigned width, height; GLuint texture, framebuffer;
         std::uint64_t key = 0; CropKind kind = CropKind::crop; GLuint palette = 0;
-        std::uint64_t used = 0; // The frame a compose texture was last looked up.
+        std::uint64_t used = 0; // The last frame a lookup used a compose texture.
     };
-    // The copies the current lookup composes from; see composable().
+    // The current lookup's sources; see composable().
     struct Placed { std::uint64_t serial; GLuint texture; int left, top, width, height; };
     std::vector<Placed> composing;
     std::vector<Crop> crops;
     std::vector<std::uint8_t> vertices, scratch;
     UniformBytes uniforms;
-    // Bytes the bound GXMatrices ranges reach: a packed block is bound at its declared size
-    // over whatever follows it, so the segment's uniforms are padded to this on flush.
+    // Bytes the bound GXMatrices ranges reach. Blocks are bound at their declared size, so flush pads uniforms to this.
     std::size_t uniform_reach = 0;
-    // The draw's GXMatrices rows, packed (pack_matrix_rows) or in the full form.
     std::array<TransformVector, transform_matrix_rows> draw_rows{};
     unsigned draw_row_count = 0;
-    // GXTransform and GXPost as last appended (its other fields unused); a draw's blocks start
-    // as copies of them, so lanes its program does not read never differ.
-    // Each builder leaves its own built and retained fields equal.
+    // GXTransform and GXPost as last appended, and as being built from them, so lanes a program does not read never
+    // differ. Each builder leaves both equal.
     TransformUniforms shared_block{}, built_block{};
     struct { bool valid = false; std::uint64_t segment = 0; unsigned count = 0; std::uint32_t offset = 0; } last_matrices;
     struct { bool valid = false; std::uint64_t segment = 0, registers = 0, lights = 0, latch = 0; const Program* program = nullptr;
@@ -656,7 +600,7 @@ struct GlesDirect::Impl {
     std::vector<Record> records;
     std::vector<DrawStateRecord> states;
     std::vector<DirectRasterState> raster_states;
-    // Plans the caches dropped; recorded draws may still point at them.
+    // Recorded draws may still point at these plans.
     std::vector<std::shared_ptr<const void>> retired_plans;
     template<class T> void replace_plan(std::shared_ptr<const T>& plan, std::shared_ptr<const T> next) {
         if (plan) retired_plans.push_back(std::move(plan));
@@ -815,16 +759,16 @@ struct GlesDirect::Impl {
         index = static_cast<std::uint32_t>(states.size());
         const auto raster = snapshot_raster(cached.groups.raster, *cached.raster, expanded);
         states.push_back({raster, cached.textures.get(), cached.tev, cached.groups, expanded});
+        strip_states += cached.raster->raster.strip || cached.raster->raster.split;
         stats.state_snapshot_bytes += sizeof(DrawStateRecord);
         ++stats.state_plans;
         cached.segment = segment; cached.index = index; cached.expanded = expanded;
         return {};
     }
     std::uint64_t segment = 1, frame = 1, sequence = 0;
-    // The last frame in which every texture was found in use.
+    // The last frame that used every texture.
     std::uint64_t textures_in_use = 0;
-    // Keyed by the BP revision that ignores TEV colour writes, which most draws make, and
-    // the CP revision that ignores array bindings, which most draws change.
+    // bp ignores TEV colour writes and cp array bindings, which change between most draws.
     struct { bool valid = false; std::uint64_t bp = 0, cp = 0, xf = 0; std::uint32_t registers = 0; std::uint8_t vat = 0;
              Program* program = nullptr; std::uint8_t latch = 0; } last_program;
     struct { bool valid = false; std::uint64_t bp = 0; std::uint32_t word = 0; } last_registers;
@@ -832,12 +776,11 @@ struct GlesDirect::Impl {
              TextureCmprModel cmpr{}; } last_state;
     struct { bool valid = false; std::uint64_t memory = 0, registers = 0, indices = 0, segment = 0, latch = 0; const Program* program = nullptr;
              bool full = false; Blocks blocks; std::array<std::uint32_t, 3> latches{}; } last_uniform;
-    // The XF's latched normal, binormal and tangent: components held (0, 3 or 9), values and
-    // a revision that changes with them.
+    // The normal, binormal and tangent the XF latched; latch_components is 0, 3 or 9.
     std::uint8_t latch_components = 0;
     std::array<float, 9> latch{};
     std::uint64_t latch_revision = 0;
-    // Raw bytes captured since the last decode; only draws that read the latch convert them.
+    // Decoded only when a draw reads the latch.
     LatchedNormal pending_latch;
     bool latch_pending = false;
     void resolve_latch() {
@@ -849,7 +792,7 @@ struct GlesDirect::Impl {
     }
     struct { bool valid = false; std::uint64_t bp = 0, segment = 0, frame = 0; const Program* program = nullptr;
              std::array<GLuint, 8> textures{}, samplers{}; std::array<std::uint64_t, 8> palettes{}; } last_textures;
-    // Palette contents a CI texture reads, as a generation; 0 for other formats.
+    // 0 for formats without a palette.
     static std::uint64_t palette_generation(const State& state, const TextureDescriptor& d) {
         const auto bytes = palette_bytes(d.format);
         std::uint64_t generation = 0;
@@ -872,9 +815,7 @@ struct GlesDirect::Impl {
         uniform_reach = std::max(uniform_reach, offset + declared);
         return static_cast<std::uint32_t>(offset);
     }
-    // The rows a draw with the XF's matrix indices reads, packed: its position matrix (unless
-    // batched, which transforms positions on the CPU), its normal matrix when read, then each
-    // texgen's rows, shared by texgens of the same rows. latches name the packed rows.
+    // Position (unless the CPU transforms the batch), normal when read, then each texgen's rows. latches name the rows.
     void pack_matrix_rows(const State& state, const TransformPipeline& t, bool batched, std::array<std::uint32_t, 3>& latches) {
         const auto* xf = state.xf_data();
         unsigned n = 0;
@@ -904,15 +845,14 @@ struct GlesDirect::Impl {
         }
         draw_row_count = n;
     }
-    // The full form, for vertices that carry their own matrix indices.
+    // For vertices that carry their own matrix indices.
     void full_matrix_rows(const State& state) {
         const auto* xf = state.xf_data();
         std::memcpy(draw_rows.data(), xf, 64 * 16);
         for (unsigned i = 0; i < 32; ++i) { std::memcpy(draw_rows[64 + i].data(), xf + 0x400 + i * 3, 12); draw_rows[64 + i][3] = 0.0f; }
         draw_row_count = transform_matrix_rows;
     }
-    // The draw's rows as a GXMatrices block, the previous block when equal. A draw without
-    // rows binds offset 0, inside the padded uniforms.
+    // Offset 0 for a draw without rows, inside the padded uniforms.
     std::uint32_t matrix_block() {
         if (!draw_row_count) { uniform_reach = std::max(uniform_reach, transform_matrix_bytes); return 0; }
         const std::size_t bytes = std::size_t{draw_row_count} * 16;
@@ -924,7 +864,6 @@ struct GlesDirect::Impl {
         ++stats.uniform_blocks;
         return offset;
     }
-    // GXTransform with what the program reads; appended only when that differs from the last.
     std::uint32_t shared_offset(const State& state, const Program& p, std::uint64_t latch_used) {
         if (last_shared.valid && last_shared.segment == segment && last_shared.program == &p &&
             last_shared.registers == state.xf_register_revision() && last_shared.lights == state.xf_post_light_revision() &&
@@ -944,7 +883,6 @@ struct GlesDirect::Impl {
         last_shared = {true, segment, state.xf_register_revision(), state.xf_post_light_revision(), latch_used, &p, offset};
         return offset;
     }
-    // GXPost for programs that declare it, likewise.
     std::uint32_t post_offset(const State& state, const Program& p) {
         const auto rows = transform_post_rows(p.plan->transform);
         if (!rows) return no_block;
@@ -963,7 +901,7 @@ struct GlesDirect::Impl {
         last_post = {true, segment, state.xf_post_light_revision(), rows, offset};
         return offset;
     }
-    // An evicted program's address may come back.
+    // Its address may come back.
     void forget_program(const Program* p) {
         if (last_uniform.program == p) last_uniform.valid = false;
         if (last_shared.program == p) last_shared.valid = false;
@@ -971,6 +909,9 @@ struct GlesDirect::Impl {
     std::vector<std::uint8_t> batch_vertices, expansion;
     void textures_changed() { last_textures.valid = false; batch.valid = false; }
     GLuint vao = 0, vbo = 0, ibo = 0, ubo = 0, dynamic_vbo = 0;
+    struct FogRange { float center; std::array<float, 10> table; GLuint buffer = 0; };
+    std::array<FogRange, 4> fog_ranges{};
+    unsigned next_fog_range = 0;
     GLint uniform_alignment = 256;
     // GL thread.
     std::unordered_map<std::uint64_t, GLuint> geometry_vaos;
@@ -989,7 +930,8 @@ struct GlesDirect::Impl {
             gl_check("direct renderer initialization");
             if (limits.shading == DirectShading::fast && program_cache->enabled() && limits.background_programs)
                 builder = std::make_unique<GlesProgramBuilder>(*program_cache, limits.program_lists, fetch, 2u, limits.builder_policy,
-                    GlesInternalPrograms{internal_cache.get(), [this](const auto& words) { return internal_sources(words); }});
+                    GlesInternalPrograms{internal_cache.get(), [this](const auto& words) { return internal_sources(words); }},
+                    program_list.get());
         }, true);
     }
     ~Impl() {
@@ -1017,10 +959,11 @@ struct GlesDirect::Impl {
                 glDeleteSamplers(GLsizei(names.samplers.size()), names.samplers.data());
                 glDeleteFramebuffers(GLsizei(names.framebuffers.size()), names.framebuffers.data());
                 glDeleteBuffers(1, &vbo); glDeleteBuffers(1, &ibo); glDeleteBuffers(1, &ubo); glDeleteBuffers(1, &dynamic_vbo); glDeleteVertexArrays(1, &vao);
+                for (const auto& r : fog_ranges) glDeleteBuffers(1, &r.buffer);
             }, true);
         } catch (...) {}
     }
-    // Runs GL work after all previously submitted work, on the thread owning the context.
+    // After all earlier work, on the thread that owns the context.
     void run_gl(std::function<void()> op, bool wait) {
         sync_stats::Context ctx(sync_stats::context("gl: segment"));
         if (target.execute) target.execute(std::move(op), wait);
@@ -1050,7 +993,7 @@ struct GlesDirect::Impl {
         }
         return name;
     }
-    // GL thread: tops every pool up to 64 names.
+    // GL thread.
     void refill() {
         std::vector<GLuint>* pools[] = {&names.textures, &names.buffers, &names.samplers, &names.framebuffers};
         std::size_t need[4];
@@ -1070,7 +1013,7 @@ struct GlesDirect::Impl {
     void retire_texture(GLuint name) { if (name) retiring.push_back([this, name] { settle_copy(name); glDeleteTextures(1, &name); }); }
     void settle_copy(GLuint texture) { if (target.settle_copy) target.settle_copy(texture); }
     void retire_framebuffer(GLuint name) { if (name) retiring.push_back([name] { glDeleteFramebuffers(1, &name); }); }
-    // GL thread: a buffer's vertex arrays go with it.
+    // GL thread.
     void delete_buffer(GLuint name) {
         for (auto it = geometry_vaos.begin(); it != geometry_vaos.end();) {
             if ((it->first >> 32) == name) { glDeleteVertexArrays(1, &it->second); it = geometry_vaos.erase(it); }
@@ -1087,14 +1030,12 @@ struct GlesDirect::Impl {
             last_program.xf == state.xf_register_revision() && last_program.vat == draw.vat && last_program.registers == registers &&
             last_program.latch == latch_components) {
             ++stats.program_hits;
-            last_program.program->used = ++sequence; last_program.program->segment = segment;
+            use(*last_program.program);
             return *last_program.program;
         }
         const auto key = direct_program_key(state, draw.layout, fetch, limits.shading, latch_components);
         const auto hash = key.hash;
-        Program* found = nullptr;
-        const auto range = program_index.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it) if (key.matches(state, it->second->words)) { found = it->second; break; }
+        Program* found = find_program(hash, [&](const auto& other) { return key.matches(state, other); });
         if (!found) {
             direct_program_words(state, draw.layout, fetch, limits.shading, words, latch_components);
             auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, false, latch_components);
@@ -1103,58 +1044,50 @@ struct GlesDirect::Impl {
             found->batchable = batchable(*found->plan);
             found->instanceable = instanceable(*found->plan);
         } else ++stats.program_hits;
-        found->used = ++sequence; found->segment = segment;
+        use(*found);
         last_program = {true, state.bp_state_revision(), state.cp_layout_revision(), state.xf_register_revision(), registers, draw.vat, found,
                         latch_components};
         return *found;
     }
-    // Eye-space positions are exact for any pipeline that reads no object-space
-    // normal or position input; TEV registers then travel per vertex.
-    // A layout may carry normals the program never reads; draw_batched drops them.
+    // Batched positions are in eye space, so the program may read no object-space input.
     static bool batchable(const DirectProgram& p) {
         return p.fast && !p.transform.latched_normal && !transform_reads_object_space(p.transform);
     }
+    template<class Match> Program* find_program(std::uint64_t hash, Match matches) const {
+        const auto range = program_index.equal_range(hash);
+        for (auto it = range.first; it != range.second; ++it) if (matches(it->second.words)) return it->second.program;
+        return nullptr;
+    }
+    void use(Program& p) { p.used = ++sequence; p.segment = segment; }
+    // The program of base's words followed by word; plan runs when it does not exist yet. Null when plan fails.
+    template<class Plan> Program* derived_program(const Program& base, std::uint32_t word, Plan plan) {
+        words = base.words;
+        words.push_back(word);
+        const auto hash = hash_words(words);
+        if (auto* found = find_program(hash, [&](const auto& other) { return other == words; })) return found;
+        auto planned = plan();
+        return planned ? &create_program(hash, std::move(planned.program)) : nullptr;
+    }
     Program* batched_program(Program& base, const State& state, const Draw& draw) {
-        if (!base.batched) {
-            words = base.words;
-            words.push_back(batched_program_word);
-            const auto hash = hash_words(words);
-            Program* found = nullptr;
-            const auto range = program_index.equal_range(hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second->words == words) { found = it->second; break; }
-            if (!found) {
-                auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, true);
-                if (!planned) { base.batchable = false; return nullptr; }
-                found = &create_program(hash, std::move(planned.program));
-            }
-            base.batched = found;
-        }
-        base.batched->used = ++sequence; base.batched->segment = segment;
+        if (!base.batched)
+            base.batched = derived_program(base, batched_program_word, [&] {
+                return plan_direct_program(state, draw.layout, fetch, limits.shading, true); });
+        if (!base.batched) { base.batchable = false; return nullptr; }
+        use(*base.batched);
         return base.batched;
     }
-    // The variant of a batched program with options; p itself without any.
     Program* batched_variant(Program& p, const State& state, const Draw& draw, std::uint32_t options) {
         if (!options) return &p;
         auto& variant = p.variants[options];
-        if (!variant) {
-            words = p.words;
-            words.push_back(options);
-            const auto hash = hash_words(words);
-            Program* found = nullptr;
-            const auto range = program_index.equal_range(hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second->words == words) { found = it->second; break; }
-            if (!found) {
+        if (!variant)
+            variant = derived_program(p, options, [&] {
                 auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, true, 0, false, options);
                 if (!planned) throw std::runtime_error(planned.status.message);
-                found = &create_program(hash, std::move(planned.program));
-            }
-            variant = found;
-        }
-        variant->used = ++sequence; variant->segment = segment;
+                return planned; });
+        use(*variant);
         return variant;
     }
-    // Fast programs without emboss texgens, which read the normal matrix outside the
-    // instanced rows; see generate_transform_glsl.
+    // Emboss texgens read the normal matrix outside the instanced rows; see generate_transform_glsl.
     static bool instanceable(const DirectProgram& p) {
         if (!p.fast || p.batched) return false;
         for (unsigned i = 0; i < p.transform.texgen_count; ++i)
@@ -1162,24 +1095,14 @@ struct GlesDirect::Impl {
         return true;
     }
     Program* instanced_program(Program& base, const State& state, const Draw& draw) {
-        if (!base.instanced) {
-            words = base.words;
-            words.push_back(instanced_program_word);
-            const auto hash = hash_words(words);
-            Program* found = nullptr;
-            const auto range = program_index.equal_range(hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second->words == words) { found = it->second; break; }
-            if (!found) {
-                auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, false, latch_components, true);
-                if (!planned) { base.instanceable = false; return nullptr; }
-                found = &create_program(hash, std::move(planned.program));
-            }
-            base.instanced = found;
-        }
-        base.instanced->used = ++sequence; base.instanced->segment = segment;
+        if (!base.instanced)
+            base.instanced = derived_program(base, instanced_program_word, [&] {
+                return plan_direct_program(state, draw.layout, fetch, limits.shading, false, latch_components, true); });
+        if (!base.instanced) { base.instanceable = false; return nullptr; }
+        use(*base.instanced);
         return base.instanced;
     }
-    // Packed rows (pack_matrix_rows): the position matrix, then the normal matrix when read.
+    // rows are in pack_matrix_rows order.
     void append_instance_rows(const TransformVector* rows, bool normal) {
         const auto at = uniforms.size();
         uniforms.resize(at + transform_instance_rows * 16);
@@ -1194,11 +1117,7 @@ struct GlesDirect::Impl {
                (x.raster == y.raster || x.groups.raster == y.groups.raster || raster_states[x.raster] == raster_states[y.raster]) &&
                (x.textures == y.textures || *x.textures == *y.textures);
     }
-    // Adds the draw as an instance of the previous record when both draw the same resident
-    // geometry with the same program, state, textures, latches and GXTransform and GXPost
-    // blocks, and their packed rows differ only in the position and normal matrix. The
-    // previous record becomes an instanced draw of the program's instanced variant on its
-    // first join. The draw's rows are in draw_rows.
+    // Instances the previous record when only the position and normal matrix differ.
     struct { bool open = false; std::uint32_t record = 0, base = 0; unsigned pn = 0; } instance_group;
     bool join_instances(Program& p, const State& state, const Draw& draw, const GeometryDraw& geometry, std::uint32_t count,
                         std::uint32_t low, std::uint32_t high, const std::array<std::uint32_t, 3>& latches, const Blocks& blocks) {
@@ -1210,7 +1129,7 @@ struct GlesDirect::Impl {
         auto& last = records.back();
         const auto index = static_cast<std::uint32_t>(records.size() - 1);
         const bool grouped = instance_group.open && instance_group.record == index;
-        // Games rewrite unchanged state between draws: a new plan with the same content is the same state.
+        // Games rewrite unchanged state between draws, so plans are compared by content.
         if (!last.resident || !(last.program == &p || (grouped && last.program == p.instanced)) || !same_state(last.state, last_state.index) ||
             last.textures != last_textures.textures || last.samplers != last_textures.samplers || last.latches != latches ||
             last.geometry.buffer != geometry.buffer || last.geometry.base_vertex != geometry.base_vertex ||
@@ -1225,13 +1144,12 @@ struct GlesDirect::Impl {
             return false;
         const std::size_t bytes = std::size_t{draw_row_count} * 16;
         if (!grouped && (last.instances || last.blocks.matrices + bytes > uniforms.size())) return false;
-        // The same program and latches pack the same rows; the texgen rows must match.
+        // The same program and latches pack the same rows, but the texgen rows can differ.
         const auto* base = uniforms.data() + (grouped ? instance_group.base : last.blocks.matrices);
         if (std::memcmp(base + instance_rows * 16, draw_rows.data() + instance_rows, bytes - instance_rows * 16)) return false;
         if (!grouped) {
             Program* variant = instanced_program(p, state, draw);
             if (!variant) return false;
-            // The first instance's rows come from its own block.
             const auto first = (uniforms.size() + uniform_alignment - 1) / uniform_alignment * uniform_alignment;
             uniforms.resize(first);
             instance_group = {true, index, last.blocks.matrices, pn};
@@ -1247,15 +1165,26 @@ struct GlesDirect::Impl {
         ++stats.draws; ++stats.instanced_draws;
         return true;
     }
-    // Registers a program for words; it is linked on the GL thread before its first draw.
+    // Linked on the GL thread before its first draw. Words that differ only in registers the program ignores share one
+    // program.
     Program& create_program(std::uint64_t hash, std::shared_ptr<const DirectProgram> plan) {
-        auto entry = std::make_unique<Program>();
-        entry->words = words; entry->hash = hash; entry->plan = std::move(plan);
-        Program* found = entry.get();
-        programs.push_back(std::move(entry));
-        program_index.emplace(hash, found);
         ++stats.program_misses;
-        found->used = ++sequence; found->segment = segment;
+        const auto source_hash = hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->vertex.data()), plan->vertex.size()) ^
+                                 hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->fragment.data()), plan->fragment.size());
+        const auto same = std::find_if(programs.begin(), programs.end(), [&](const auto& p) {
+            return p->source_hash == source_hash && same_direct_program(*p->plan, *plan); });
+        Program* found = same == programs.end() ? nullptr : same->get();
+        if (!found) {
+            auto entry = std::make_unique<Program>();
+            entry->words = words; entry->source_hash = source_hash; entry->plan = std::move(plan);
+            found = entry.get();
+            programs.push_back(std::move(entry));
+        }
+        if (program_index.size() >= limits.programs * 16)
+            for (auto it = program_index.begin(); it != program_index.end();)
+                it = it->second.words == it->second.program->words ? std::next(it) : program_index.erase(it);
+        program_index.emplace(hash, ProgramWords{words, found});
+        use(*found);
         evict_programs(found);
         return *found;
     }
@@ -1267,19 +1196,20 @@ struct GlesDirect::Impl {
     }
     // GL thread.
     GLuint link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex, const std::string& fragment) {
-        if (program_list && !words.empty()) program_list->record(words);
+        if (program_list) program_list->record(words);
         return gx::link_program(vertex, fragment, *internal_cache);
     }
+    static bool range_fog(const Program& p) { return p.plan->fast && (p.plan->fog & 16) && (p.plan->fog & 7); }
     // GL thread.
     void link_program(Program& p) {
         const auto start = std::chrono::steady_clock::now();
         p.name = gx::link_program(p.plan->vertex, p.plan->fragment, *program_cache);
-        // Programs are listed when first linked: for a drawn record or a warm-up (see warm).
         if (program_list) program_list->record(p.words);
         link_us += std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
         const auto block = glGetUniformBlockIndex(p.name, "GXTransform");
         if (block == GL_INVALID_INDEX) throw std::runtime_error("missing GX transform uniform block");
         glUniformBlockBinding(p.name, block, 0); glUseProgram(p.name);
+        if (range_fog(p)) glUniformBlockBinding(p.name, glGetUniformBlockIndex(p.name, "GXFogColumns"), 4);
         auto location = [&](const std::string& name) { return glGetUniformLocation(p.name, name.c_str()); };
         for (unsigned i = 0; i < 4; ++i) {
             p.registers[i].location = location("uGxTevRegisters[" + std::to_string(i) + "]");
@@ -1296,18 +1226,16 @@ struct GlesDirect::Impl {
         p.constant_alpha.location = location("uGxConstantAlpha");
         p.fog.location = location("uGxFog");
         p.fog_color.location = location("uGxFogColor");
-        p.fog_center.location = location("uGxFogCenter");
-        p.fog_table.location = location("uGxFogTable[0]");
+        p.fog_start.location = location("uGxFogStart");
         p.alpha.location = location("uGxTevAlphaRef");
         p.pixel.location = location("uGxPixel");
         p.z_bias.location = location("uGxZBias");
         for (unsigned i = 0; i < 8; ++i) glUniform1i(location("uGxTexture" + std::to_string(i)), i);
         gl_check("direct GX program");
     }
-    // GL thread: links p once its binary can be loaded. Without one, the builder compiles it
-    // while draws using p are skipped, instead of stalling frames on the compile.
+    // GL thread. Draws are skipped while the builder compiles their program.
     bool ready(Program& p) {
-        if (p.unbuilt == gl_segments || p.rejected) return false;
+        if (p.unbuilt_segment == gl_segments || p.rejected) return false;
         const auto& v = p.plan->vertex; const auto& f = p.plan->fragment;
         const auto now = std::chrono::steady_clock::now();
         bool fallback = false;
@@ -1315,11 +1243,11 @@ struct GlesDirect::Impl {
             const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(now - p.requested_at);
             const auto since_link = last_fallback == std::chrono::steady_clock::time_point{} ? std::chrono::milliseconds::max()
                                   : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_fallback);
-            // A program a worker already compiles is left to it: linking it here would repeat the compile.
+            // Linking here would repeat a compile that a worker has started.
             if (!link_unready_program(p.requested, waited, limits.unready_link_ms, since_link, limits.unready_link_interval_ms) ||
                 !builder->claim(v, f)) {
-                if (!p.requested) { p.requested = true; p.requested_at = now; builder->request(v, f); }
-                p.unbuilt = gl_segments;
+                if (!p.requested) { p.requested = true; p.requested_at = now; builder->request(v, f, p.words); }
+                p.unbuilt_segment = gl_segments;
                 return false;
             }
             fallback = true;
@@ -1327,7 +1255,6 @@ struct GlesDirect::Impl {
         try {
             link_program(p);
         } catch (const std::exception& e) {
-            // A driver that rejects one generated program costs that program's draws, not the game.
             p.rejected = true;
             if (++rejected_programs <= 8) std::fprintf(stderr, "Shader rejected by the driver, its draws are skipped: %s\n", e.what());
             return false;
@@ -1336,8 +1263,6 @@ struct GlesDirect::Impl {
         if (fallback) last_fallback = std::chrono::steady_clock::now();
         return true;
     }
-    // A program its draws waited for is ready: how long they waited, and the GL thread's link
-    // when it linked the program itself.
     void note_wait(const Program& p, std::chrono::steady_clock::time_point link_start, bool fallback) {
         using std::chrono::duration_cast; using std::chrono::milliseconds;
         const auto end = std::chrono::steady_clock::now();
@@ -1357,11 +1282,10 @@ struct GlesDirect::Impl {
             std::fprintf(stderr, "Shader linked on the GL thread after its draws waited %llu ms (link %llu ms)\n",
                          (unsigned long long)(waited - link), (unsigned long long)link);
     }
-    // Draws culled before the GPU still start their program's build, so geometry that moves into
-    // view, such as a model entering at a screen edge, does not stay missing while it builds.
+    // Culled draws request their program too, so it is built before the model enters the view.
     void warm(Program& p) {
-        if (p.warmed == segment) return;
-        p.warmed = segment;
+        if (p.warmed_segment == segment) return;
+        p.warmed_segment = segment;
         warming.push_back(&p);
     }
     void evict_programs(const Program* keep) {
@@ -1370,8 +1294,8 @@ struct GlesDirect::Impl {
             for (auto it = programs.begin(); it != programs.end(); ++it)
                 if (it->get() != keep && (*it)->segment != segment && (oldest == programs.end() || (*it)->used < (*oldest)->used)) oldest = it;
             if (oldest == programs.end()) return;
-            const auto range = program_index.equal_range((*oldest)->hash);
-            for (auto it = range.first; it != range.second; ++it) if (it->second == oldest->get()) { program_index.erase(it); break; }
+            for (auto it = program_index.begin(); it != program_index.end();)
+                it = it->second.program == oldest->get() ? program_index.erase(it) : std::next(it);
             for (auto& other : programs) {
                 if (other->batched == oldest->get()) other->batched = nullptr;
                 for (auto& variant : other->variants) if (variant == oldest->get()) variant = nullptr;
@@ -1380,7 +1304,7 @@ struct GlesDirect::Impl {
             if (batch.program == oldest->get()) batch.valid = false;
             for (auto& ways : state_plans) for (auto& cached : ways) if (cached.program == oldest->get()) cached.program = nullptr;
             forget_program(oldest->get());
-            // Queued segments may still draw with it; the GL thread deletes it after them.
+            // Queued segments may still draw with it.
             std::shared_ptr<Program> retired(oldest->release());
             retiring.push_back([retired] { if (retired->name) glDeleteProgram(retired->name); });
             programs.erase(oldest);
@@ -1447,7 +1371,7 @@ struct GlesDirect::Impl {
         } else key.levels = 1;
         if (const auto bytes = palette_bytes(d.format)) {
             key.palette = d.bp_words[6];
-            // Unloaded 32-byte chunks hash as a marker; decoding rejects any that are referenced.
+            // Unloaded 32-byte chunks hash as a marker; decoding rejects references to them.
             scratch.assign(bytes + bytes / 32, 0);
             for (std::size_t chunk = 0; chunk < bytes / 32; ++chunk)
                 scratch[bytes + chunk] = state.read_palette(d.palette_offset + chunk * 32, scratch.data() + chunk * 32, 32);
@@ -1473,13 +1397,12 @@ struct GlesDirect::Impl {
             stats.texture_hash_bytes += view.size;
             return hash_bytes(view.data, view.size);
         };
-        // The source bytes' write generation as the reader names them; zero when unknown.
+        // Zero when unknown.
         auto generation_of = [&](const Texture& t) {
             return t.pointer ? memory.source_identity(t.pointer, t.source_bytes).generation : 0;
         };
-        // A large single-level texture that changes is decoded from a copy of its source bytes into its GL
-        // texture, and later changes only in the tile rows that differ from the copy. Not while the open segment
-        // samples it: the write runs before the segment's draws, so decode replaces the texture instead.
+        // Redecodes only the changed tile rows of a large texture. Not while the open segment samples it: the write
+        // would run before that segment's draws.
         auto update_rows = [&](Texture& t, std::uint64_t hash) {
             if (t.key.levels != 1 || t.source_bytes < (256u << 10) || palette_bytes(d.format)) return false;
             const ByteView now = t.segment == segment ? ByteView{} : memory.view(d.address, t.source_bytes);
@@ -1535,7 +1458,10 @@ struct GlesDirect::Impl {
                     const auto hash = content(*entry);
                     if (hash != entry->content) {
                         ++stats.texture_mutations;
-                        if (generation && generation == entry->generation) entry->volatile_data = true;
+                        if (generation && generation == entry->generation) {
+                            entry->volatile_data = true;
+                            unreported.note(WriteCheck::texture, d.address, entry->source_bytes);
+                        }
                         if (!update_rows(*entry, hash)) decode(*entry);
                     }
                     entry->generation = generation_of(*entry);
@@ -1569,9 +1495,11 @@ struct GlesDirect::Impl {
         return from < to && c.owns(std::size_t(from - c.token), std::size_t(to - c.token));
     }
     void materialize(const GlesResidentCopy& c) {
+        const bool known = c.overwritten;
         target.materialize(c);
+        if (c.overwritten && !known) note_overwritten(c);
         ++stats.materialized;
-        // The readback is queued before any later use of the target.
+        // Before any later use of the target.
         retire_shadowed(c);
         invalidate_pointer(c.destination, c.bytes);
     }
@@ -1580,15 +1508,13 @@ struct GlesDirect::Impl {
         materialize(it->second);
         copies.erase(it);
     }
-    // Diagnostic: once per distinct case, why a sampled texture could not use a resident copy.
     void log_materialize_case(const TextureDescriptor& d, unsigned levels, const std::vector<std::map<std::uint32_t, GlesResidentCopy>::iterator>& found) {
         static std::set<std::string> seen;
         for (auto it : found) {
             const auto& c = it->second;
             const auto& p = c.plan;
-            const bool eight_wide = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ||
-                                    d.format == TextureFormat::ci8 || d.format == TextureFormat::ci4;
-            const unsigned tile_width = eight_wide ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
+            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
+            texture_tile(d.format, tile_width, tile_height, tile_bytes);
             std::string why;
             if (found.size() != 1) why += "several-copies ";
             if (it->first != d.address) why += "address ";
@@ -1608,16 +1534,21 @@ struct GlesDirect::Impl {
             if (seen.insert(text).second) std::fprintf(stderr, "%s\n", text);
         }
     }
-    // A written-back copy compares all its memory, so lookups do that once a frame: Super Mario
-    // Sunshine samples its goop map in some 30 draws a frame. A CPU write later in the frame is
-    // seen at the next frame's first lookup.
-    bool intact(const GlesResidentCopy& c) const {
-        if (!c.expected) return c.intact();
-        if (c.verified == frame) return true;
-        if (!c.intact()) return false;
-        c.verified = frame;
+    // A written-back copy compares all its memory, so once a frame; a later CPU write is seen in the next frame.
+    bool intact(const GlesResidentCopy& c) {
+        if (c.expected && c.verified == frame) return true;
+        if (!holds(c)) return false;
+        if (c.expected) c.verified = frame;
         return true;
     }
+    // intact() without the once-a-frame limit.
+    bool holds(const GlesResidentCopy& c) {
+        if (c.intact()) return true;
+        if (!c.overwritten) note_overwritten(c);
+        c.overwritten = true;
+        return false;
+    }
+    void note_overwritten(const GlesResidentCopy& c) { unreported.note(WriteCheck::copy, c.token, c.bytes); }
     GLuint resident(const State& state, const TextureDescriptor& d, unsigned levels, MemoryReader& memory, std::uint64_t palette_hash) {
         const auto bytes = texture_source_bytes(d, levels);
         auto found = overlapping(d.address, bytes);
@@ -1627,9 +1558,10 @@ struct GlesDirect::Impl {
         if (found.size() == 1 && !older) {
             const auto& c = found[0]->second;
             const auto& p = c.plan;
-            const unsigned tile_width = d.format == TextureFormat::i8 || d.format == TextureFormat::i4 ? 8 : 4, tile_bytes = d.format == TextureFormat::rgba8 ? 64 : 32;
+            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
+            texture_tile(d.format, tile_width, tile_height, tile_bytes);
             const unsigned width = p.destination_width(), height = p.destination_height();
-            // With the copy's stride, texel (x, y) of a lookup no larger than the copy is the copy's texel (x, y).
+            // With equal strides, texel (x, y) of a lookup no larger than the copy is the copy's texel (x, y).
             if (found[0]->first == d.address && levels == 1 && static_cast<unsigned>(d.format) == texture_copy_sample_format(p) &&
                 d.width <= width && d.height <= height &&
                 p.stride == std::size_t{(d.width + tile_width - 1u) / tile_width} * tile_bytes && intact(c)) {
@@ -1642,8 +1574,7 @@ struct GlesDirect::Impl {
                 ++stats.resident_hits;
                 return extend(found[0]->first, c, d, memory);
             }
-            // CI4 and CI8 tile like I4 and I8, so over a copy with the lookup's stride the copy's
-            // value at texel (x, y) is the index there.
+            // CI4 and CI8 tile like I4 and I8, so with equal strides the copy's value at (x, y) is the index there.
             const auto sample = texture_copy_sample_format(p);
             const bool indices = (d.format == TextureFormat::ci8 && sample == unsigned(TextureFormat::i8)) ||
                                  (d.format == TextureFormat::ci4 && sample == unsigned(TextureFormat::i4));
@@ -1672,17 +1603,14 @@ struct GlesDirect::Impl {
         publish();
         return 0;
     }
-    // Where each copy whose tile rows meet the lookup's bytes sits in the lookup: its texel
-    // (x, y) is the lookup's (x + left, y + top). Fills composing, oldest first, when every such
-    // copy samples as the lookup's format with the lookup's row stride from a whole tile of it,
-    // and no host transfer wrote over its bytes; otherwise names why not.
+    // Fills composing, oldest first, with each overlapping copy's place in the lookup, or returns why it cannot.
     const char* composable(const TextureDescriptor& d, unsigned levels, std::size_t bytes) {
         composing.clear();
         if (levels != 1) return "mips";
         unsigned tile_width = 4, tile_rows = 4, tile_bytes = 32;
         switch (d.format) {
         case TextureFormat::i4: tile_width = 8; tile_rows = 8; break;
-        case TextureFormat::i8: tile_width = 8; break;
+        case TextureFormat::i8: case TextureFormat::ia4: tile_width = 8; break;
         case TextureFormat::ia8: case TextureFormat::rgb565: case TextureFormat::rgb5a3: break;
         case TextureFormat::rgba8: tile_bytes = 64; break;
         default: return "format";
@@ -1717,7 +1645,6 @@ struct GlesDirect::Impl {
         std::sort(composing.begin(), composing.end(), [](const Placed& a, const Placed& b) { return a.serial < b.serial; });
         return nullptr;
     }
-    // Diagnostic: once per distinct case, why a lookup over resident copies was not composed.
     void log_compose_refusal(const TextureDescriptor& d, unsigned levels, const char* why) {
         static std::set<std::string> seen;
         char text[256];
@@ -1771,7 +1698,7 @@ struct GlesDirect::Impl {
         for (const auto& r : published) if (begin < r.second && r.first < end) return true;
         return false;
     }
-    // The bytes [from, to) of c that [begin, begin + size) reaches; false when it reaches none c owns.
+    // The bytes [from, to) of c in the range; false when c owns none there.
     static bool reached(const GlesResidentCopy& c, std::uintptr_t begin, std::size_t size, std::size_t& from, std::size_t& to) {
         const auto destination = reinterpret_cast<std::uintptr_t>(c.destination);
         const auto first = std::max(begin, destination), last = std::min(begin + size, destination + c.bytes);
@@ -1795,8 +1722,7 @@ struct GlesDirect::Impl {
         }
         if (changed) { textures_changed(); publish(); }
     }
-    // Written bytes become covered, as if a newer copy owned them: partly written copies
-    // move to shadowed and keep their other bytes on the GPU.
+    // As if a newer copy owned the written bytes.
     void before_write(std::uintptr_t begin, std::size_t size) {
         ++stats.dma_settled;
         bool changed = false;
@@ -1816,7 +1742,7 @@ struct GlesDirect::Impl {
             shadowed.push_back(std::move(it->second));
             it = copies.erase(it);
         }
-        while (shadowed.size() > 8) { sync_stats::Context ctx("materialize: shadow limit"); materialize(shadowed.front()); shadowed.erase(shadowed.begin()); }
+        while (shadowed.size() > max_shadowed) { sync_stats::Context ctx("materialize: shadow limit"); materialize(shadowed.front()); shadowed.erase(shadowed.begin()); }
         if (changed) { textures_changed(); publish(); }
     }
     void invalidate_pointer(const std::uint8_t* begin, std::size_t size) {
@@ -1824,8 +1750,7 @@ struct GlesDirect::Impl {
             if (!t->pointer || (t->pointer < begin + size && begin < t->pointer + t->source_bytes)) { t->validated = 0; t->generation = 0; }
         textures_changed();
     }
-    // GL thread: target samples as from does (a copy's swizzle selects its decoded channels).
-    // Leaves target bound to texture unit 0.
+    // GL thread. Leaves target bound to texture unit 0.
     static void copy_swizzle(GLuint from, GLuint target) {
         static constexpr GLenum channels[] = {GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B, GL_TEXTURE_SWIZZLE_A};
         GLint swizzle[4];
@@ -1835,25 +1760,22 @@ struct GlesDirect::Impl {
         glBindTexture(GL_TEXTURE_2D, target);
         for (unsigned i = 0; i < 4; ++i) glTexParameteri(GL_TEXTURE_2D, channels[i], swizzle[i]);
     }
-    // GL thread: rows [first, first + count) of source's colour, width texels wide, into the same
-    // rows of destination. A blit is queued GPU work; glCopyTexSubImage2D waits on Mali's vendor
-    // driver for the GPU to finish the source's pass. Bindings and the scissor test are restored.
-    static void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
+    // GL thread. On Mali's vendor driver glCopyTexSubImage2D waits for the source's pass to finish; a blit is queued.
+    void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
         GLint read = 0, draw = 0;
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
+        pass.bind(GL_READ_FRAMEBUFFER, source);
+        pass.bind(GL_DRAW_FRAMEBUFFER, destination);
         glBlitFramebuffer(0, GLint(first), GLint(width), GLint(first + count), 0, GLint(first), GLint(width), GLint(first + count),
                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+        pass.drawn();
+        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read));
+        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw));
         if (scissor) glEnable(GL_SCISSOR_TEST);
     }
-    // Copies the resident copy's rows and columns below width and height into a texture of
-    // that size, on the GPU after the copy's pass; kept until the copy is replaced or dropped.
     GLuint crop(std::uint32_t token, const GlesResidentCopy& c, unsigned width, unsigned height) {
         for (const auto& k : crops) if (k.token == token && k.kind == CropKind::crop && k.width == width && k.height == height) return k.texture;
         const auto t = target_of(int(width), int(height));
@@ -1868,9 +1790,6 @@ struct GlesDirect::Impl {
         ++stats.resident_crops;
         return t.texture;
     }
-    // A lookup taller than the copy: the copy's rows on the GPU, then the rows memory holds after
-    // the copy's bytes, decoded here as the CPU path would after materializing (texture_copy.hpp).
-    // The tail is hashed on every lookup; a changed tail rebuilds the texture.
     GLuint extend(std::uint32_t token, const GlesResidentCopy& c, const TextureDescriptor& d, MemoryReader& memory) {
         const auto tail_offset = texture_copy_bytes(c.plan), tail_bytes = texture_copy_tail_bytes(c.plan, d);
         ByteView view = memory.view(d.address + std::uint32_t(tail_offset), tail_bytes);
@@ -1895,7 +1814,7 @@ struct GlesDirect::Impl {
             sync_stats::Task timed("seg: extend copy");
             settle_copy(from);
             copy_swizzle(from, texture);
-            // The tail from memory first: an upload into a texture the GPU has yet to write would wait for it.
+            // Before the blit: an upload into a texture with queued GPU writes would wait for them.
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
@@ -1906,8 +1825,28 @@ struct GlesDirect::Impl {
         ++stats.resident_crops;
         return t.texture;
     }
-    // A CI lookup over a resident copy's index values: the palette, decoded here, applied to the
-    // copy's texels on the GPU. Kept per palette until the copy is replaced or dropped.
+    // GL thread. Draws all of a made texture with unit 0 active, and restores the framebuffer bindings.
+    template<class Commands> void draw_target(GLuint texture, GLuint framebuffer, GLsizei width, GLsizei height, Commands draw) {
+        // Spare targets keep the swizzle of their last use.
+        glBindTexture(GL_TEXTURE_2D, texture);
+        set_swizzle(GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA);
+        glBindSampler(0, 0);
+        GLint read_binding = 0, draw_binding = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_binding);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_binding);
+        // The segment that follows sets all of its own raster state.
+        glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        pass.bind(GL_FRAMEBUFFER, framebuffer);
+        glViewport(0, 0, width, height);
+        const GLenum output = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
+        glBindVertexArray(0);
+        draw();
+        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read_binding));
+        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw_binding));
+    }
     GLuint palette_lookup(const State& state, std::uint32_t token, const GlesResidentCopy& c, const TextureDescriptor& d,
                           std::uint64_t palette_hash) {
         const std::uint64_t fields[] = {palette_hash, d.bp_words[6], static_cast<std::uint64_t>(d.format)};
@@ -1917,13 +1856,13 @@ struct GlesDirect::Impl {
         };
         unsigned held = 0;
         for (const auto& k : crops) if (same(k)) { if (k.key == key) return k.texture; ++held; }
-        // A copy looked up with ever new palettes (palette animation) keeps the latest few.
+        // Palette animation keeps making new palettes.
         if (held >= 4) retire_crop(std::find_if(crops.begin(), crops.end(), same));
         const unsigned entries = d.format == TextureFormat::ci4 ? 16 : 256;
         auto colors = std::make_shared<std::vector<std::uint8_t>>(std::size_t{entries} * 4);
         std::array<std::uint8_t, 32> line{};
         for (unsigned i = 0; i < entries / 16; ++i) {
-            // An unloaded TLUT line reads as zero bytes; the CPU path rejects lookups that reach one.
+            // The CPU path rejects lookups that reach an unloaded TLUT line.
             if (!state.read_palette(d.palette_offset + i * 32, line.data(), line.size())) line.fill(0);
             for (unsigned e = 0; e < 16; ++e) {
                 const auto rgba = decode_palette_entry(d.palette_format, line.data() + e * 2);
@@ -1955,29 +1894,12 @@ struct GlesDirect::Impl {
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(entries), 1, GL_RGBA, GL_UNSIGNED_BYTE, colors->data());
             glBindSampler(1, 0);
             glActiveTexture(GL_TEXTURE0);
-            // Spare targets keep the swizzle of their last use.
-            glBindTexture(GL_TEXTURE_2D, texture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
-            glBindTexture(GL_TEXTURE_2D, from);
-            glBindSampler(0, 0);
-            GLint read = 0, draw = 0;
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-            // The segment that follows sets all of its own raster state.
-            glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
-            glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-            glViewport(0, 0, width, height);
-            const GLenum output = GL_COLOR_ATTACHMENT0;
-            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
-            glUseProgram(palette_program);
-            glUniform1f(palette_scale, scale);
-            glBindVertexArray(0);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+            draw_target(texture, framebuffer, width, height, [&] {
+                glUseProgram(palette_program);
+                glUniform1f(palette_scale, scale);
+                glBindTexture(GL_TEXTURE_2D, from);
+                pass.draw_full_viewport();
+            });
             gl_check("resident copy palette lookup");
         });
         ++stats.resident_palettes;
@@ -1995,9 +1917,7 @@ struct GlesDirect::Impl {
         " color=texelFetch(uPalette,ivec2(i,0),0);\n}\n";
     GLuint palette_program = 0;
     GLint palette_scale = -1;
-    // The lookup's texels as memory holds them once the copies in composing are stored there:
-    // the texture decoded from memory, then each copy's texels at its place, oldest first. Kept
-    // while the memory texture and the copies stay the same.
+    // The memory texture with the copies in composing drawn over it.
     GLuint compose(GLuint base, std::uint64_t content, const TextureDescriptor& d) {
         std::vector<std::uint64_t> fields{base, content, static_cast<std::uint64_t>(d.format)};
         for (const auto& p : composing) fields.push_back(p.serial);
@@ -2030,39 +1950,22 @@ struct GlesDirect::Impl {
                 compose_offset = glGetUniformLocation(compose_program, "uOffset");
             }
             glActiveTexture(GL_TEXTURE0);
-            // Spare targets keep the swizzle of their last use; the sources' own swizzles apply as they are read.
-            glBindTexture(GL_TEXTURE_2D, texture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_BLUE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
-            glBindSampler(0, 0);
-            GLint read = 0, draw = 0;
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-            // The segment that follows sets all of its own raster state.
-            glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST);
-            glDisable(GL_CULL_FACE); glDisable(GL_DITHER);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-            glViewport(0, 0, width, height);
-            const GLenum output = GL_COLOR_ATTACHMENT0;
-            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
-            glUseProgram(compose_program);
-            glBindVertexArray(0);
-            glEnable(GL_SCISSOR_TEST);
-            for (const auto& part : *parts) {
-                glBindTexture(GL_TEXTURE_2D, part.texture);
-                glUniform2i(compose_offset, part.left, part.top);
-                glScissor(part.box[0], part.box[1], part.box[2], part.box[3]);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
-            }
-            glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+            draw_target(texture, framebuffer, width, height, [&] {
+                glUseProgram(compose_program);
+                glEnable(GL_SCISSOR_TEST);
+                for (const auto& part : *parts) {
+                    glBindTexture(GL_TEXTURE_2D, part.texture);
+                    glUniform2i(compose_offset, part.left, part.top);
+                    glScissor(part.box[0], part.box[1], part.box[2], part.box[3]);
+                    pass.draw_full_viewport();
+                }
+                glDisable(GL_SCISSOR_TEST);
+            });
             gl_check("resident copy composition");
         });
         return t.texture;
     }
-    // Compose textures no lookup used for two frames: their sources have changed or gone.
+    // Unused for two frames: their sources changed or are gone.
     void prune_compositions() {
         for (auto it = crops.begin(); it != crops.end();)
             it = it->kind == CropKind::compose && it->used + 2 < frame ? retire_crop(it) : std::next(it);
@@ -2092,8 +1995,8 @@ struct GlesDirect::Impl {
     void retire_target(int width, int height, GLuint texture, GLuint framebuffer) {
         spare_targets.push_back({width, height, texture, framebuffer, frame});
         spare_bytes += std::size_t(width) * std::size_t(height) * 4;
-        // Bounded by size, not count: a spare waits two frames before reuse, so a frame's dozens of
-        // small copies and its large compositions must all fit, or each frame deletes and recreates them.
+        // A spare waits two frames before reuse, so a frame's small copies and large compositions must all fit, or each
+        // frame recreates them.
         while (spare_bytes > (std::size_t{32} << 20) || spare_targets.size() > 512) {
             const auto& oldest = spare_targets.front();
             spare_bytes -= std::size_t(oldest.width) * std::size_t(oldest.height) * 4;
@@ -2109,7 +2012,7 @@ struct GlesDirect::Impl {
         const auto bytes = texture_copy_bytes(p);
         const auto rows = texture_copy_rows(p);
         const bool contiguous = rows.bytes >= rows.stride;
-        // f(from, to) for the bytes of c each tile row of this copy writes over, until f returns true.
+        // f(from, to) for the bytes of c that each tile row of this copy writes, until f returns true.
         const auto meets = [&](const GlesResidentCopy& c, auto f) {
             for (std::size_t row = 0; row < (contiguous ? 1 : rows.count); ++row) {
                 const std::uint64_t begin = std::uint64_t{token} + (contiguous ? 0 : row * rows.stride);
@@ -2119,8 +2022,7 @@ struct GlesDirect::Impl {
             }
             return false;
         };
-        // Copies this one writes over keep their other bytes on the GPU until a lookup needs them.
-        // Cells of one atlas interleave their tile rows without meeting and stay as they are.
+        // Cells of one atlas interleave their tile rows without meeting.
         for (auto it : overlapping(token, bytes)) {
             const auto& c = it->second;
             if (it->first != token && !meets(c, [&](std::size_t from, std::size_t to) { return c.owns(from, to); })) continue;
@@ -2132,8 +2034,7 @@ struct GlesDirect::Impl {
             if (!meets(*it, [&](std::size_t from, std::size_t to) { return it->cover(from, to); })) { ++it; continue; }
             retire_shadowed(*it); it = shadowed.erase(it);
         }
-        // Bounds the GPU memory older copies hold.
-        while (shadowed.size() > 8) { sync_stats::Context ctx("materialize: shadow limit"); materialize(shadowed.front()); shadowed.erase(shadowed.begin()); }
+        while (shadowed.size() > max_shadowed) { sync_stats::Context ctx("materialize: shadow limit"); materialize(shadowed.front()); shadowed.erase(shadowed.begin()); }
         const auto t = target_of(p.destination_width(), p.destination_height());
         widest = std::max(widest, bytes);
         auto& entry = copies[token];
@@ -2152,7 +2053,16 @@ struct GlesDirect::Impl {
         ++stats.resident_copies;
         return t;
     }
-    // A spare RGBA8 target of this size, or a new one whose creation is queued.
+    bool holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const {
+        const auto it = copies.find(token);
+        if (it == copies.end()) return false;
+        const auto& c = it->second;
+        const auto& q = c.plan;
+        return c.landed && c.expected && c.covered.empty() && c.destination == destination && p.width == q.width && p.height == q.height &&
+               p.format == q.format && p.stride == q.stride && p.rgba6 == q.rgba6 && p.half_scale == q.half_scale && p.depth == q.depth &&
+               p.luminance == q.luminance && std::memcmp(contents, c.expected->data(), c.bytes) == 0 &&
+               std::memcmp(contents, destination, c.bytes) == 0;
+    }
     GlesDirect::ResidentTarget target_of(int width, int height) {
         GLuint texture = 0, framebuffer = 0;
         for (auto it = spare_targets.begin(); it != spare_targets.end(); ++it)
@@ -2162,13 +2072,13 @@ struct GlesDirect::Impl {
             }
         if (!texture) {
             texture = take(Kind::texture); framebuffer = take(Kind::framebuffer);
-            pending.push_back([texture, framebuffer, width, height] {
+            pending.push_back([this, texture, framebuffer, width, height] {
                 sync_stats::Task timed("seg: copy target");
                 glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
                 glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                pass.bind(GL_FRAMEBUFFER, framebuffer);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
                 if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                     throw std::runtime_error("resident texture-copy framebuffer is incomplete");
@@ -2181,23 +2091,15 @@ struct GlesDirect::Impl {
         const auto it = copies.find(token);
         if (it != copies.end() && it->second.write_back == write_back) c = &it->second;
         for (auto& s : shadowed) if (!c && s.write_back == write_back) c = &s;
-        if (!c || c->landed || !c->intact() || (encoded && texels.size() != c->bytes)) return false;
-        // Newer copies own the covered ranges: their bytes stay.
-        if (encoded) {
+        if (!c || c->landed || !holds(*c) || (encoded && texels.size() != c->bytes)) return false;
+        if (encoded)
             c->each_owned([&](std::size_t from, std::size_t to) { std::memcpy(c->destination + from, texels.data() + from, to - from); return true; });
-        } else {
-            std::vector<std::uint8_t> kept;
-            for (const auto& r : c->covered) kept.insert(kept.end(), c->destination + r.first, c->destination + r.second);
-            store_texture_copy(c->plan, {texels.data(), texels.size()}, c->destination, c->capacity);
-            auto from = kept.data();
-            for (const auto& r : c->covered) { std::memcpy(c->destination + r.first, from, r.second - r.first); from += r.second - r.first; }
-        }
-        // intact() compares only the uncovered bytes, which the encoded texels now equal.
+        else c->store(texels);
+        // intact() compares only the uncovered bytes, which now equal the encoded texels.
         if (encoded) c->expected = std::make_shared<const std::vector<std::uint8_t>>(std::move(texels));
         else c->expected = std::make_shared<const std::vector<std::uint8_t>>(c->destination, c->destination + c->bytes);
         c->landed = true;
         c->verified = frame;
-        // Textures decoded from this memory are stale; the copy itself stays resident.
         invalidate_pointer(c->destination, c->bytes);
         return true;
     }
@@ -2217,7 +2119,7 @@ struct GlesDirect::Impl {
             auto oldest = textures.end();
             for (auto it = textures.begin(); it != textures.end(); ++it)
                 if ((*it)->segment != segment && (oldest == textures.end() || (*it)->used < (*oldest)->used)) oldest = it;
-            if (oldest == textures.end()) return; // Everything is pending; evict after submission.
+            if (oldest == textures.end()) return; // Everything is pending.
             if ((*oldest)->validated + 1 >= frame && in_use_fits) { textures_in_use = frame; return; }
             const auto range = texture_index.equal_range((*oldest)->key_hash);
             for (auto it = range.first; it != range.second; ++it) if (it->second == oldest->get()) { texture_index.erase(it); break; }
@@ -2244,8 +2146,7 @@ struct GlesDirect::Impl {
     void build_geometry_key(const State& state, const Draw& draw, const StreamFormat& format, bool bases = true) {
         auto& k = geometry_key; k.clear();
         k.push_back(draw.primitive | (std::uint32_t{draw.vat} << 8) | (std::uint32_t{draw.vertex_count} << 16));
-        // A merged draw's payload holds each later run's header, so its bytes already
-        // name the runs; the count separates it from a single primitive.
+        // The payload of a merged draw holds the later runs' headers, so the count is part of the key.
         k.push_back(draw.run_count);
         for (unsigned a : {0x50u, 0x60u, 0x70u + draw.vat, 0x80u + draw.vat, 0x90u + draw.vat}) k.push_back(state.cp(static_cast<std::uint8_t>(a)));
         for (unsigned i = 0; i < 12; ++i) {
@@ -2270,6 +2171,7 @@ struct GlesDirect::Impl {
         if (entry.key != geometry_key ||
             ((entry.generation != identity.generation || frame % 64 == 0) &&
              (entry.fifo.size() != draw.vertices.size || std::memcmp(entry.fifo.data(), draw.vertices.data, draw.vertices.size)))) {
+            if (entry.key == geometry_key && entry.generation == identity.generation) note_list(draw);
             release_stream(entry);
             converted_bytes -= entry.bytes;
             entry = {};
@@ -2278,13 +2180,12 @@ struct GlesDirect::Impl {
         }
         entry.generation = identity.generation;
         static const bool verify = std::getenv("STARLET_VERIFY_STREAM") != nullptr;
-        // The source memory is written while it is read: the cache is only wrong when the memory
-        // held the same bytes before the update and after the comparison conversion.
+        // The source can change while it is read: a mismatch counts only when conversions before and after agree.
         std::vector<std::uint8_t> before_vertices;
         std::vector<std::uint32_t> before_indices;
         StreamResult before;
         if (verify) before = append_stream_vertices(state, draw, memory, format, before_vertices, before_indices, 0);
-        const auto result = entry.stream.update(state, draw, memory, format);
+        const auto result = entry.stream.update(state, draw, memory, format, &unreported);
         if (!entry.bytes) {
             entry.bytes = entry.stream.bytes() + entry.fifo.capacity() + entry.key.capacity() * 4 + sizeof(ConvertedGeometry);
             converted_bytes += entry.bytes;
@@ -2317,7 +2218,7 @@ struct GlesDirect::Impl {
         for (auto index : entry.stream.indices()) elements.push_back(first + index);
         return result;
     }
-    // MemoryReader::array_view, kept while the reader's write epoch holds: every draw of a frame reads the same few arrays.
+    // While the write epoch holds. Every draw of a frame reads the same few arrays.
     MemoryArrayView array_view_of(MemoryReader& memory, std::uint32_t base) const {
         const auto epoch = memory.write_epoch();
         if (!epoch) return memory.array_view(base);
@@ -2330,8 +2231,7 @@ struct GlesDirect::Impl {
     }
     struct ViewSlot { std::uint32_t base = 0; std::uint64_t epoch = 0; MemoryArrayView view; };
     mutable std::array<ViewSlot, 64> view_cache;
-    // Unchanged reported-write generations prove the span unchanged, except on the
-    // entry's periodic full comparison, which also detects unreported writers.
+    // full compares the bytes even at an unchanged write generation.
     bool span_valid(Geometry::Span& span, MemoryReader& memory, bool full) {
         const auto view = array_view_of(memory, span.base);
         if (!view.bytes.data || !same_encoding(view, span.native_unit, span.host_order) || span.end > view.bytes.size)
@@ -2340,13 +2240,18 @@ struct GlesDirect::Impl {
         if (!full && generation && generation == span.generation) return true;
         stats.geometry_validated_bytes += span.end - span.first;
         if (std::memcmp(view.bytes.data + span.first, span.bytes.data(), span.bytes.size())) {
-            if (generation == span.generation) volatile_bases.insert(span.base);
+            if (generation == span.generation) {
+                volatile_bases.insert(span.base);
+                if (generation) unreported.note(WriteCheck::array, span.base + span.first, span.end - span.first);
+            }
             return false;
         }
         span.generation = generation;
         return true;
     }
-    // Same display-list payload as a cached entry without hashing or comparing it.
+    void note_list(const Draw& draw) {
+        unreported.note(WriteCheck::list, reinterpret_cast<std::uintptr_t>(draw.vertices.data), draw.vertices.size);
+    }
     Geometry* find_geometry_by_pointer(const Draw& draw, MemoryReader& memory) {
         source = memory.source_identity(draw.vertices.data, draw.vertices.size);
         if (!source.generation) return nullptr;
@@ -2354,15 +2259,17 @@ struct GlesDirect::Impl {
         if (found == geometry_pointers.end()) return nullptr;
         const auto entry = found->second;
         if (entry->fifo_generation != source.generation || entry->key_hash2 != geometry_key_hash2) return nullptr;
-        // The periodic full comparison also covers list bytes rewritten without a reported write.
-        if (((frame + entry->phase) & full_check_period) == 0 &&
-            (entry->key != geometry_key || std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)))
-            return nullptr;
+        // Catches unreported writes to the list.
+        if (((frame + entry->phase) & full_check_mask) == 0) {
+            if (entry->key != geometry_key) return nullptr;
+            if (std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)) {
+                note_list(draw);
+                return nullptr;
+            }
+        }
         return validate_geometry(entry, memory);
     }
-    // Two inserts for a source in later frames, each reused in fewer than four frames, stream it:
-    // a GL buffer costs more than streaming the few draws that would share it;
-    // it is tried again after 64 frames, then after twice as many each time, up to 2048.
+    // A GL buffer costs more than streaming a few draws. Tried again after 64 frames, doubling up to 2048.
     bool unreused_source() const {
         if (!source.generation) return false;
         const auto found = source_uses.find(source.key);
@@ -2402,11 +2309,11 @@ struct GlesDirect::Impl {
     }
     Geometry* validate_geometry(std::list<Geometry>::iterator entry, MemoryReader& memory) {
         bool valid = true;
-        const bool full = entry->volatile_data || ((frame + entry->phase) & full_check_period) == 0;
+        const bool full = entry->volatile_data || ((frame + entry->phase) & full_check_mask) == 0;
         const auto epoch = full ? 0 : memory.write_epoch();
         if (!epoch || entry->validated_epoch != epoch) {
             for (auto& span : entry->spans) if (!span_valid(span, memory, full)) { valid = false; break; }
-            // Taken after the checks: reading an array may advance the epoch it was checked against.
+            // After the checks, because reading an array may advance the epoch.
             entry->validated_epoch = valid && !full ? memory.write_epoch() : 0;
         }
         if (!valid) {
@@ -2426,21 +2333,19 @@ struct GlesDirect::Impl {
         for (auto it = range.first; it != range.second; ++it) {
             const auto entry = it->second;
             if (entry->hash2 != draw_hash2 || entry->key_hash != geometry_key_hash || entry->fifo.size() != draw.vertices.size) continue;
-            // Two 64-bit hashes and the size name the payload; the entry's own bytes confirm it once per period.
-            if (((frame + entry->phase) & full_check_period) == 0 &&
+            // The key is two 64-bit hashes and the size; the bytes are compared once per period.
+            if (((frame + entry->phase) & full_check_mask) == 0 &&
                 (entry->key != geometry_key || std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size))) {
                 erase_geometry(entry);
                 return nullptr;
             }
             const auto found = validate_geometry(entry, memory);
-            // The compared bytes now stand for the payload's source at its current generation.
             if (found && source.generation) name_geometry(entry);
             return found;
         }
         return nullptr;
     }
-    // The entry now holds the bytes at source; an entry named there before holds older
-    // bytes (an earlier generation, or an unreported write) and is found by hash only.
+    // An entry named there before holds older bytes and is now found by hash only.
     void name_geometry(std::list<Geometry>::iterator g) {
         g->fifo_generation = source.generation;
         if (g->fifo_pointer == source.key) return;
@@ -2454,7 +2359,7 @@ struct GlesDirect::Impl {
         geometry_pointers.erase(SourceKey{g.fifo_pointer, g.key_hash, g.fifo.size()});
         g.fifo_pointer = nullptr;
     }
-    // Pending records may still name the entry, so its buffers retire after the segment.
+    // Pending records may still name the entry, so its buffers outlive the segment.
     void erase_geometry(std::list<Geometry>::iterator entry) {
         const auto range = geometry_index.equal_range(entry->hash);
         for (auto it = range.first; it != range.second; ++it) if (it->second == entry) { geometry_index.erase(it); break; }
@@ -2480,8 +2385,7 @@ struct GlesDirect::Impl {
         return std::uint32_t{f.normal_vectors} | (std::uint32_t{f.colors} << 2) | (std::uint32_t{f.texcoords} << 4) |
                (std::uint32_t{f.matrices} << 12) | (std::uint32_t{f.registers} << 13);
     }
-    // GL thread: the vertex array drawing geometry from buffer in format, shared
-    // by every entry packed into that buffer.
+    // GL thread.
     GLuint geometry_vao(GLuint buffer, const StreamFormat& format, bool split = false) {
         auto& name = geometry_vaos[(std::uint64_t{buffer} << 32) | format_key(format) | (split ? 1u << 31 : 0)];
         if (name) return name;
@@ -2507,22 +2411,32 @@ struct GlesDirect::Impl {
         glBindVertexArray(0);
         return name;
     }
-    // Packs loose entries inserted before this frame into one new arena. The arena is
-    // written once before any draw uses it, so no submitted buffer is modified.
     void pack_loose() {
         std::vector<Geometry*> settled;
         for (auto* g : loose) if (g->inserted < frame) settled.push_back(g);
         if (settled.size() < 64 && loose_bytes < (1u << 20)) return;
-        // Vertices start on a stride multiple so base_vertex addresses them; indices follow.
-        struct Place { std::size_t vertices, indices; };
+        std::stable_sort(settled.begin(), settled.end(), [](const Geometry* a, const Geometry* b) {
+            return std::pair(format_key(a->format), a->short_indices) < std::pair(format_key(b->format), b->short_indices);
+        });
+        // On a stride multiple, so base_vertex addresses them.
+        struct Place { std::size_t vertices, indices, chunk; std::uint32_t vertex_base; };
         std::vector<Place> places;
         std::size_t total = 0;
-        for (auto* g : settled) {
-            const std::size_t stride = g->format.stride, vertex_bytes = std::size_t{g->vertex_count} * stride;
-            const auto vertices = (total + stride - 1) / stride * stride;
-            const auto indices = (vertices + vertex_bytes + 3) & ~std::size_t{3};
-            places.push_back({vertices, indices});
-            total = indices + (g->data.size() - g->index_offset);
+        for (std::size_t begin = 0, end = 0; begin < settled.size(); begin = end) {
+            const auto& format = settled[begin]->format;
+            const bool narrow = settled[begin]->short_indices;
+            std::size_t count = 0;
+            for (; end < settled.size() && settled[end]->format == format && settled[end]->short_indices == narrow &&
+                   (end == begin || count + settled[end]->vertex_count <= (narrow ? 65535u : 0x7fffffffu)); ++end)
+                count += settled[end]->vertex_count;
+            const std::size_t stride = format.stride, chunk = (total + stride - 1) / stride * stride;
+            total = (chunk + count * stride + 3) & ~std::size_t{3};
+            std::uint32_t vertex_base = 0;
+            for (auto i = begin; i < end; ++i) {
+                places.push_back({chunk + vertex_base * stride, total, chunk, vertex_base});
+                vertex_base += settled[i]->vertex_count;
+                total += settled[i]->data.size() - settled[i]->index_offset;
+            }
         }
         auto packed = std::make_shared<std::vector<std::uint8_t>>(total, 0);
         std::size_t slot = 0;
@@ -2534,7 +2448,14 @@ struct GlesDirect::Impl {
         for (std::size_t i = 0; i < settled.size(); ++i) {
             const auto* g = settled[i];
             std::memcpy(packed->data() + places[i].vertices, g->data.data(), std::size_t{g->vertex_count} * g->format.stride);
-            std::memcpy(packed->data() + places[i].indices, g->data.data() + g->index_offset, g->data.size() - g->index_offset);
+            const auto rebase = [&](auto index) {
+                for (std::size_t at = 0; at < g->data.size() - g->index_offset; at += sizeof index) {
+                    std::memcpy(&index, g->data.data() + g->index_offset + at, sizeof index);
+                    index = static_cast<decltype(index)>(index + places[i].vertex_base);
+                    std::memcpy(packed->data() + places[i].indices + at, &index, sizeof index);
+                }
+            };
+            if (g->short_indices) rebase(std::uint16_t{}); else rebase(std::uint32_t{});
         }
         pending.push_back([buffer = a.buffer, packed] {
             sync_stats::Task timed("seg: geometry arena data");
@@ -2546,7 +2467,8 @@ struct GlesDirect::Impl {
             auto* g = settled[i];
             retire_buffer(g->buffer);
             g->buffer = a.buffer; g->arena = static_cast<std::int32_t>(slot);
-            g->base_vertex = static_cast<std::int32_t>(places[i].vertices / g->format.stride);
+            g->base_vertex = static_cast<std::int32_t>(places[i].chunk / g->format.stride);
+            g->vertex_base = places[i].vertex_base;
             g->index_offset = static_cast<std::uint32_t>(places[i].indices);
             a.live += g->payload; loose_bytes -= g->payload;
             stats.geometry_bytes -= g->data.size(); g->bytes -= g->data.size();
@@ -2555,8 +2477,7 @@ struct GlesDirect::Impl {
         loose.erase(std::remove_if(loose.begin(), loose.end(), [](const Geometry* g) { return g->arena >= 0; }), loose.end());
         release_sparse_arena();
     }
-    // Arenas only shrink when empty; once dead space dominates, the sparsest arena's
-    // entries are dropped and reconverted on their next use.
+    // Arenas shrink only when empty, so the sparsest one is emptied once dead space dominates.
     void release_sparse_arena() {
         std::size_t capacity = 0, live = 0, sparsest = arenas.size();
         for (std::size_t i = 0; i < arenas.size(); ++i) if (arenas[i].buffer) {
@@ -2604,7 +2525,7 @@ struct GlesDirect::Impl {
             glVertexAttribIPointer(14, 3, GL_UNSIGNED_INT, stride, pointer(f.matrix_offset()));
         } else glDisableVertexAttribArray(14);
     }
-    // Uploads the converted draw into resident buffers; null when it cannot be cached.
+    // Null when not cacheable.
     Geometry* insert_geometry(const State& state, const Draw& draw, MemoryReader& memory, std::uint64_t hash,
                               const StreamFormat& format, const StreamResult& result) {
         if (!spans.viewed) return nullptr;
@@ -2617,7 +2538,7 @@ struct GlesDirect::Impl {
             const auto& s = spans.arrays[a];
             if (s.first == s.end) continue;
             const auto base = state.cp(static_cast<std::uint8_t>(0xa0 + a));
-            // Source memory is stable for the whole draw callback, so this is the content just converted.
+            // Source memory is stable for the whole draw callback.
             const auto view = memory.array_view(base);
             if (!view.bytes.data || !same_encoding(view, s.native_unit, s.host_order) || s.end > view.bytes.size) return nullptr;
             const auto generation = memory.range_generation(view, base + s.first, s.end - s.first);
@@ -2625,7 +2546,7 @@ struct GlesDirect::Impl {
                                std::vector<std::uint8_t>(view.bytes.data + s.first, view.bytes.data + s.end), generation});
             g.volatile_data |= !generation || volatile_bases.count(base) != 0;
         }
-        g.phase = static_cast<std::uint8_t>(hash & full_check_period);
+        g.phase = static_cast<std::uint8_t>(hash & full_check_mask);
         merge_identical_vertices(geometry_vertices, geometry_indices, format.stride);
         g.vertex_count = static_cast<std::uint32_t>(geometry_vertices.size() / format.stride);
         if (!format.matrices) {
@@ -2662,7 +2583,7 @@ struct GlesDirect::Impl {
         } else std::memcpy(g.data.data() + vertex_bytes, geometry_indices.data(), index_bytes);
         g.payload = static_cast<std::uint32_t>(g.data.size());
         g.index_offset = static_cast<std::uint32_t>(vertex_bytes);
-        g.bytes += g.data.size(); // CPU copy until packed.
+        g.bytes += g.data.size(); // The CPU copy, until packed.
         g.buffer = take(Kind::buffer);
         pending.push_back([buffer = g.buffer, data = g.data] {
             sync_stats::Task timed("seg: geometry data");
@@ -2689,7 +2610,7 @@ struct GlesDirect::Impl {
     void evict_geometry() {
         while (geometries.size() > limits.geometries || stats.geometry_bytes > limits.geometry_bytes) {
             const auto last = std::prev(geometries.end());
-            if (last->segment == segment) return; // Still named by pending records.
+            if (last->segment == segment) return; // Pending records still name it.
             erase_geometry(last);
         }
     }
@@ -2702,33 +2623,47 @@ struct GlesDirect::Impl {
         }
         return box;
     }
-    // True when every corner of the box, transformed by the 3x4 rows m and the XF
-    // projection, lies beyond one clip plane; such geometry produces no fragments.
-    // Disabled clipping and non-finite values never cull.
+    struct Projection {
+        std::array<float, 6> p;
+        bool ortho;
+        explicit Projection(const State& state) : ortho(state.xf(xf_projection + 6) != 0) {
+            for (unsigned i = 0; i < 6; ++i) p[i] = xf_float(state, xf_projection + i);
+        }
+    };
+    static constexpr unsigned xf_clip_disable = 0x1005, xf_viewport = 0x101a, xf_projection = 0x1020;
+    static float xf_float(const State& state, unsigned address) {
+        const auto word = state.xf(static_cast<std::uint16_t>(address));
+        float value;
+        std::memcpy(&value, &word, 4);
+        return value;
+    }
+    struct Projected { float x, y, eye_z, w; };
+    // m: 3x4 rows.
+    static Projected project_corner(const float* m, const Projection& to, const std::array<float, 6>& box, unsigned corner) {
+        const float x = box[corner & 1 ? 3 : 0], y = box[corner & 2 ? 4 : 1], z = box[corner & 4 ? 5 : 2];
+        const float ex = m[0] * x + m[1] * y + m[2] * z + m[3];
+        const float ey = m[4] * x + m[5] * y + m[6] * z + m[7];
+        const float ez = m[8] * x + m[9] * y + m[10] * z + m[11];
+        return {ex * to.p[0] + (to.ortho ? to.p[1] : ez * to.p[1]), ey * to.p[2] + (to.ortho ? to.p[3] : ez * to.p[3]), ez,
+                to.ortho ? 1.0f : -ez};
+    }
+    // Whether the projected box lies beyond one clip plane. m: 3x4 rows. Non-finite values never cull.
     static bool outside_clip(const State& state, const float* m, const std::array<float, 6>& box) {
-        if (state.xf(0x1005)) return false;
-        float p[6];
-        for (unsigned i = 0; i < 6; ++i) { const auto word = state.xf(static_cast<std::uint16_t>(0x1020 + i)); std::memcpy(&p[i], &word, 4); }
-        const bool ortho = state.xf(0x1026) != 0;
+        if (state.xf(xf_clip_disable)) return false;
+        const Projection projection(state);
         unsigned common = 0x3f;
         for (unsigned c = 0; c < 8 && common; ++c) {
-            const float x = box[c & 1 ? 3 : 0], y = box[c & 2 ? 4 : 1], z = box[c & 4 ? 5 : 2];
-            const float ex = m[0] * x + m[1] * y + m[2] * z + m[3];
-            const float ey = m[4] * x + m[5] * y + m[6] * z + m[7];
-            const float ez = m[8] * x + m[9] * y + m[10] * z + m[11];
-            const float cx = ex * p[0] + (ortho ? p[1] : ez * p[1]);
-            const float cy = ey * p[2] + (ortho ? p[3] : ez * p[3]);
-            const float cz = 2 * (ez * p[4] + p[5]);
-            const float cw = ortho ? 1.0f : -ez;
-            // A relative margin keeps geometry the GPU might still rasterize at the edge.
-            const float w = cw + std::fabs(cw) * 1e-4f;
+            const auto corner = project_corner(m, projection, box, c);
+            const float cz = 2 * (corner.eye_z * projection.p[4] + projection.p[5]);
+            // For geometry at the edge that the GPU might still rasterize.
+            const float w = corner.w + std::fabs(corner.w) * 1e-4f;
             unsigned out = 0;
-            if (cx < -w) out |= 1;
-            if (cx > w) out |= 2;
-            if (cy < -w) out |= 4;
-            if (cy > w) out |= 8;
-            if (cz + cw < -w) out |= 16;
-            if (cz + cw > w) out |= 32;
+            if (corner.x < -w) out |= 1;
+            if (corner.x > w) out |= 2;
+            if (corner.y < -w) out |= 4;
+            if (corner.y > w) out |= 8;
+            if (cz + corner.w < -w) out |= 16;
+            if (cz + corner.w > w) out |= 32;
             common &= out;
         }
         return common != 0;
@@ -2738,14 +2673,12 @@ struct GlesDirect::Impl {
         std::memcpy(m, state.xf_data() + row * 4, sizeof m);
         return outside_clip(state, m, box);
     }
-    // Small draws without per-vertex matrices, such as particle quads, are tested from their
-    // positions alone, before any program, state or vertex conversion work. Positions are
-    // dequantized as conversion does. Larger draws keep their cached boxes.
+    // From the positions alone, before any program, state or conversion work.
     bool early_outside_clip(const State& state, const Draw& draw, MemoryReader& memory) const {
         std::array<float, 6> box;
         return position_box(state, draw, memory, box) && outside_clip(state, state.matrix_index(0), box);
     }
-    // Object-space bounds of a small single-matrix draw's positions; false when not read.
+    // In object space, dequantized as conversion does; false for larger draws and per-vertex matrices.
     bool position_box(const State& state, const Draw& draw, MemoryReader& memory, std::array<float, 6>& out) const {
         const auto& position = draw.layout.position;
         if (draw.merged() || position.mode == AttributeMode::none || position.format > 4 || draw.vertex_count < 3 ||
@@ -2786,33 +2719,12 @@ struct GlesDirect::Impl {
             }
         };
         const std::size_t bytes = std::size_t{size} * position.components;
-        // Two-component positions have z = 0.
         const float z = position.components == 3 ? INFINITY : 0.0f;
         std::array<float, 6> box{{INFINITY, INFINITY, z, -INFINITY, -INFINITY, -z}};
-        if (position.format == 4 && position.components == 3 && !direct) {
-            // Float positions through an index: the common case reads three words per vertex.
-            const bool short_index = position.mode == AttributeMode::index16;
-            const auto* data = draw.vertices.data;
-            for (std::size_t v = 0; v < draw.vertex_count; ++v, data += draw.layout.stride) {
-                const unsigned element = short_index ? unsigned{data[0]} << 8 | data[1] : data[0];
-                if (element == (short_index ? 0xffffu : 0xffu)) return false;
-                const std::uint64_t at = std::uint64_t{element} * stride;
-                if (at > array.bytes.size || bytes > array.bytes.size - at || (native && (at & (size - 1)))) return false;
-                const auto* in = array.bytes.data + at;
-                std::uint32_t words[3];
-                std::memcpy(words, in, 12);
-                float values[3];
-                for (unsigned k = 0; k < 3; ++k) {
-                    // Native words are in host order; GX data is big-endian.
-                    const bool swap = !native && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__;
-                    const std::uint32_t word = swap ? __builtin_bswap32(words[k]) : words[k];
-                    std::memcpy(&values[k], &word, 4);
-                }
-                for (unsigned k = 0; k < 3; ++k) {
-                    box[k] = std::min(box[k], values[k]);
-                    box[3 + k] = std::max(box[3 + k], values[k]);
-                }
-            }
+        if (position.format == 4 && position.components == 3 && !direct && (!native || !(stride & 3))) {
+            const FloatArray floats{array.bytes, stride, native, draw.vertices.data, draw.layout.stride, draw.vertex_count};
+            const auto read = position.mode == AttributeMode::index16 ? floats.gather<2, 3>(&box) : floats.gather<1, 3>(&box);
+            if (read != draw.vertex_count) return false;
             out = box;
             return true;
         }
@@ -2835,58 +2747,47 @@ struct GlesDirect::Impl {
         out = box;
         return true;
     }
-    // True when the draw provably writes no pixel: its scissor reaches past the viewport, but
-    // the screen bounds of its position box miss the scissor. GX rasterizes only inside the
-    // scissor, and with W > 0 at every corner the box projects inside the corners' bounds.
-    // Lines and points widen past their positions and are never discarded.
+    // True when W > 0 at every corner and the box's screen bounds miss the scissor. Lines and points widen past their
+    // positions, so they are not judged.
     bool misses_scissor(const State& state, const Draw& draw, MemoryReader& memory) const {
         std::array<float, 6> box;
         if (line_point(draw) || !position_box(state, draw, memory, box)) return false;
-        float m[12], p[6], v[6];
+        float m[12], v[6];
         std::memcpy(m, state.xf_data() + state.matrix_index(0) * 4, sizeof m);
-        for (unsigned i = 0; i < 6; ++i) {
-            auto word = state.xf(static_cast<std::uint16_t>(0x1020 + i)); std::memcpy(&p[i], &word, 4);
-            word = state.xf(static_cast<std::uint16_t>(0x101a + i)); std::memcpy(&v[i], &word, 4);
-        }
-        const bool ortho = state.xf(0x1026) != 0;
+        for (unsigned i = 0; i < 6; ++i) v[i] = xf_float(state, xf_viewport + i);
+        const Projection projection(state);
         float low[2] = {INFINITY, INFINITY}, high[2] = {-INFINITY, -INFINITY};
         for (unsigned c = 0; c < 8; ++c) {
-            const float x = box[c & 1 ? 3 : 0], y = box[c & 2 ? 4 : 1], z = box[c & 4 ? 5 : 2];
-            const float ex = m[0] * x + m[1] * y + m[2] * z + m[3];
-            const float ey = m[4] * x + m[5] * y + m[6] * z + m[7];
-            const float ez = m[8] * x + m[9] * y + m[10] * z + m[11];
-            const float w = ortho ? 1.0f : -ez;
-            if (!std::isfinite(w) || !(w > 0)) return false;
-            const float screen[2] = {(ex * p[0] + (ortho ? p[1] : ez * p[1])) / w * v[0] + v[3],
-                                     (ey * p[2] + (ortho ? p[3] : ez * p[3])) / w * v[1] + v[4]};
+            const auto corner = project_corner(m, projection, box, c);
+            if (!std::isfinite(corner.w) || !(corner.w > 0)) return false;
+            const float screen[2] = {corner.x / corner.w * v[0] + v[3], corner.y / corner.w * v[1] + v[4]};
             for (unsigned a = 0; a < 2; ++a) {
                 if (!std::isfinite(screen[a])) return false;
                 low[a] = std::min(low[a], screen[a]); high[a] = std::max(high[a], screen[a]);
             }
         }
-        // Viewport and scissor share the quad offset, so both compare in GX screen units.
-        // A scissor the offset wraps past 2048 keeps the rejection.
+        // In GX screen units viewport and scissor share the quad offset. A scissor it wraps past 2048 is not judged.
         const std::uint32_t words[2] = {state.bp(0x20), state.bp(0x21)}, offset = state.bp(0x59);
         for (unsigned a = 0; a < 2; ++a) {
             const int first = int((words[0] >> (a ? 0 : 12)) & 0x7ff), last = int((words[1] >> (a ? 0 : 12)) & 0x7ff);
             const int q = int((offset >> (a ? 10 : 0)) & 0x3ff) * 2;
             if (first - q + 2048 < (a ? EfbLayout::rows : EfbLayout::width)) return false;
-            // A pixel is written when its centre is covered; edges on the boundary cover none.
+            // Edges on a pixel's centre do not cover it.
             if (high[a] <= float(first) || low[a] >= float(last + 1)) return true;
         }
         return false;
     }
-    // True when a quad, given as eye positions, is a rectangle on the screen that covers every pixel
-    // of the draw's scissor in the strip, and replaces colour and alpha there.
+    // Whether a quad of eye positions replaces colour and alpha in every pixel of its scissor.
     static bool covers_scissor(const State& state, const std::uint8_t* eyes, std::uint32_t count, std::uint32_t index_count,
                                std::size_t stride, const DrawStateView& s) {
         const auto& r = s.raster;
         if (count != 4 || index_count != 6 || !r.strip || r.split || r.cull || !r.color_write || !s.alpha_write || r.alpha_factors ||
             (r.blend && (r.subtract || r.source_factor != 1 || r.destination_factor != 0)) || (r.depth_test && r.depth_compare != 7) ||
-            r.scissor.width <= 0 || r.scissor.height <= 0 || !state.xf(0x1026) || state.xf(0x1005))
+            r.scissor.width <= 0 || r.scissor.height <= 0 || state.xf(xf_clip_disable))
             return false;
-        float p[6];
-        for (unsigned i = 0; i < 6; ++i) { const auto word = state.xf(static_cast<std::uint16_t>(0x1020 + i)); std::memcpy(&p[i], &word, 4); }
+        const Projection projection(state);
+        if (!projection.ortho) return false;
+        const auto& p = projection.p;
         float x[4], y[4];
         for (unsigned v = 0; v < 4; ++v) {
             float eye[3];
@@ -2898,11 +2799,10 @@ struct GlesDirect::Impl {
         }
         if (!((x[0] == x[1] && y[1] == y[2] && x[2] == x[3] && y[3] == y[0]) || (y[0] == y[1] && x[1] == x[2] && y[2] == y[3] && x[3] == x[0])))
             return false;
-        // Covering the centres of the outer pixels is enough; a quarter pixel absorbs rounding.
+        // The outer pixels' centres suffice; a quarter pixel absorbs rounding.
         const auto covers = [](float a, float b, int first, int size) { return std::min(a, b) <= first + 0.25f && std::max(a, b) >= first + size - 0.25f; };
         return covers(x[0], x[2], r.scissor.x, r.scissor.width) && covers(y[0], y[2], r.scissor.y, r.scissor.height);
     }
-    // The strip tile the recorded draws make, if they do.
     std::optional<StripTile> strip_tile() const {
         if (!first_covers || records.empty() || records.size() > 8 || target.divisor != 1 || !target.strip_tile) return {};
         const auto& first = raster_states[states[records[0].state].raster].raster;
@@ -2921,15 +2821,14 @@ struct GlesDirect::Impl {
         return tile;
     }
     static bool line_point(const Draw& draw) { return draw.primitive == 0xa8 || draw.primitive == 0xb0 || draw.primitive == 0xb8; }
-    // The setup unit's size and texture offsets for a line or point draw. An offset is
-    // applied to the input coordinate through the inverse of an affine texgen.
+    // The texture offset applies to the input coordinate, through the inverse of an affine texgen.
     static LinePointSetup line_point_setup(const State& state, const DirectProgram& plan, std::uint8_t primitive) {
         LinePointSetup setup;
-        const auto value = [&](std::uint16_t address) { const auto word = state.xf(address); float f; std::memcpy(&f, &word, 4); return f; };
-        for (unsigned i = 0; i < 6; ++i) setup.projection[i] = value(static_cast<std::uint16_t>(0x1020 + i));
-        setup.orthographic = state.xf(0x1026) != 0;
-        setup.viewport_x = value(0x101a);
-        setup.viewport_y = value(0x101b);
+        const Projection projection(state);
+        setup.projection = projection.p;
+        setup.orthographic = projection.ortho;
+        setup.viewport_x = xf_float(state, xf_viewport);
+        setup.viewport_y = xf_float(state, xf_viewport + 1);
         const bool points = primitive == 0xb8;
         const auto sizes = state.bp(0x22);
         setup.size = static_cast<float>((sizes >> (points ? 8 : 0)) & 255) / 6;
@@ -2965,7 +2864,12 @@ struct GlesDirect::Impl {
     bool draw_batched(Program& base, const State& state, const Draw& draw, MemoryReader& memory, TextureCmprModel cmpr) {
         const auto format = stream_format(draw.layout);
         const bool expanded = line_point(draw);
-        if (draw.merged() || (!expanded && draw.vertex_count > 64) || format.matrices) return false;
+        if (draw.merged() || (!expanded && draw.vertex_count > 64)) return false;
+        if (format.matrices) {
+            if (!expanded) return false;
+            const auto& indices = draw.layout.matrix_indices;
+            for (unsigned i = 0; i < base.plan->transform.texgen_count; ++i) if (indices[1 + i]) return false;
+        }
         const unsigned pn = state.matrix_index(0);
         if (pn > 61) return false;
         const auto& transform = base.plan->transform;
@@ -2996,17 +2900,17 @@ struct GlesDirect::Impl {
             batch = {true, segment, frame, p, planned_index, names, samplers_used, expanded,
                      batched_zero_alpha_exact(*p->plan, planned.raster_state) ? batched_zero_alpha : 0u};
         }
-        // Batched programs read no position or normal matrix, and only the material lanes of
-        // channels with a register material: blocks that differ elsewhere are shared.
+        // Batched programs ignore position and normal matrices and most material lanes, so blocks that differ there are
+        // shared.
         std::array<std::uint32_t, 3> latches;
         pack_matrix_rows(state, p->plan->transform, true, latches);
         const Blocks blocks{matrix_block(), shared_offset(state, *p, 0), post_offset(state, *p)};
-        // The batched vertex: eye position, colours, texture coordinates, TEV registers. Normals
-        // are dropped; with vertex materials, colour c holds what channel c reads, its register
-        // material parts written over it.
+        // The batched vertex has no normals. With vertex materials, colour c holds what channel c reads, including its
+        // register material parts.
         const auto materials = p->plan->vertex_materials;
         auto batched = format;
         batched.normal_vectors = 0;
+        batched.matrices = false;
         if (materials) batched.colors = 3;
         batched.registers = true;
         batched.stride = static_cast<std::uint16_t>(batched.texcoord_offset(8) + 32);
@@ -3034,14 +2938,14 @@ struct GlesDirect::Impl {
         static_assert(sizeof registers == 32, "four signed RGBA registers");
         float m[12];
         std::memcpy(m, state.xf_data() + pn * 4, sizeof m);
-        const StreamEyeTransform eye_transform(m);
+        StreamEyeTransform eye_transform(m);
+        unsigned row = pn;
         std::array<float, 6> eye_bounds{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
         static const bool verify_eye = std::getenv("STARLET_VERIFY_STREAM") != nullptr;
-        // Line and point records are expanded into quads after the eye transform.
         auto& target = expanded ? expansion : vertices;
         const auto at = expanded ? 0 : vertices.size();
         target.resize(at + std::size_t{result.vertices} * batched.stride);
-        // Fog per vertex is exact only where every fragment sees the vertices' depth.
+        // Exact only when every fragment has the vertices' depth.
         const auto& fog = p->plan->fog;
         bool one_depth = limits.vertex_fog && !expanded && (fog & 7) && !(fog & 16) && !p->plan->z_texture.op;
         std::uint32_t depth = 0;
@@ -3050,6 +2954,11 @@ struct GlesDirect::Impl {
             const auto* in = batch_vertices.data() + std::size_t{v} * format.stride;
             float position[3];
             std::memcpy(position, in, sizeof position);
+            if (const unsigned index = format.matrices ? in[format.matrix_offset()] & 63u : row; index != row) {
+                row = index;
+                std::memcpy(m, state.xf_data() + row * 4, sizeof m);
+                eye_transform = StreamEyeTransform(m);
+            }
             float eye[3];
             eye_transform.apply(position, eye);
             if (verify_eye) {
@@ -3106,17 +3015,17 @@ struct GlesDirect::Impl {
         ++stats.draws; ++stats.batched_draws;
         if (batch.options & batched_zero_alpha) ++stats.zero_alpha_draws;
         if (one_depth) ++stats.vertex_fog_draws;
-        if (added_indices) push_record(*drawn, nullptr, static_cast<std::uint32_t>(indices.size() - added_indices), added_indices,
+        if (added_indices) push_record(*drawn, static_cast<std::uint32_t>(indices.size() - added_indices), added_indices,
                                        low, low + added - 1, latches, batch.state, blocks, batch.textures, batch.samplers);
         check_segment();
         return true;
     }
     void draw(const State& state, const Draw& draw, MemoryReader& memory, TextureCmprModel cmpr) {
-        // The XF receives every vertex, including those of draws culled or skipped below.
+        // Also the vertices of draws culled or skipped below.
         if (draw.layout.normal.mode != AttributeMode::none) {
             LatchedNormal captured;
             if (const auto count = capture_normal(state, draw, memory, captured)) {
-                // A narrower capture keeps the remaining components of an earlier wider one.
+                // A narrower capture keeps an earlier one's remaining components.
                 if (latch_pending && count < pending_latch.count) resolve_latch();
                 pending_latch = captured; latch_pending = true;
                 latch_components = std::max<std::uint8_t>(latch_components, static_cast<std::uint8_t>(count));
@@ -3127,12 +3036,12 @@ struct GlesDirect::Impl {
         auto& p = program(state, draw);
         if (line_point(draw)) {
             if (!p.batchable || !draw_batched(p, state, draw, memory, cmpr))
-                throw std::runtime_error("GX lines and points need a fast unlit program without per-vertex matrices");
+                throw std::runtime_error("GX lines and points need a fast unlit program without per-vertex texture matrices");
             return;
         }
         if (p.batchable && draw_batched(p, state, draw, memory, cmpr)) return;
         const auto format = stream_format(draw.layout);
-        // Resident geometry is found first, so draws outside the clip volume skip all state work.
+        // First, so draws outside the clip volume skip all state work.
         Geometry* cached = nullptr;
         std::uint64_t hash = 0;
         bool cache = false;
@@ -3185,10 +3094,10 @@ struct GlesDirect::Impl {
             last_textures.valid = true; last_textures.bp = state.bp_revision(); last_textures.segment = segment;
             last_textures.frame = frame; last_textures.program = &p;
         }
-        // A matrix change alone on resident geometry: an instance of the previous draw.
         if (!uniform_current && cached && cached->clusters.empty()) {
             const GeometryDraw resident{cached->buffer, cached->format, cached->base_vertex, cached->index_offset, cached->short_indices};
-            if (join_instances(p, state, draw, resident, cached->index_count, 0, cached->vertex_count - 1, latches, blocks)) {
+            if (join_instances(p, state, draw, resident, cached->index_count, cached->vertex_base,
+                               cached->vertex_base + cached->vertex_count - 1, latches, blocks)) {
                 last_uniform.valid = false;
                 return check_segment();
             }
@@ -3211,8 +3120,7 @@ struct GlesDirect::Impl {
                 if (!converted) throw std::runtime_error(converted.message);
                 g = converted.indices ? insert_geometry(state, draw, memory, hash, format, converted) : nullptr;
                 if (!g) {
-                    // Uncacheable conversion: stream the vertices just produced.
-                    // Counted from the buffer: insert_geometry may have merged identical vertices.
+                    // insert_geometry may have merged identical vertices.
                     auto& run = runs.back();
                     const auto low = run.vertices, first = static_cast<std::uint32_t>(indices.size());
                     const auto count = static_cast<std::uint32_t>(geometry_vertices.size() / format.stride);
@@ -3221,26 +3129,42 @@ struct GlesDirect::Impl {
                     run.vertices += count;
                     stats.vertex_bytes += std::size_t{count} * format.stride;
                     ++stats.draws;
-                    if (converted.indices) push_record(p, nullptr, first, converted.indices, low, low + count - 1, latches,
+                    if (converted.indices) push_record(p, first, converted.indices, low, low + count - 1, latches,
                                                        last_state.index, blocks, last_textures.textures, last_textures.samplers);
                     return check_segment();
                 }
             }
             ++stats.draws;
             GeometryDraw resident{g->buffer, g->format, g->base_vertex, g->index_offset, g->short_indices};
-            // Exact vertex bounds: drivers may shade the whole declared range for each draw.
+            // Exact vertex bounds, because drivers may shade the whole declared range for each draw.
             auto push = [&](std::uint32_t first, std::uint32_t count, std::uint32_t low, std::uint32_t high) {
                 auto part = resident;
                 part.index_offset += first * (g->short_indices ? 2 : 4);
+                low += g->vertex_base; high += g->vertex_base;
+                const auto follows = [&](const Record& last) {
+                    auto next = last.geometry;
+                    next.index_offset += last.count * (g->short_indices ? 2 : 4);
+                    return next == part;
+                };
+                if (!records.empty()) {
+                    auto& last = records.back();
+                    if (last.resident && !last.instances && last.program == &p && last.state == last_state.index && last.blocks == blocks &&
+                        last.latches == latches && last.textures == last_textures.textures && last.samplers == last_textures.samplers &&
+                        follows(last) && raster_states[states[last.state].raster].raster.alpha_factors != 2) {
+                        last.count += count;
+                        last.low = std::min(last.low, low); last.high = std::max(last.high, high);
+                        return;
+                    }
+                }
                 records.push_back({&p, true, part, last_state.index, blocks, 0, 0, count, low, high,
                                    last_textures.textures, last_textures.samplers, latches});
             };
             if (g->clusters.empty()) push(0, g->index_count, 0, g->vertex_count - 1);
             else {
-                // Visible runs of clusters; gaps of one cluster are drawn rather than split.
+                // Draws one culled cluster rather than splitting the run.
                 const unsigned row = state.matrix_index(0);
                 std::uint32_t begin = 0, end = 0, gap = 0, low = 0, high = 0;
-                std::uint32_t pending_low = ~0u, pending_high = 0; // Culled clusters inside the open run.
+                std::uint32_t pending_low = ~0u, pending_high = 0; // Of culled clusters inside the open run.
                 bool open = false;
                 for (const auto& cluster : g->clusters) {
                     if (!outside_clip(state, row, cluster.box)) {
@@ -3284,12 +3208,12 @@ struct GlesDirect::Impl {
         run.vertices += result.vertices;
         stats.vertex_bytes += std::size_t{result.vertices} * format.stride;
         ++stats.draws;
-        if (result.indices) push_record(p, nullptr, static_cast<std::uint32_t>(indices.size() - result.indices), result.indices,
+        if (result.indices) push_record(p, static_cast<std::uint32_t>(indices.size() - result.indices), result.indices,
                                         low, low + result.vertices - 1, latches, last_state.index, blocks,
                                         last_textures.textures, last_textures.samplers);
         check_segment();
     }
-    void push_record(Program& p, std::nullptr_t, std::uint32_t first, std::uint32_t count, std::uint32_t low, std::uint32_t high,
+    void push_record(Program& p, std::uint32_t first, std::uint32_t count, std::uint32_t low, std::uint32_t high,
                      const std::array<std::uint32_t, 3>& latches, std::uint32_t state, const Blocks& blocks,
                      const std::array<GLuint, 8>& bound, const std::array<GLuint, 8>& samplers_used) {
         const auto run_index = static_cast<std::uint32_t>(runs.size() - 1);
@@ -3315,8 +3239,11 @@ struct GlesDirect::Impl {
     // tile: the framebuffer of the strip tile being drawn, or 0.
     void fixed_state(bool depth, GLuint tile) {
         gl.valid = false;
-        efb_framebuffer = tile ? tile : depth || !target.color_framebuffer ? target.framebuffer : target.color_framebuffer;
-        glBindFramebuffer(GL_FRAMEBUFFER, efb_framebuffer);
+        // Leaving an open pass makes a tiler store and load the whole EFB.
+        const bool stays_in_pass = !tile && !depth && target.color_framebuffer && pass.open(target.framebuffer);
+        if (stays_in_pass) pass.count(pass.switches_avoided);
+        efb_framebuffer = tile ? tile : depth || stays_in_pass || !target.color_framebuffer ? target.framebuffer : target.color_framebuffer;
+        pass.bind(GL_FRAMEBUFFER, efb_framebuffer);
         gl.strip = tile != 0;
         glBindVertexArray(vao);
         glDisable(GL_DITHER); glDisable(GL_STENCIL_TEST); glDisable(GL_RASTERIZER_DISCARD);
@@ -3324,11 +3251,10 @@ struct GlesDirect::Impl {
         glEnable(GL_SCISSOR_TEST); glFrontFace(GL_CW); glBlendEquation(GL_FUNC_ADD);
         for (unsigned i = 1; i < 14; ++i) glVertexAttrib4f(i, 0, 0, 0, 0);
     }
-    // GL raster state as last set within the current flush; Mali revalidates draw
-    // state on every call, so only changed fields are sent.
     GLuint efb_framebuffer = 0;
-    bool first_covers = false; // Whether the segment's first draw covers its scissor (covers_scissor).
-    int tile_offset = 0; // From the strip's columns to those of the tile being drawn.
+    bool first_covers = false; // Of the segment's first draw (covers_scissor).
+    int tile_offset = 0; // From the strip's columns to the tile's.
+    // Mali revalidates draw state on every call, so only changed fields are sent.
     struct GlRaster {
         bool valid = false, strip = false;
         RasterRect viewport, scissor;
@@ -3342,7 +3268,7 @@ struct GlesDirect::Impl {
     static bool same(const RasterRect& a, const RasterRect& b) {
         return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
     }
-    // lower: the part of a split draw in the EFB rows below the frame.
+    // lower: a split draw's part in the EFB rows below the frame.
     void apply_raster(const DrawStateView& s, bool lower) {
         const auto& r = s.raster;
         bool fresh = !gl.valid;
@@ -3351,7 +3277,7 @@ struct GlesDirect::Impl {
         if (gl.strip != strip) {
             if (strip && !target.strip_framebuffer) throw std::runtime_error("direct renderer has no EFB strip target");
             if (strip && target.strip_clears && target.strip_clears()) fresh = true;
-            else glBindFramebuffer(GL_FRAMEBUFFER, strip ? target.strip_framebuffer : efb_framebuffer);
+            else pass.bind(GL_FRAMEBUFFER, strip ? target.strip_framebuffer : efb_framebuffer);
             gl.strip = strip;
         }
         const auto& viewport = lower ? r.strip_viewport : r.viewport;
@@ -3387,7 +3313,7 @@ struct GlesDirect::Impl {
                 glBlendEquationSeparate(colour, r.alpha_factors ? GL_FUNC_ADD : colour);
                 gl.subtract = r.subtract;
             }
-            const auto source = factor(r.source_factor, true), destination = factor(r.destination_factor, false);
+            const auto source = blend_factor(r.source_factor, true), destination = blend_factor(r.destination_factor, false);
             if (fresh || gl.source != source || gl.destination != destination || gl.blend_alpha != r.blend_alpha ||
                 gl.alpha_factors != r.alpha_factors) {
                 if (r.alpha_factors) glBlendFuncSeparate(source, destination, r.alpha_factors == 1 ? GL_ONE : GL_ZERO, GL_ZERO);
@@ -3429,6 +3355,17 @@ struct GlesDirect::Impl {
             }
         }
     }
+    // GL thread.
+    GLuint fog_range_buffer(const GlesRasterPlan::Fog& fog) {
+        for (const auto& r : fog_ranges) if (r.buffer && r.center == fog.center && r.table == fog.table) return r.buffer;
+        auto& r = fog_ranges[next_fog_range++ % fog_ranges.size()];
+        if (!r.buffer) glGenBuffers(1, &r.buffer);
+        r.center = fog.center; r.table = fog.table;
+        const auto columns = fog_range_columns(fog, target.divisor);
+        glBindBuffer(GL_UNIFORM_BUFFER, r.buffer);
+        glBufferData(GL_UNIFORM_BUFFER, sizeof(columns), columns.data(), GL_STATIC_DRAW);
+        return r.buffer;
+    }
     void apply_fast_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
         if (changes & tev_colors) for (unsigned i = 0; i < 4; ++i) {
             const auto& r = s.tev.registers[i]; const auto& k = s.tev.konst[i];
@@ -3443,22 +3380,20 @@ struct GlesDirect::Impl {
             const auto& fog = s.raster.fog;
             if (p.fog.update(fog.parameters)) glUniform4fv(p.fog.location, 1, fog.parameters.data());
             if (p.fog_color.update(fog.color)) glUniform3fv(p.fog_color.location, 1, fog.color.data());
-            // Programs read a table entry every 32 rendered pixels.
-            const float center = fog.center / target.divisor;
-            std::array<float, 10> table;
-            for (int i = 0; i < 10; ++i) table[i] = fog.table[std::min((i + 1) * target.divisor - 1, 9)];
-            if (p.fog_center.update({{center}})) glUniform1f(p.fog_center.location, center);
-            if (p.fog_table.update(table)) glUniform1fv(p.fog_table.location, 10, table.data());
+            if (fast_fog_skips(p.plan->fog) && p.fog_start.update({{fog_start(fog)}})) glUniform1f(p.fog_start.location, p.fog_start.value[0]);
         }
         if (changes & coordinate_scales) for (unsigned i = 0; i < 16; ++i) if (p.scales[i].update(s.coordinate_scale[i]))
             glUniform2f(p.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
-        if ((changes & indirect) && p.plan->indirect.lookup_mask) {
+        if ((changes & indirect) && indirect_coordinates(p.plan->indirect)) {
             for (unsigned i = 0; i < 16; ++i) if (p.image_sizes[i].update(s.image_size[i]))
                 glUniform2f(p.image_sizes[i].location, s.image_size[i][0], s.image_size[i][1]);
+        }
+        if ((changes & indirect) && p.plan->indirect.lookup_mask) {
             for (unsigned i = 0; i < 4; ++i) if (p.indirect_scales[i].update(s.indirect_scale[i]))
                 glUniform4f(p.indirect_scales[i].location, s.indirect_scale[i][0], s.indirect_scale[i][1], s.indirect_scale[i][2], s.indirect_scale[i][3]);
-            for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(s.indirect_rows[i]))
-                glUniform4i(p.indirect_rows[i].location, s.indirect_rows[i][0], s.indirect_rows[i][1], s.indirect_rows[i][2], s.indirect_rows[i][3]);
+            const auto rows = fast_indirect_rows(s.indirect_rows);
+            for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(rows[i]))
+                glUniform4i(p.indirect_rows[i].location, rows[i][0], rows[i][1], rows[i][2], rows[i][3]);
         }
         if (changes & lod_bias) for (unsigned map = 0; map < 8; ++map) if ((p.plan->biased_maps & (1u << map)) && p.bias[map].update({{s.sampler_lod[map][0]}}))
             glUniform1f(p.bias[map].location, s.sampler_lod[map][0]);
@@ -3476,9 +3411,11 @@ struct GlesDirect::Impl {
         if (p.plan->z_texture.op && p.z_bias.update({{s.tev.z_texture_bias}})) glUniform1ui(p.z_bias.location, s.tev.z_texture_bias);
         for (unsigned i = 0; i < 16; ++i) if (p.scales[i].update(s.coordinate_scale[i]))
             glUniform2f(p.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
-        if (p.plan->indirect.lookup_mask) {
+        if (indirect_coordinates(p.plan->indirect)) {
             for (unsigned i = 0; i < 16; ++i) if (p.image_sizes[i].update(s.image_size[i]))
                 glUniform2f(p.image_sizes[i].location, s.image_size[i][0], s.image_size[i][1]);
+        }
+        if (p.plan->indirect.lookup_mask) {
             for (unsigned i = 0; i < 4; ++i) if (p.indirect_scales[i].update(s.indirect_scale[i]))
                 glUniform4f(p.indirect_scales[i].location, s.indirect_scale[i][0], s.indirect_scale[i][1], s.indirect_scale[i][2], s.indirect_scale[i][3]);
             for (unsigned i = 0; i < 6; ++i) if (p.indirect_rows[i].update(s.indirect_rows[i]))
@@ -3514,20 +3451,20 @@ struct GlesDirect::Impl {
         seg.after.swap(retiring);
         run_gl([this, segment_data] { execute(segment_data); }, false);
     }
-    // GL thread: creations, then the segment's draws, then deletions.
+    // GL thread.
     void execute(const std::shared_ptr<Segment>& segment_data) {
         auto& seg = *segment_data;
         { sync_stats::Task timed("seg: creations"); for (auto& op : seg.before) op(); }
         if (!seg.records.empty()) {
             if (seg.drop) {
-                // Uniform deltas are recorded against the program's previous draw; this one never ran.
+                // Uniform deltas are recorded against the program's previous draw, which never ran.
                 for (auto& r : seg.records) r.program->uniform_chain_valid = false;
                 stats.dropped_draws += seg.records.size();
             } else {
                 draw_segment(seg);
             }
         }
-        // After the visible draws, so their programs reach the builder first.
+        // After the visible draws, whose programs go first.
         for (Program* p : seg.warm)
             if (!p->name && !p->rejected && builder && builder->running()) ready(*p);
         { sync_stats::Task timed("seg: deletions"); for (auto& op : seg.after) op(); }
@@ -3538,9 +3475,8 @@ struct GlesDirect::Impl {
         std::lock_guard<std::mutex> lock(spare_mutex);
         if (spare_segments.size() < 4) spare_segments.push_back(segment_data);
     }
-    // GX blends colour with the TEV alpha and stores the constant alpha. With one fragment output and
-    // a destination factor that reads the TEV alpha, the draw runs again over the pixels it wrote and
-    // stores only the constant.
+    // With one fragment output and a destination factor that reads the TEV alpha, the constant alpha needs a second
+    // draw over the first one's pixels.
     void alpha_pass(Program& p, const DrawStateView& s) {
         const auto& r = s.raster;
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
@@ -3592,21 +3528,17 @@ struct GlesDirect::Impl {
         });
         fixed_state(depth, tile.framebuffer);
         const Program* program = nullptr;
-        GLuint bound_vao = vao;
-        std::uint32_t run = ~0u, state = ~0u;
+        GLuint bound_vao = vao, bound_fog = 0;
+        std::uint32_t run = ~0u, state = ~0u, active_unit = ~0u;
         Blocks bound_blocks{no_block, no_block, no_block};
         std::array<GLuint, 8> bound{}, bound_samplers{};
-        unsigned active_unit = ~0u;
         std::array<std::uint32_t, 3> latches{{~0u, ~0u, ~0u}};
         bool fresh = true;
         bool raster_current = false, lower_current = false;
         std::uint8_t texture_current = 0;
-        // Draws in the EFB rows below the frame (the strip, a target of its own) run after the
-        // frame's: the two targets share no pixels, so the order between them is free, and one
-        // pass per target replaces a pass break at every switch.
         const Record* last_issued = nullptr;
         const auto issue = [&](const Record& r, bool lower) {
-            // Out of recording order, the deltas recorded against the previous draw do not apply.
+            // Uniform deltas are recorded against the program's previous draw.
             if (last_issued && last_issued != &r - 1 && last_issued != &r) {
                 r.program->uniform_chain_valid = false;
                 texture_current = 0;
@@ -3615,9 +3547,8 @@ struct GlesDirect::Impl {
             last_issued = &r;
             if (!r.program->plan->fast && target.format(r.program->plan->rgba6)) { fixed_state(depth, 0); fresh = true; }
             if (fresh) {
-                program = nullptr; run = state = ~0u; bound_blocks = {no_block, no_block, no_block}; latches = {{~0u, ~0u, ~0u}};
+                program = nullptr; run = state = active_unit = ~0u; bound_blocks = {no_block, no_block, no_block}; latches = {{~0u, ~0u, ~0u}};
                 bound_vao = vao;
-                active_unit = ~0u;
                 for (unsigned i = 0; i < 8; ++i) { bound[i] = ~0u; bound_samplers[i] = ~0u; }
                 fresh = false;
                 raster_current = false;
@@ -3655,7 +3586,11 @@ struct GlesDirect::Impl {
                                   static_cast<GLsizeiptr>(r.instances) * transform_instance_rows * 16);
             const auto& entry = states[r.state];
             const DrawStateView s(seg.raster_states[entry.raster], *entry.textures, entry.tev);
-            if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) apply_raster(s, lower);
+            if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) { apply_raster(s, lower); pass.drawn(); }
+            if (range_fog(*r.program)) {
+                const auto buffer = fog_range_buffer(s.raster.fog);
+                if (bound_fog != buffer) { glBindBufferBase(GL_UNIFORM_BUFFER, 4, buffer); bound_fog = buffer; }
+            }
             state = r.state; raster_current = true; lower_current = lower;
             apply_uniforms(*r.program, s, r.program->uniform_chain_valid ? r.uniform_changes : 0xffff);
             r.program->uniform_chain_valid = true;
@@ -3664,17 +3599,13 @@ struct GlesDirect::Impl {
                 const unsigned map = __builtin_ctz(changed);
                 changed &= changed - 1;
                 if (bound[map] != r.textures[map]) {
-                    if (active_unit != map) {
-                        glActiveTexture(GL_TEXTURE0 + map);
-                        active_unit = map;
-                    }
-                    glBindTexture(GL_TEXTURE_2D, r.textures[map]);
-                    bound[map] = r.textures[map];
+                    if (active_unit != map) { glActiveTexture(GL_TEXTURE0 + map); active_unit = map; }
+                    glBindTexture(GL_TEXTURE_2D, r.textures[map]); bound[map] = r.textures[map];
                 }
                 if (bound_samplers[map] != r.samplers[map]) { glBindSampler(map, r.samplers[map]); bound_samplers[map] = r.samplers[map]; }
             }
             texture_current |= r.program->plan->maps;
-            // Explicit bounds spare drivers an index scan to find the vertex range.
+            // Without bounds, drivers scan the indices for the vertex range.
             const auto submit = [&] {
                 if (r.resident && r.instances) {
                     const auto& g = r.geometry;
@@ -3704,14 +3635,14 @@ struct GlesDirect::Impl {
             const auto& raster = seg.raster_states[states[r.state].raster].raster;
             return raster.strip || raster.split;
         };
-        // Programs that are not fast reinterpret the EFB format in draw order.
+        // Strip draws run after the frame's: the targets share no pixels, and each then needs one pass. Programs that
+        // are not fast reinterpret the EFB format in draw order.
         const bool defer = std::all_of(records.begin(), records.end(), [](const Record& r) { return r.program->plan->fast; });
         bool any_lower = false;
         for (auto& r : records) {
             const auto& raster = seg.raster_states[states[r.state].raster].raster;
             any_lower |= raster.strip || raster.split;
             if (!defer || !raster.strip) issue(r, false);
-            // Uniform deltas are recorded against the program's previous draw.
             else r.program->uniform_chain_valid = false;
             if (!defer && raster.split) issue(r, true);
         }
@@ -3721,12 +3652,12 @@ struct GlesDirect::Impl {
                     r.program->uniform_chain_valid = false;
                     issue(r, seg.raster_states[states[r.state].raster].raster.split);
                 }
-            // The next segment's deltas start from the last draw in recording order.
+            // The next segment's deltas start from the last recorded draw.
             for (auto& r : records) r.program->uniform_chain_valid = false;
         }
         for (unsigned map = 0; map < 8; ++map) glBindSampler(map, 0);
         glBindVertexArray(0);
-        if (gl.strip) { glBindFramebuffer(GL_FRAMEBUFFER, efb_framebuffer); gl.strip = false; }
+        if (gl.strip) { pass.bind(GL_FRAMEBUFFER, efb_framebuffer); gl.strip = false; }
         tile_offset = 0;
         gl_check("direct GX segment");
         ++stats.segments;
@@ -3760,6 +3691,7 @@ unsigned GlesDirect::link_internal(const std::vector<std::uint32_t>& words, cons
 void GlesDirect::flush() { impl_->flush(); }
 void GlesDirect::discard_draws() { impl_->flush(true); }
 std::uint64_t GlesDirect::rendered_flushes() const { return impl_->rendered_flushes; }
+std::uint64_t GlesDirect::strip_states() const { return impl_->strip_states; }
 void GlesDirect::next_frame() { ++impl_->frame; impl_->textures_changed(); impl_->pack_loose(); impl_->prune_compositions(); }
 void GlesDirect::invalidate(const void* data, std::size_t size) {
     impl_->invalidate_pointer(static_cast<const std::uint8_t*>(data), size);
@@ -3767,6 +3699,9 @@ void GlesDirect::invalidate(const void* data, std::size_t size) {
 GlesDirect::ResidentTarget GlesDirect::resident_copy(const TextureCopy& p, std::uint32_t token, std::uint8_t* destination, std::size_t capacity,
                                                      std::uint64_t write_back, bool landed) {
     return impl_->resident_copy(p, token, destination, capacity, write_back, landed);
+}
+bool GlesDirect::holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const {
+    return impl_->holds_copy(p, token, destination, contents);
 }
 bool GlesDirect::land_write_back(std::uint32_t token, std::uint64_t write_back, std::vector<std::uint8_t> texels, bool encoded) {
     return impl_->land_write_back(token, write_back, std::move(texels), encoded);
@@ -3795,6 +3730,7 @@ void GlesDirect::build_programs_in_background() {
     if (impl_->builder) impl_->builder->background();
 }
 
+const UnreportedWrites& GlesDirect::unreported_writes() const { return impl_->unreported; }
 GlesDirectStats GlesDirect::stats() const {
     auto result = impl_->stats;
     result.textures = impl_->textures.size();

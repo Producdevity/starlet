@@ -10,7 +10,7 @@ set_tests_properties(starlet_gx_fifo_host_order PROPERTIES TIMEOUT 30)
 
 add_executable(starlet_gx_fifo_draw_sync_snapshot_tests draw_sync_snapshot_tests.cpp)
 target_link_libraries(starlet_gx_fifo_draw_sync_snapshot_tests PRIVATE starlet_gx_fifo)
-# Exact reads (GpuSetup::sync_reads through the environment): snapshots taken at the token.
+# Exact reads take their snapshots at the token.
 add_test(NAME starlet_gx_fifo_draw_sync_snapshot COMMAND starlet_gx_fifo_draw_sync_snapshot_tests)
 set_tests_properties(starlet_gx_fifo_draw_sync_snapshot PROPERTIES TIMEOUT 30 ENVIRONMENT STARLET_GX_SYNC_READS=1)
 add_executable(starlet_gx_fifo_read_groups_tests read_groups_tests.cpp)
@@ -32,14 +32,12 @@ foreach(mode setup env off)
     set_tests_properties(starlet_gx_fifo_frame_ahead_${mode} PROPERTIES TIMEOUT 30)
 endforeach()
 set_tests_properties(starlet_gx_fifo_frame_ahead_env PROPERTIES ENVIRONMENT STARLET_GX_FRAME_AHEAD=1)
-# ARAM and disc DMA over resident texture copies, against the GLES renderer on a recording GL fake.
 if(TARGET starlet_gx_gles_objects AND TARGET starlet_ar AND TARGET starlet_dvd)
     add_executable(starlet_gx_fifo_dma_tests dma_tests.cpp "${PROJECT_SOURCE_DIR}/tests/gx/gles/fake_gles.cpp")
     target_include_directories(starlet_gx_fifo_dma_tests PRIVATE "${STARLET_GLES_INCLUDE_DIR}")
     target_link_libraries(starlet_gx_fifo_dma_tests PRIVATE starlet_gx_fifo starlet_gx_gles_objects starlet_ar starlet_dvd)
     add_test(NAME starlet_gx_fifo_dma COMMAND starlet_gx_fifo_dma_tests)
     set_tests_properties(starlet_gx_fifo_dma PROPERTIES TIMEOUT 30)
-    # Copies into written-back memory: their tokens wait for the bytes.
     add_executable(starlet_gx_fifo_write_back_tests write_back_tests.cpp "${PROJECT_SOURCE_DIR}/tests/gx/gles/fake_gles.cpp")
     target_include_directories(starlet_gx_fifo_write_back_tests PRIVATE "${STARLET_GLES_INCLUDE_DIR}")
     target_link_libraries(starlet_gx_fifo_write_back_tests PRIVATE starlet_gx_fifo starlet_gx_gles_objects)

@@ -1,9 +1,7 @@
-# The audio interface DMA for SDK-level ports, played through starlet::host's AudioOutput. C++17; the SDK target is Linux only.
 if(NOT TARGET starlet::host)
     return()
 endif()
-# starlet::ai_model is the DMA model alone: its port defines starlet::ai::platform
-# (include/starlet/ai/platform.hpp) and the SDK functions.
+# The DMA model alone: its port defines starlet::ai::platform and the SDK functions.
 add_library(starlet_ai_model STATIC ai.cpp)
 add_library(starlet::ai_model ALIAS starlet_ai_model)
 target_include_directories(starlet_ai_model PUBLIC "${PROJECT_SOURCE_DIR}/include")

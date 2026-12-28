@@ -1,4 +1,4 @@
-// State saving is not used by the replayer.
+// Stub: the replayer does not save states.
 #pragma once
 #include <cstddef>
 class PointerWrap {

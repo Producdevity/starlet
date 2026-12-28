@@ -29,7 +29,7 @@ void audio() {
     std::vector<std::uint8_t> bytes(96);
     word(bytes, 0, 8);
     word(bytes, 4, 14);
-    // Zero predictors make the two channels distinct, exact signed-nibble ramps.
+    // Zero predictors make each channel an exact signed-nibble ramp.
     for (unsigned i = 0; i < 7; ++i) {
         bytes[81 + i] = i * 0x22 + 1;
         bytes[89 + i] = 0xfe - i * 0x22;

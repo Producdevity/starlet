@@ -1,5 +1,4 @@
-// Synthetic GameCube and Wii discs, written as ISO, WIA or RVZ (Dolphin's docs/WiaAndRvz.md)
-// with valid header, disc and partition-table hashes.
+// Synthetic GameCube and Wii discs, written as ISO, WIA or RVZ with valid hashes.
 #pragma once
 
 #include "starlet/disc/image.hpp"
@@ -85,7 +84,6 @@ inline bool is_directory(const std::string& path) {
     return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
-// A fresh directory under TMPDIR, removed with its contents when this goes away.
 class Scratch {
 public:
     explicit Scratch(const char* name) {
@@ -115,14 +113,12 @@ inline Bytes zstd(const Bytes& data) {
     return out;
 }
 
-// Generated padding at [begin, end) of some data offset space, inside one 0x8000-byte block.
 struct JunkRun {
     std::uint64_t begin = 0, end = 0;
     std::array<std::uint8_t, 68> seed{};
 };
 
-// Fills data[begin, end) with disc padding, a fresh seed for each 0x8000-byte block as on a
-// real disc, and records the runs an RVZ writer packs.
+// A fresh seed for each 0x8000-byte block, as on a real disc.
 inline void add_junk(Bytes& data, std::uint64_t begin, std::uint64_t end, std::vector<JunkRun>& runs, unsigned salt) {
     while (begin < end) {
         JunkRun run;
@@ -303,9 +299,7 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
     return path;
 }
 
-// A small GameCube disc: boot.bin, bi2.bin, apploader, main.dol and FST, then files that
-// cross 0x8000-byte groups, an empty file and folder, padding, zero areas and a file that
-// ends at the end of the disc.
+// The files cross 0x8000-byte groups and end at the end of the disc.
 struct GameCubeDisc {
     static constexpr std::uint32_t size = 0x5c000, dol_at = 0x4000, dol_size = 0x380, fst_at = 0x5000,
                                    apploader_size = 0x1220, junk_at = 0x30100, junk_end = 0x38000;
@@ -313,7 +307,7 @@ struct GameCubeDisc {
     static constexpr File files[] = {{"files/Data/Sub/zero.bin", 0, 0}, {"files/Data/b.arc", 0x10000, 0x9000},
                                      {"files/a.bin", 0x7ff0, 0x1234}, {"files/c.bin", 0x30000, 0x100},
                                      {"files/d.bin", 0x5a000, 0x2000}};
-    // Where the name "c.bin" sits in the FST, for tests that rename it.
+    // Where the name "c.bin" sits in the FST.
     static constexpr std::uint32_t c_name = fst_at + 9 * 12 + 36;
     Bytes bytes = Bytes(size);
     std::uint32_t fst_size = 0;
@@ -332,7 +326,7 @@ struct GameCubeDisc {
         put32(bytes, 0x2454, 0x1000);
         put32(bytes, 0x2458, 0x200);
         fill(bytes, 0x2460, apploader_size - 0x20, 11);
-        // main.dol: one text and one data section after the 0x100-byte header.
+        // One text and one data section after the 0x100-byte header.
         put32(bytes, dol_at, 0x100);
         put32(bytes, dol_at + 0x48, 0x80003100);
         put32(bytes, dol_at + 0x90, 0x200);
@@ -394,9 +388,7 @@ struct GameCubeDisc {
     }
 };
 
-// A small Wii disc: the disc header, partition table at 0x40000 and one DATA partition whose
-// header at 0x50000 places its data at 0x70000. The partition data holds boot.bin, bi2.bin,
-// apploader, main.dol, FST and files crossing sectors, then padding.
+// One DATA partition whose files cross sectors.
 struct WiiDisc {
     static constexpr std::uint32_t partition = 0x50000, data = partition + 0x20000, sectors = 8, split = 3;
     static constexpr std::uint32_t dol_at = 0x2580, dol_size = 0x140, fst_at = 0x3000, apploader_size = 0x120;
@@ -414,7 +406,6 @@ struct WiiDisc {
         put32(disc, 0x18, 0x5d1c9ea3);
         std::memcpy(disc.data() + 0x20, "STARLET WII TEST", 16);
         fill(disc, 0x100, 0x200, 41);
-        // One partition group with one DATA partition entry.
         put32(disc, 0x40000, 1);
         put32(disc, 0x40004, 0x40020 >> 2);
         put32(disc, 0x40020, partition >> 2);

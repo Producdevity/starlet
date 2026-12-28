@@ -1,4 +1,5 @@
 #include "starlet/disc/fst.hpp"
+#include "../bytes.hpp"
 #include "starlet/disc/image.hpp"
 
 #include <algorithm>
@@ -10,9 +11,6 @@ namespace starlet::disc {
 namespace {
 constexpr std::size_t max_bytes = 8u << 20, max_entries = 65536, max_depth = 64, max_name = 255, max_path = 4096;
 
-std::uint32_t be32(const std::uint8_t* p) {
-    return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
-}
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 bool same(std::string_view a, std::string_view b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });

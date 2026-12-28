@@ -18,8 +18,7 @@ struct Sink : CommandSink {
     bool invalidate_vertices() override { return true; }
 };
 
-// Animal Crossing's inventory hand over an item, as logged on a Miyoo Flip: a 64x64 viewport
-// at column 160.5, row 208.5 of the 640x480 frame.
+// Animal Crossing's inventory hand on a Miyoo Flip: a 64x64 viewport at (160.5, 208.5) of the 640x480 frame.
 void animal_crossing_hand() {
     EfbLayout efb; efb.height = 480;
     Memory memory; Sink sink; Decoder decoder(memory, sink, {}, efb);

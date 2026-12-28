@@ -1,4 +1,3 @@
-# The audio diagnostics, fed by the host of an AX microcode model (starlet/ax/diagnostics_feed.hpp).
 add_library(starlet_ax_diagnostics STATIC diagnostics.cpp)
 add_library(starlet::ax_diagnostics ALIAS starlet_ax_diagnostics)
 target_include_directories(starlet_ax_diagnostics PUBLIC "${PROJECT_SOURCE_DIR}/include")

@@ -50,9 +50,9 @@ struct THPAudioInfo {
 extern "C" {
 
 starlet::sdk::BOOL THPInit();
-// The frame as read from the disc (big-endian); 0 or a nonzero error.
+// The frame as read from the disc. Returns 0 or a nonzero error.
 starlet::sdk::s32 THPVideoDecode(void* file, void* tileY, void* tileU, void* tileV, void* work);
-// The audio record as read from the disc; returns the samples per channel.
+// The record as read from the disc. Returns the samples per channel.
 starlet::sdk::u32 THPAudioDecode(starlet::sdk::s16* audioBuffer, starlet::sdk::u8* audioFrame, starlet::sdk::s32 flag);
 
 } // extern "C"

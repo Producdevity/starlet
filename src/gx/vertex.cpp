@@ -1,4 +1,6 @@
 #include "starlet/gx/vertex.hpp"
+#include "primitive.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,15 +14,8 @@ namespace {
 constexpr std::size_t numeric_size[] = {1, 1, 2, 2, 4};
 constexpr std::size_t color_size[] = {2, 3, 4, 2, 3, 4};
 
-std::uint16_t be16(const std::uint8_t* p) {
-    return static_cast<std::uint16_t>((std::uint16_t{p[0]} << 8) | p[1]);
-}
 std::uint32_t be24(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 16) | (std::uint32_t{p[1]} << 8) | p[2];
-}
-std::uint32_t be32(const std::uint8_t* p) {
-    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) |
-           (std::uint32_t{p[2]} << 8) | p[3];
 }
 bool indexed(const Attribute& a) {
     return a.mode == AttributeMode::index8 || a.mode == AttributeMode::index16;
@@ -159,7 +154,7 @@ bool numbers(ArrayReader& arrays, const Attribute& a, unsigned array, const std:
         const unsigned components = a.components / vectors;
         const auto bytes = components * numeric_size[a.format];
         for (unsigned v = 0; v < vectors; ++v) {
-            // NBT3 indices address an interleaved N/B/T record, not three identical vector arrays.
+            // Each NBT3 index addresses a whole normal/binormal/tangent record.
             const auto unit = a.format == 4 ? 4u : a.format == 2 || a.format == 3 ? 2u : 0u;
             const auto data = arrays.read(array, index(a, cursor), v * bytes, bytes, unit);
             cursor += a.mode == AttributeMode::index8 ? 1 : 2;
@@ -172,11 +167,12 @@ bool numbers(ArrayReader& arrays, const Attribute& a, unsigned array, const std:
     }
     return true;
 }
+}
 
 bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, std::size_t& count) {
     topology = Topology::triangles;
     switch (primitive) {
-    // Three vertices left after the last full quad draw one triangle (The Wind Waker's stars).
+    // Three vertices left after the last full quad draw a triangle (The Wind Waker's stars).
     case 0x80: count = (n / 4) * 6 + (n % 4 == 3 ? 3 : 0); return n % 4 == 0 || n % 4 == 3;
     case 0x90: count = n; return n % 3 == 0;
     case 0x98: case 0xa0: count = n >= 3 ? (n - 2) * 3 : 0; return n == 0 || n >= 3;
@@ -185,7 +181,6 @@ bool primitive_size(std::uint8_t primitive, std::size_t n, Topology& topology, s
     case 0xb8: topology = Topology::points; count = n; return true;
     default: return false;
     }
-}
 }
 
 struct VertexCache::Impl {
@@ -291,15 +286,32 @@ VertexCache::VertexCache(VertexCacheLimits limits):impl_(std::make_unique<Impl>(
 VertexCache::~VertexCache() = default;
 VertexCacheStats VertexCache::stats() const { return impl_->stats; }
 
+namespace {
+const std::uint8_t* last_normal(const Draw& draw) {
+    const auto& layout = draw.layout;
+    if (!layout.stride || !draw.vertices.data) return nullptr;
+    const PrimitiveRun single{draw.primitive, draw.vertex_count, 0};
+    const auto* runs = draw.merged() ? draw.runs : &single;
+    for (std::size_t r = draw.merged() ? draw.run_count : 1; r-- > 0;) {
+        const auto offset = runs[r].offset;
+        if (offset > draw.vertices.size) continue;
+        const auto held = (draw.vertices.size - offset) / layout.stride;
+        for (std::size_t i = std::min<std::size_t>(runs[r].vertex_count, held); i-- > 0;) {
+            const auto* cursor = draw.vertices.data + offset + i * layout.stride;
+            for (bool present : layout.matrix_indices) cursor += present ? 1 : 0;
+            if (indexed(layout.position) &&
+                index(layout.position, cursor) == (layout.position.mode == AttributeMode::index8 ? 255 : 65535)) continue;
+            return cursor + layout.position.fifo_bytes;
+        }
+    }
+    return nullptr;
+}
+}
+
 unsigned capture_normal(const State& state, const Draw& draw, MemoryReader& memory, LatchedNormal& latch) {
     const auto& layout = draw.layout;
-    if (layout.normal.mode == AttributeMode::none || !layout.stride || !draw.vertices.data) return 0;
-    for (std::size_t i = draw.vertices.size / layout.stride; i-- > 0;) {
-        const auto* cursor = draw.vertices.data + i * layout.stride;
-        for (bool present : layout.matrix_indices) cursor += present ? 1 : 0;
-        if (indexed(layout.position) &&
-            index(layout.position, cursor) == (layout.position.mode == AttributeMode::index8 ? 255 : 65535)) continue;
-        cursor += layout.position.fifo_bytes;
+    if (layout.normal.mode == AttributeMode::none) return 0;
+    if (const auto* cursor = last_normal(draw)) {
         const auto& a = layout.normal;
         LatchedNormal read;
         read.attribute = a;

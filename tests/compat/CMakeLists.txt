@@ -1,0 +1,3 @@
+add_executable(starlet_ppc_intrinsics_tests ppc_intrinsics_tests.cpp)
+target_include_directories(starlet_ppc_intrinsics_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
+add_test(NAME starlet_ppc_intrinsics COMMAND starlet_ppc_intrinsics_tests)

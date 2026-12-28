@@ -14,8 +14,7 @@ namespace aurora::starlet_backend::issues {
 namespace {
 Module Log("aurora::starlet");
 
-// About five seconds of frames: a kind that keeps happening logs once, one that comes back
-// later logs again with the new time.
+// About five seconds.
 constexpr std::uint64_t quiet_frames = 300;
 constexpr unsigned lines_per_kind = 40;
 constexpr unsigned lines_total = 400;

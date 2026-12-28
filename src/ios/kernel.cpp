@@ -1,6 +1,3 @@
-// IOS request dispatch: reads a request from guest memory, routes it to the service or open
-// handle it names and writes the reply back as IOS does: the result at +4, the request's own
-// command at +8 (where the descriptor was) and kReply at +0.
 #include "kernel.hpp"
 
 #include <cstdarg>
@@ -14,12 +11,12 @@ namespace {
 
 constexpr int kMaxFds = 24;
 constexpr std::uint32_t kMaxPath = 64, kMaxVectors = 64;
-constexpr std::uint64_t kRequestNs = 20000;   // a typical request's turnaround
+constexpr std::uint64_t kDefaultReplyNs = 20000;
 
 std::map<std::string, Service*> services;
 Service* files = nullptr;
 std::unique_ptr<Handle> fds[kMaxFds];
-std::map<std::uint32_t, std::int32_t> results;   // replies not yet written, by request address
+std::map<std::uint32_t, std::int32_t> results;   // By request address.
 Host* current = nullptr;
 Config running;
 std::uint64_t generation = 0;
@@ -32,7 +29,7 @@ const char* command_name(std::uint32_t c) {
 void finish(const Request& r, std::int32_t value, std::uint64_t delay_ns) {
     if (running.verbosity) log("IOS: %08x %s fd %d -> %d\n", r.address, command_name(r.command), r.fd, value);
     const std::uint32_t address = r.address;
-    schedule_in(delay_ns ? delay_ns : kRequestNs, [address, value] {
+    schedule_in(delay_ns ? delay_ns : kDefaultReplyNs, [address, value] {
         results[address] = value;
         current->reply(address);
     });
@@ -108,7 +105,6 @@ void log(const char* format, ...) {
     current->log(line);
 }
 
-// A callback scheduled before stop() does nothing.
 void schedule_in(std::uint64_t delay_ns, std::function<void()> run) {
     current->schedule(delay_ns, [run = std::move(run), at = generation] {
         if (current && at == generation) run();
@@ -190,6 +186,7 @@ void submit(std::uint32_t address) {
     if (!result.pending) finish(r, result.value, result.delay_ns);
 }
 
+// As IOS replies: the result at +4, the command at +8 where the descriptor was, kReply at +0.
 void write_reply(std::uint32_t address) {
     const std::uint32_t command = load32(address);
     auto it = results.find(address);

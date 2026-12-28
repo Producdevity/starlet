@@ -1,4 +1,3 @@
-# Test images are compressed with the pinned zstd's own compressor.
 file(GLOB starlet_zstd_compress_sources "${PROJECT_SOURCE_DIR}/third_party/zstd/lib/compress/*.c")
 add_library(starlet_zstd_compress STATIC ${starlet_zstd_compress_sources})
 target_compile_definitions(starlet_zstd_compress PRIVATE ZSTD_DISABLE_ASM=1)

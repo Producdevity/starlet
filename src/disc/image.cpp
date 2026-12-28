@@ -1,4 +1,5 @@
 #include "starlet/disc/image.hpp"
+#include "../bytes.hpp"
 #include "starlet/disc/sha1.hpp"
 
 #include <zstd.h>
@@ -21,10 +22,6 @@ constexpr std::uint64_t sector = 0x8000, sector_data = 0x7c00, hash_block = 0x20
 constexpr std::uint64_t max_disc = std::uint64_t{1} << 34;
 constexpr std::size_t junk_bytes = 521 * 4, max_exception_list = 2 + 0xffff * 22;
 
-std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
-std::uint32_t be32(const std::uint8_t* p) {
-    return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
-}
 std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)} << 32 | be32(p + 4); }
 
 std::string hex(std::uint64_t value) {
@@ -113,7 +110,7 @@ void JunkGenerator::skip(std::size_t bytes) {
 }
 
 void JunkGenerator::generate(std::uint8_t* output, std::size_t bytes) {
-    // The second byte of each word comes from bits 18-25, not 16-23.
+    // Bits 18-25, not 16-23.
     static constexpr unsigned shifts[4] = {24, 18, 8, 0};
     while (bytes) {
         const auto take = std::min(bytes, junk_bytes - position_);
@@ -156,11 +153,9 @@ struct WiaImage::State {
         read_at(fd, offset, output, size);
     }
 
-    // One complete Zstandard frame of at most limit bytes, into output's first bytes; output
-    // only grows, so group loads reuse it.
     std::size_t decompress(const std::uint8_t* data, std::size_t size, std::size_t limit, std::vector<std::uint8_t>& output) {
         if (ZSTD_isError(ZSTD_DCtx_reset(zstd, ZSTD_reset_session_only))) throw DiscError("Zstandard reset failed");
-        // One spare byte lets the decoder finish a frame that fills the limit exactly.
+        // A frame that fills the limit exactly needs one spare byte to finish.
         const auto capacity = limit + 1;
         const auto first = std::min<std::size_t>(capacity, 0x40000);
         if (output.size() < first) output.resize(first);
@@ -200,8 +195,7 @@ struct WiaImage::State {
         return decoded;
     }
 
-    // data_offset is where the group starts: on the disc for raw data, within the partition
-    // data for a partition. RVZ padding is generated relative to it.
+    // data_offset, on the disc or in the partition data, is the base of the RVZ padding.
     const std::vector<std::uint8_t>& group(std::uint32_t index, bool partition, std::uint64_t data_offset,
                                            std::size_t expected) {
         if (index == cached_index) return cached;
@@ -228,7 +222,7 @@ struct WiaImage::State {
             data = decoded_bytes.data();
         }
         std::size_t at = 0;
-        // Hash exceptions only matter when re-creating encrypted sectors.
+        // Hash exceptions matter only for encrypted sectors.
         for (std::size_t i = 0; i < lists; ++i) {
             if (size - at < 2) throw DiscError("disc image exception list is truncated");
             at += 2 + std::size_t{be16(data + at)} * 22;
@@ -515,7 +509,7 @@ std::vector<std::uint8_t> GameVolume::main_dol() {
     const auto offset = std::uint64_t{be32(boot().data() + 0x420)} << shift();
     std::uint8_t header[0x100];
     read(offset, header, sizeof header);
-    // Seven text and eleven data sections: file offsets at 0x00, sizes at 0x90.
+    // Seven text and eleven data sections.
     std::uint64_t size = sizeof header;
     for (unsigned s = 0; s < 18; ++s)
         if (be32(header + 0x90 + s * 4))

@@ -1,5 +1,3 @@
-// The SDK's THPInit, THPVideoDecode and THPAudioDecode on starlet::thp, for ports whose player is
-// the SDK's. Frames and audio records are as read from the disc.
 #include "starlet/os/host_allocation.hpp"
 #include "starlet/os/os_core.hpp"
 #include "starlet/thp/thp.hpp"
@@ -7,8 +5,7 @@
 
 namespace {
 constexpr std::size_t packet_limit = 4 * 1024 * 1024;
-// The decoder outlives the game heaps current when guest threads call in, so its tables and planes
-// take host memory.
+// Host memory: the decoder outlives the current game heap.
 starlet::thp::VideoDecoder* decoder() {
     starlet::os::host_allocation_scope host;
     static starlet::thp::VideoDecoder instance;
@@ -24,7 +21,7 @@ starlet::sdk::BOOL THPInit() {
 
 starlet::sdk::s32 THPVideoDecode(void* file, void* tileY, void* tileU, void* tileV, void* work) {
     if (!file || !tileY || !tileU || !tileV || !work) return 1;
-    // Like the SDK's, the call gets no frame length: the frame ends with its scan.
+    // As in the SDK, there is no frame length: the frame ends with its scan.
     const auto* frame = static_cast<const std::uint8_t*>(file);
     unsigned width = 0, height = 0;
     if (!starlet::thp::frame_size(frame, packet_limit, width, height)) return 1;
@@ -42,8 +39,7 @@ starlet::sdk::s32 THPVideoDecode(void* file, void* tileY, void* tileU, void* til
         std::fprintf(stderr, "THP video frame not decoded: %s\n", error.what());
         return 1;
     }
-    // The SDK's locked-cache DMA wrote the planes to memory behind the data cache; GX texture
-    // caches must see the new frame.
+    // The SDK's locked-cache DMA bypasses the data cache, so no flush reports the planes.
     starlet::os::report_cpu_write(tileY, luma);
     starlet::os::report_cpu_write(tileU, luma / 4);
     starlet::os::report_cpu_write(tileV, luma / 4);

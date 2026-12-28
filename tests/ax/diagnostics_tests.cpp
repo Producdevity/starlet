@@ -24,7 +24,6 @@ void check(bool ok, const char* what) {
 
 constexpr std::size_t memory = 1 << 20;
 
-// A healthy looping ADPCM voice at ratio 1.0.
 AXPB good_voice() {
     AXPB pb{};
     pb.state = AX_PB_STATE_RUN;
@@ -59,7 +58,7 @@ void voice_checks() {
     pb.addr.endAddressHi = 0x40;  // 0x400000 nibbles = 2 MB
     check(diag::check_voice(pb, memory) == diag::address_range, "end address outside memory");
     pb = good_voice();
-    pb.addr.format = AX_PB_FORMAT_PCM16;  // words: the same address is twice the byte offset
+    pb.addr.format = AX_PB_FORMAT_PCM16;
     pb.addr.endAddressHi = 0x8;
     check((diag::check_voice(pb, memory) & diag::address_range) != 0, "PCM16 address counts words");
     pb = good_voice();
@@ -116,7 +115,6 @@ void ring_order() {
     ring.push(l.data(), r.data(), nullptr, nullptr, 7);
     check(ring.size() == 10 && ring.total() == 14, "ring keeps its capacity");
     s = ring.snapshot();
-    // Frames 4..13 survive: l values 4,5,6 then 0..6.
     check(s.size() == 40 && s[0] == 4 && s[8] == 6 && s[12] == 0 && s[36] == 6, "oldest first after wrapping");
     check(s[14] == 0 && s[15] == 0 && s[2] == 104, "aux channels follow their frames (zero without a callback)");
 }
@@ -182,7 +180,7 @@ void clip_from_state(const std::string& directory) {
         found = true;
     }
     check(found && le32(wav, 40) == 250 * 160 * 4 * 2, "the WAV holds the 250 frames of four channels");
-    // Frame 249 is the last. The AI buffer carries the right channel first, the WAV the left.
+    // The AI buffer has the right channel first, the WAV the left.
     const std::size_t last = 44 + (250 * 160 - 1) * 8;
     check((unsigned char)wav[last] == (unsigned char)(-249 & 0xFF) && (unsigned char)wav[last + 2] == 249, "main L and R in order");
     check(text.find("voices started in the window: 2") != std::string::npos, "both voice starts are listed");

@@ -3,8 +3,7 @@ namespace starlet::gx {
 class GpuCompletionBackend {
 public:
     virtual ~GpuCompletionBackend() = default;
-    // Return once no CPU-visible result of previously submitted work is pending:
-    // a backend keeping every result GPU-resident may return after submission.
+    // Returns once no result that the CPU can see is pending.
     virtual void wait_until_idle() = 0;
 };
 }

@@ -1,8 +1,5 @@
-// Draw-sync callbacks with GpuSetup::peek_lag: a token whose previous-frame snapshot is not read back
-// yet is answered from the one before, without the GPU thread waiting; with the setting off it waits.
-// With neither read back, the GPU thread waits for the older one, which the GPU reaches first, and a
-// token whose two candidates are both read back gets the newer. Snapshot references are balanced
-// either way.
+// With GpuSetup::peek_lag, a token whose previous-frame snapshot is not read back yet is answered from the one
+// before. With neither read back, the GPU thread waits for the older one.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -34,7 +31,7 @@ void require(bool value, const char* what) {
 }
 
 // The EFB's value is the number of idle points (draw done and tokens) the GPU thread has passed.
-// Snapshots hold that value as of the point they were taken; released slots are reused.
+// Snapshots hold that value as of their point; released slots are reused.
 class GroupRenderer final : public gx_fifo::Renderer {
 public:
     void draw(const gx::State&, const gx::Draw&, gx::MemoryReader&) override {}
@@ -61,7 +58,6 @@ public:
         last_waited = index;
         ready_[index] = true;
     }
-    // Every snapshot taken so far is read back.
     void ready_all() {
         std::lock_guard<std::mutex> lock(mutex_);
         for (int i = 0; i < slots; ++i)
@@ -71,7 +67,6 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return values_[index];
     }
-    // The newest snapshot taken.
     int latest() {
         std::lock_guard<std::mutex> lock(mutex_);
         return latest_;
@@ -179,23 +174,23 @@ int guest_main() {
         GXPeekZ(100, 200, &z);
         peeked.push_back(z);
     });
-    // Frame 0: the first callback reads the live EFB and teaches the token.
+    // Frame 0: the callback's live read marks the token as one that needs a snapshot.
     token(0x10);
     GXDrawDone();
     display_copy();
-    // Frame 1: the token's own snapshot (a first appearance waits for it by design).
+    // Frame 1: a first appearance waits for its own snapshot.
     token(0x10);
     GXDrawDone();
     const u32 frame1 = peeked.back();
     display_copy();
-    // Frame 2: answered from frame 1's snapshot. Its own snapshot is not read back for a while.
+    // Frame 2.
     renderer.ready_at_once = false;
     token(1);
     token(0x10);
     GXDrawDone();
     require(peeked.back() == frame1, "the next frame's token reads the previous frame's snapshot");
     display_copy();
-    // Frame 3: last frame's snapshot is not ready; frame 1's is.
+    // Frame 3: frame 2's snapshot is not read back, frame 1's is.
     const int forced = renderer.forced_waits;
     token(1);
     token(0x10);
@@ -207,7 +202,7 @@ int guest_main() {
     }
     renderer.ready_at_once = true;
     display_copy();
-    // Frame 4: everything is ready; answered from the last frame in both modes.
+    // Frame 4.
     const u32 before = peeked.size();
     token(1);
     token(0x10);
@@ -215,8 +210,7 @@ int guest_main() {
     require(peeked.size() == before + 1, "the callback ran");
     const int frame4 = renderer.latest();
     if (lag) {
-        // Frames 5 to 7: snapshots stop being read back. Frame 5 is answered from frame 4's (read
-        // back), frame 6 from frame 4's as the fallback of frame 5's.
+        // Frames 5 and 6 are both answered from frame 4's snapshot.
         display_copy();
         renderer.ready_at_once = false;
         const int before5 = renderer.forced_waits;
@@ -229,9 +223,7 @@ int guest_main() {
         const int frame6 = renderer.latest();
         require(renderer.forced_waits == before5, "a read-back candidate answers without a wait");
         display_copy();
-        // Frame 7: neither frame 6's nor frame 5's snapshot is read back. With one frame of lag the
-        // GPU thread waits for frame 5's, the older one, and the callback reads it; with two,
-        // frame 4's answers without a wait.
+        // Frame 7: neither frame 5's nor frame 6's snapshot is read back.
         const int waits = renderer.forced_waits;
         token(0x10);
         GXDrawDone();
@@ -244,7 +236,7 @@ int guest_main() {
                     "two frames of lag answer from the snapshot three frames back without a wait");
         }
         display_copy();
-        // Frame 8: frame 7's and frame 6's snapshots are both read back: the newer answers.
+        // Frame 8: frame 6's and frame 7's snapshots are read back.
         renderer.ready_all();
         renderer.ready_at_once = true;
         const int waits8 = renderer.forced_waits;
@@ -254,7 +246,6 @@ int guest_main() {
         require(peeked.back() != renderer.value(frame6) && peeked.back() > renderer.value(frame6),
                 "with both candidates read back the callback reads the newer one");
     }
-    // A CPU write into the EFB makes the token read its own snapshot, lag or not.
     display_copy();
     gx_fifo::note_efb_poke();
     token(0x10);

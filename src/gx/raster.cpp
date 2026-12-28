@@ -1,6 +1,7 @@
 #include "starlet/gx/raster.hpp"
 
 #include "starlet/gx/depth.hpp"
+#include "words.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,13 +10,8 @@
 
 namespace starlet::gx {
 namespace {
-float as_float(std::uint32_t word) {
-    float value;
-    std::memcpy(&value, &word, sizeof value);
-    return value;
-}
-// GX clamps each pixel's depth to 24 bits, GL the range's ends. Both give the same when the range
-// ends just past [0,1] (Freezeflame's star select: 1.00001) or lies wholly on one side of it.
+// GX clamps each pixel's depth, GL the ends of the range. They agree when the range ends just past [0,1] or
+// lies wholly outside it.
 bool depth_range_fits(float near_depth, float far_depth) {
     constexpr float slack = 1.0f / 256;
     const auto [low, high] = std::minmax({near_depth, far_depth});
@@ -40,9 +36,7 @@ RasterCapture capture_raster(const State& state) {
     r.scissor_words = {{state.bp(0x20), state.bp(0x21)}};
     const int scissor[4] = {int((r.scissor_words[0] >> 12) & 0x7ff), int(r.scissor_words[0] & 0x7ff),
                             int((r.scissor_words[1] >> 12) & 0x7ff), int(r.scissor_words[1] & 0x7ff)};
-    // The quad offset moves pixels to EFB coordinates modulo 2048: FullScreenBlur draws at
-    // y - 1584, which lands on row 464. A pixel e is drawn when (e + offset) mod 2048 is
-    // inside the scissor; the default offset never reaches the wrapped interval.
+    // Only unusual offsets wrap.
     int shift[2];
     for (unsigned axis = 0; axis < 2; ++axis) {
         const int first = scissor[axis], last = scissor[axis + 2], q = r.quad_offset[axis];
@@ -63,7 +57,7 @@ RasterCapture capture_raster(const State& state) {
     const int x0 = std::clamp(left, 0, EfbLayout::width), x1 = std::clamp(right, 0, EfbLayout::width);
     int y0 = std::clamp(top, 0, EfbLayout::rows), y1 = std::clamp(bottom, 0, EfbLayout::rows);
     r.strip = y0 >= r.efb.height && y1 > y0;
-    // GL draws nothing outside the viewport, so a draw reaches the strip only when its viewport does.
+    // GL clips at the viewport.
     const double viewport_end = r.viewport.top + r.viewport.height;
     r.split = y0 < r.efb.height && y1 > r.efb.height && r.viewport.height > 0 && viewport_end > r.efb.height &&
               r.viewport.top < r.efb.height;
@@ -106,8 +100,6 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
         return GlesRasterResult{{RasterError::unsupported_state, message}, {}};
     };
     if (r.split) {
-        // Each target's part is planned as its own draw; GL state other than the viewport and
-        // scissor depends on neither.
         auto frame = r;
         frame.split = false;
         auto planned = plan_gles_raster(frame, rgba6_copy, guard_band, fractional);
@@ -174,8 +166,7 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
         return reject("GX fog or range adjustment is not implemented");
     if (r.color_mode & (rgba6_copy ? (1u<<1) : ((1u << 1) | (1u << 11))))
         return reject("logic or subtract blend is not implemented");
-    // Constant destination alpha only replaces the alpha an RGBA6 EFB stores; an RGB8 EFB has none to replace,
-    // so enabling it there changes nothing.
+    // Constant alpha (bit 8) needs no check: RGB8 stores no alpha, and RGBA6's comes from the pixel shader.
     if (r.destination_alpha & 0x600)
         return reject("YUV destination state is not implemented");
     GlesRasterPlan p;
@@ -189,7 +180,7 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
     if (!decode_z_texture(r.z_texture[0], r.z_texture[1], z_texture)) return reject("reserved GX Z-texture state");
     p.depth_test = r.z_mode & 1; p.depth_write = r.z_mode & 16;
     p.depth_compare = (r.z_mode >> 1) & 7;
-    // Z textures require the depth test after texturing (GX manual 11.2).
+    // A Z texture needs the late depth test (GX manual 11.2).
     p.early_depth = p.depth_test && (r.pixel_control & 64) && !z_texture.active();
     p.depth_range = {{near_depth,far_depth}};
     p.source_factor = (r.color_mode >> 8) & 7;
@@ -205,7 +196,6 @@ GlesRasterResult plan_gles_raster_fast(const RasterSnapshot& r, GuardBand guard_
     };
     const bool rgba6 = (r.pixel_control & 7) == 1;
     RasterSnapshot base = r;
-    // Reuse the exact planner for everything but the pixel-format and blend domain.
     base.pixel_control = r.pixel_control & ~7u;
     base.color_mode = r.color_mode & ~((1u << 1) | (1u << 11) | 1u);
     base.destination_alpha = r.destination_alpha & ~0x100u;
@@ -256,7 +246,7 @@ GlesRasterPlan::Fog plan_fog(const RasterSnapshot& r) {
     GlesRasterPlan::Fog fog;
     fog.type = static_cast<std::uint8_t>((r.fog[9] >> 21) & 7);
     if (!fog.type) return fog;
-    // a and c are 20-bit floats: the sign, exponent and top 11 mantissa bits of a binary32.
+    // The top 20 bits of a binary32.
     const auto float20 = [](std::uint32_t v) {
         return as_float(((v >> 19) & 1) << 31 | ((v >> 11) & 0xff) << 23 | (v & 0x7ff) << 12);
     };
@@ -282,6 +272,28 @@ float fog_factor(const GlesRasterPlan::Fog& fog, float z) {
     case 7: return std::exp2(-8 * (1 - x) * (1 - x));
     default: return 0;
     }
+}
+
+float fog_start(const GlesRasterPlan::Fog& fog) {
+    if (fog.type != 2 && fog.type != 4 && fog.type != 5) return -1;
+    const auto& [a, b, shift, c] = fog.parameters;
+    if (!(a >= 0 && c > 0 && shift > 0)) return -1;
+    const double widest = fog.range ? std::max(1.0f, *std::max_element(fog.table.begin(), fog.table.end())) : 1.0f;
+    // The margins exceed the shader's rounding.
+    const double limit = c * (1 - 1e-5);
+    const double start = fog.orthographic ? (a > 0 ? limit / (a * widest) : 1.0) : (b - a * widest / limit - 1.0 / (1 << 21)) / shift;
+    return std::isfinite(start) ? static_cast<float>(std::clamp(start, -1.0, 1.0)) : -1;
+}
+
+std::array<std::array<float, 4>, fog_columns> fog_range_columns(const GlesRasterPlan::Fog& fog, int divisor) {
+    const auto factor = [&](int step) { return step ? fog.table[std::min(step * divisor - 1, 9)] : 1.0f; };
+    std::array<std::array<float, 4>, fog_columns> columns{};
+    for (int x = 0; x < fog_columns; ++x) {
+        const float step = std::min(std::abs(x + 0.5f - fog.center / divisor) / 32.0f, 10.0f);
+        const int index = static_cast<int>(step);
+        columns[x][0] = factor(index) + (factor(index + 1) - factor(index)) * (step - index);
+    }
+    return columns;
 }
 
 } // namespace starlet::gx

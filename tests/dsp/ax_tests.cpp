@@ -51,7 +51,7 @@ struct FakeHost : Host {
         std::lock_guard<std::mutex> lock(mails_mutex);
         return std::exchange(mails, {});
     }
-    // The mails once there are `count`, or what came within a second.
+    // For up to a second.
     Mails take(std::size_t count) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         for (;;) {
@@ -111,8 +111,7 @@ void protocol() {
     check(host.take().empty() && host.lines.empty(), "ax: a stopped microcode ignores mails");
 }
 
-// One voice of PCM16 from ARAM, resampled, ramped, low-passed and mixed to main and aux A,
-// then the aux round trip, compressor and output, over several frames.
+// One PCM16 voice from ARAM through resampling, ramp, low-pass, aux A, compressor and output.
 void workload() {
     FakeHost host;
     std::uint32_t state = 0x2468;
@@ -177,8 +176,57 @@ void workload() {
     check(acks && got == expected && host.lines.empty(), "ax: the workload renders as before");
 }
 
-// One looping ADPCM voice from ARAM over a short loop, so the accelerator crosses frame headers,
-// reaches the end address and reloads the loop context several times in eight frames.
+// Random volumes, ramps and mixers. The delays between the ears also place a voice's input inside its buses.
+void mixing() {
+    FakeHost host;
+    std::uint32_t state = 0x7531;
+    const auto random = [&] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<std::uint16_t>(state >> 12);
+    };
+    for (auto& byte : host.aram_bytes) byte = static_cast<std::uint8_t>(random());
+    constexpr std::uint32_t list = 0x1000, studio = 0x1800, pbs = 0x20000, delays = 0x60000, voices = 256;
+    constexpr std::uint32_t buses = 0x10000, aux_a = 0x11000, aux_b = 0x12000, receive = 0x13000;
+    for (std::uint32_t v = 0; v < voices; ++v) {
+        const std::uint32_t pb = pbs + v * 0x200;
+        const auto field = [&](std::uint32_t word, std::uint32_t value) { host.put16(pb + word * 2, static_cast<std::uint16_t>(value)); };
+        const auto field32 = [&](std::uint32_t word, std::uint32_t value) { host.put32(pb + word * 2, value); };
+        field32(0x00, v + 1 < voices ? pb + 0x200 : 0);
+        field32(0x02, pb);
+        field(0x04, 2);                   // no resampling
+        field(0x06, random() & 0x7FFF);   // mixers
+        field(0x07, 1);
+        for (std::uint32_t w = 0x09; w < 0x1B; w += 2) {
+            field(w, random());
+            field(w + 1, random() % 4 ? random() % 64 : random());
+        }
+        field(0x1B, 1);
+        field32(0x1C, delays + v * 0x40);
+        for (std::uint32_t w = 0x1E; w < 0x22; ++w) field(w, random() % 0xFC0 - 0xCC0);
+        field(0x32, random());
+        field(0x33, random() % 64);
+        field(0x37, 1);
+        field(0x38, 0x000A);
+        field32(0x3B, 0x3000);
+        field32(0x3D, random() % 0x2000);
+        field(0x4F, 0x0800);
+    }
+    const std::uint16_t words[] = {0x0, 0, studio, 0x2, pbs >> 16, pbs & 0xFFFF, 0x3, 0x6, buses >> 16, buses & 0xFFFF,
+                                   0x4, aux_a >> 16, aux_a & 0xFFFF, receive >> 16, receive & 0xFFFF,
+                                   0x5, aux_b >> 16, aux_b & 0xFFFF, receive >> 16, receive & 0xFFFF, 0xF};
+    for (std::uint32_t i = 0; i < sizeof words / sizeof words[0]; ++i) host.put16(list + i * 2, words[i]);
+
+    auto m = create_microcode(kAxHash, host);
+    m->start();
+    m->mail(0xBABE0000u | static_cast<std::uint32_t>(sizeof words));
+    m->mail(list);
+    const std::uint32_t got = microcode_hash(host.main.data(), static_cast<std::uint32_t>(host.main.size()));
+    const std::uint32_t expected = 0xC5F83B2Bu;  // recorded from the scalar mixer
+    if (got != expected) std::fprintf(stderr, "ax mixing hash %08x, expected %08x\n", got, expected);
+    check(got == expected && host.lines.empty(), "ax: every mixer renders as before");
+}
+
+// Short enough to cross frame headers and reload the loop context several times in eight frames.
 void adpcm_loop() {
     FakeHost host;
     std::uint32_t state = 0x1357;
@@ -226,7 +274,7 @@ void adpcm_loop() {
         last = current;
     }
     const std::uint32_t got = microcode_hash(host.main.data(), static_cast<std::uint32_t>(host.main.size()));
-    const std::uint32_t expected = 0xB4835497u;   // also before the accelerator was shared with the Wii model
+    const std::uint32_t expected = 0xB4835497u; // recorded before the accelerator was shared with the Wii model
     if (got != expected) std::fprintf(stderr, "ax adpcm loop hash %08x, expected %08x\n", got, expected);
     check(loops >= 2, "ax adpcm: the voice loops");
     check(got == expected && host.lines.empty(), "ax adpcm: a looping ADPCM voice renders as before");
@@ -272,8 +320,6 @@ void wii_protocol() {
 }
 
 
-// Voices advance through the accelerator: a one-shot stops at its loop address, a looping voice
-// wraps, linear SRC reads ratio-many samples, ADPCM skips frame headers, and idle voices stay.
 void wii_voices() {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t list = 0x1000, a = 0x2000, b = 0x2200, c = 0x2400, d = 0x2600;
@@ -326,9 +372,7 @@ void wii_voices() {
     check(host.lines.empty(), "ax wii: voices log nothing");
 }
 
-// One PCM16 voice mixed into main left at full volume, main right at half with a ramp, and aux A
-// left; aux A goes to the CPU and comes back into main; the output frame is right then left.
-// Threaded, the results are there once DCD10002 is.
+// Main left, main right with a ramp, and aux A left, which comes back into main.
 void wii_mix(bool render_inline) {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t list = 0x1000, init = 0x1100, pb = 0x2000, send = 0x3000, receive = 0x4000;
@@ -382,8 +426,7 @@ void wii_mix(bool render_inline) {
     check(host.lines.empty(), "ax wii mix: logs nothing");
 }
 
-// One PCM16 voice of constant samples into main left, through a list of PROCESS, `extra` and
-// OUTPUT; returns the host with the output frame at 0x6000.
+// Runs PROCESS, `extra` and OUTPUT over one PCM16 voice; the output frame lands at 0x6000.
 template <typename Prepare>
 void one_voice(FakeHost& host, std::int16_t sample, const std::vector<std::uint16_t>& extra, Prepare prepare) {
     const std::uint32_t list = 0x1000, pb = 0x2000, pcm = 0x8000;
@@ -437,7 +480,7 @@ void wii_biquad() {
           "ax wii biquad: its history is the last input and output");
 }
 
-// A frame over the threshold takes the table's first gains; the next frames below it release.
+// The table's first gains apply to the frame over the threshold.
 void wii_compressor() {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t table = 0x9000;
@@ -453,6 +496,7 @@ int main() {
     coefficients();
     protocol();
     workload();
+    mixing();
     adpcm_loop();
     wii_protocol();
     wii_voices();

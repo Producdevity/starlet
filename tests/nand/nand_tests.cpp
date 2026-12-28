@@ -23,7 +23,7 @@ struct Fixture {
             const auto entry = at(file); if (std::strchr(file, '.') || !std::strcmp(file,"outside") || !std::strcmp(file,"data/sub/jump")) unlink(entry.c_str());
             else rmdir(entry.c_str());
         }
-        rmdir(at("data").c_str()); rmdir(at("tmp").c_str()); rmdir(path);
+        rmdir(at("data").c_str()); rmdir(at("tmp/sys").c_str()); rmdir(at("tmp").c_str()); rmdir(path);
     }
 };
 }
@@ -91,12 +91,11 @@ int main() {
             require(NANDOpen("banner.bin",&info,NAND_ACCESS_READ) == 0 && NANDGetLength(&info,&length) == 0 && length == 6 && NANDClose(&info) == 0,"moved banner persisted");
             fd=open(outside.c_str(),O_RDONLY); char guard[4]{}; require(fd>=0 && ::read(fd,guard,4)==4 && close(fd)==0 && !std::memcmp(guard,"keep",4),"outside file unchanged");
         }
-        // Shutdown owns descriptors without retaining or dereferencing caller storage.
         require(NANDOpen("GameData.bin",&info,NAND_ACCESS_READ) == 0,"open at shutdown");
         stop();
         require(NANDGetLength(&info,&length) == NAND_RESULT_FATAL_ERROR,"unmounted handles fail");
     }
-    require(!unlink(fixture.at("data/link").c_str()) && !rmdir(fixture.at("tmp").c_str()),"rollback setup");
+    require(!unlink(fixture.at("data/link").c_str()) && !rmdir(fixture.at("tmp/sys").c_str()) && !rmdir(fixture.at("tmp").c_str()),"rollback setup");
     require(!symlink("data",fixture.at("tmp").c_str()),"bad storage symlink");
     bool rejected=false;
     try { start(fixture.path); } catch(const std::runtime_error&) { rejected=true; }

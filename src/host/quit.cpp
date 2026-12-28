@@ -1,4 +1,5 @@
 #include "starlet/host/quit.hpp"
+#include "starlet/os/thread_name.hpp"
 
 #include <SDL.h>
 
@@ -6,10 +7,6 @@
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
-
-#ifdef __linux__
-#include <pthread.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -25,9 +22,7 @@
 namespace starlet::host {
 namespace {
 
-// 0 until the quit is requested, then the requesting signal, or -1 for code.
-std::atomic<int> requester{0};
-// The write end of the pipe that wakes waiters; -1 until the first waiter or install.
+std::atomic<int> requester{0};  // A signal, -1 for code, 0 for none.
 std::atomic<int> wake_fd{-1};
 static_assert(std::atomic<int>::is_always_lock_free, "the signal handler needs a lock-free flag");
 
@@ -37,7 +32,7 @@ std::atomic<bool> exiting{false};
 thread_local bool exiting_here = false;
 std::atomic<bool> watching{false};
 
-// A byte in the pipe stays there, so every poll on it returns once the quit is requested.
+// The byte is never read, so every later poll returns.
 int wake_read_fd() {
     static const int read_end = [] {
         int ends[2];
@@ -68,14 +63,6 @@ void handle_signal(int signal) {
     errno = saved;
 }
 
-void name_thread(const char* name) {
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), name);
-#else
-    (void)name;
-#endif
-}
-
 void wait_on_pipe(int timeout_ms) {
     pollfd wake{wake_read_fd(), POLLIN, 0};
     poll(&wake, 1, timeout_ms);
@@ -100,7 +87,7 @@ bool quit_requested() noexcept { return requester.load(std::memory_order_acquire
 int quit_signal() noexcept { return std::max(requester.load(std::memory_order_acquire), 0); }
 
 void wait_for_quit() {
-    // The pipe exists before the check, so a request after it always wakes the poll.
+    // Before the check, so that a later request wakes the poll.
     wake_read_fd();
     while (!quit_requested()) wait_on_pipe(-1);
 }
@@ -131,7 +118,6 @@ void on_quit(std::function<void()> flush) {
 
 void exit_now(int status) {
     if (exiting.exchange(true)) {
-        // A flush that exits again ends the process; any other thread waits for the first.
         if (exiting_here) std::_Exit(status);
         for (;;) pause();
     }
@@ -155,7 +141,7 @@ void exit_after_quit(std::chrono::milliseconds grace) {
     if (watching.exchange(true)) return;
     wake_read_fd();
     std::thread([grace] {
-        name_thread("starlet-quit");
+        os::name_thread("starlet-quit");
         wait_for_quit();
         std::this_thread::sleep_for(grace);
         exit_now(0);

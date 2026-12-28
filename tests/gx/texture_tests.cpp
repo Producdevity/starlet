@@ -213,7 +213,6 @@ void palettes() {
     sparse.bp(0x98,1023);sparse.memory.image[0]=0x3f;sparse.memory.image[1]=0xff;
     error(sparse.capture(),TextureError::palette_read);
 }
-// BP 0x64 for a palette in MEM2, at 0x10002000.
 void wii_palettes() {
     for (const bool wii : {false,true}) {
         Limits limits; limits.wii=wii;
@@ -304,7 +303,6 @@ void failures_and_ownership() {
     pixel(*r.snapshot,1023,1023,{145,145,145,145});check(r.snapshot->levels()[0].rgba.size()==4*1024*1024,"maximum dimensions");
 }
 }
-// A host extent widens a map past the register's 1024 texels while the register holds its low bits.
 void host_extents() {
     Test t;
     t.setup(1,128,128);
@@ -329,7 +327,6 @@ void host_extents() {
     try { t.decoder.set_texture_extent(0,{9000,16}); } catch(const std::invalid_argument&) { rejected=true; }
     check(rejected,"extents stop at 8192");
 }
-// Rows decoded on their own match the same rows of a whole capture, at any tile row and at a partial bottom tile.
 void row_decode() {
     unsigned state=7;
     for(unsigned f:{0u,1u,2u,3u,4u,5u,6u,14u}) {

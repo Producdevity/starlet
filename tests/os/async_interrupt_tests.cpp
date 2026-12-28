@@ -1,12 +1,14 @@
-// Asynchronous interrupts: a guest thread that spins on state only an interrupt handler changes
-// finishes once the port opts in, as it does on the console's CPU, and spins on without the opt-in.
-// A host frame anywhere on its stack, or disabled interrupts, defer delivery; a thread the handler
-// wakes with a better priority runs before the interrupted one goes on.
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
 #include "starlet/os/os_core.hpp"
 
 #include "starlet/sdk/os.h"
+
+#include "../../src/os/sanitizers.hpp"
+
+#if STARLET_ASAN
+#include <sanitizer/common_interface_defs.h>
+#endif
 
 #include <unistd.h>
 
@@ -21,7 +23,7 @@
 
 using namespace starlet::sdk;
 
-// Guest code as a port registers the game's: its own section, compiled with frame records.
+// Guest code sits in its own section and is compiled with frame records, as in a port.
 #if defined(__clang__)
 #define GUEST __attribute__((section("starlet_test_guest"), noinline))
 #else
@@ -42,7 +44,7 @@ void expect(bool condition, const char* what) {
 
 volatile int flag = 0;      // Set only by interrupt handlers.
 volatile int release = 0;   // Ends a bounded spin; set by a host thread.
-volatile int seen = 0;      // What the code saw before it went on.
+volatile int seen = 0;
 volatile int woken_ran = 0;
 volatile int seen_errno = 0;
 
@@ -130,7 +132,6 @@ void set_flag() { flag = 1; }
 
 std::chrono::steady_clock::time_point armed;
 
-// A handler that sets the flag 5 ms from now.
 void arm() {
     flag = 0;
     release = 0;
@@ -144,11 +145,16 @@ bool within(int milliseconds) { return std::chrono::steady_clock::now() - armed 
 int saved_stderr = -1;
 std::FILE* captured = nullptr;
 
+std::string captured_stderr();
+
 void capture_stderr() {
     std::fflush(stderr);
     captured = std::tmpfile();
     saved_stderr = dup(STDERR_FILENO);
     if (captured && saved_stderr >= 0) dup2(fileno(captured), STDERR_FILENO);
+#if STARLET_ASAN
+    __sanitizer_set_death_callback([] { captured_stderr(); });
+#endif
 }
 
 std::string captured_stderr() {
@@ -161,11 +167,11 @@ std::string captured_stderr() {
     char buffer[4096];
     for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, captured)) > 0;) text.append(buffer, n);
     std::fclose(captured);
+    captured = nullptr;
     std::fputs(text.c_str(), stderr);
     return text;
 }
 
-// Without the opt-in the spin never sees the handler; the next checkpoint takes it.
 void not_opted_in() {
     arm();
     release_after(200);
@@ -267,7 +273,6 @@ GUEST int guest_main() {
         std::printf("async_interrupts: unsupported on this build; the opt-in tests are skipped\n");
         return failures;
     }
-    // Only guest frames: guest_main, then spin.
     for (int round = 0; round < 6; ++round) {
         arm();
         spin();

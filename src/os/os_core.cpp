@@ -30,7 +30,7 @@ using namespace starlet::sdk;
 
 extern "C" {
 OSTime __OSStartTime = 0;
-// The console's clocks, which the IPL leaves in low memory for OS_TIMER_CLOCK.
+// OS_TIMER_CLOCK reads these.
 u32 __OSBusClock = OS_BUS_CLOCK;
 u32 __OSCoreClock = OS_CORE_CLOCK;
 }
@@ -47,9 +47,15 @@ CpuWriteObserver cpu_write_observer = nullptr;
 std::atomic<DmaObserver> dma_observer{nullptr};
 ResetObserver reset_observer = nullptr;
 
+void mask_unprintable(char* text, bool keep_newlines) {
+    for (char* c = text; *c; ++c)
+        if (static_cast<unsigned char>(*c) >= 0x7f || (static_cast<unsigned char>(*c) < 0x20 && !(keep_newlines && *c == '\n'))) *c = '?';
+}
+
 using clock = std::chrono::steady_clock;
 const clock::time_point epoch = clock::now();
 constexpr std::int64_t ticks_per_second = 162000000 / 4;
+constexpr std::int64_t unix_time_2000 = 946684800;  // The console counts from 2000-01-01.
 
 std::int64_t to_ticks(clock::duration elapsed) {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
@@ -62,11 +68,9 @@ clock::time_point from_ticks(OSTime ticks) {
     return epoch + std::chrono::seconds(seconds) + std::chrono::nanoseconds(rest * 1000000000 / ticks_per_second);
 }
 
-// The console's time base counts from boot; the calendar is the host's local
-// time at boot plus elapsed ticks, from the year 2000 as the console counts.
+// Boot in local time, in ticks since 2000. The time base counts from boot.
 OSTime calendar_base = 0;
 
-// Alarms fire on the timer thread as interrupts, in fire order.
 class AlarmService {
 public:
     void set(OSAlarm* alarm, OSTime fire, OSTime period, OSAlarmHandler handler) {
@@ -126,8 +130,7 @@ private:
                 alarms_.insert(at, first);
             }
             if (!handler) continue;
-            // The handler runs later on the guest CPU; it is skipped if the alarm
-            // was cancelled or set again in between, as the console's queue would.
+            // Skipped if the alarm was cancelled or set again meanwhile.
             raise_interrupt([this, first, handler, fired] {
                 {
                     std::lock_guard<std::mutex> check(mutex_);
@@ -165,7 +168,7 @@ void initialize_os(const OsConfig& config) {
     if (config.low_memory) {
         auto* low = static_cast<u8*>(config.low_memory);
         boot_info = reinterpret_cast<OSBootInfo*>(low);
-        // Read natively by the SDK's OS_BUS_CLOCK and OS_CORE_CLOCK.
+        // Where the SDK's OS_BUS_CLOCK and OS_CORE_CLOCK read.
         u32 clocks[2] = {OS_BUS_CLOCK, OS_CORE_CLOCK};
         std::memcpy(low + 0xF8, clocks, sizeof clocks);
     }
@@ -179,8 +182,8 @@ void initialize_os(const OsConfig& config) {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
     localtime_r(&now, &local);
-    // Local wall-clock seconds since 2000-01-01, read back with gmtime below.
-    calendar_base = (static_cast<OSTime>(now) + local.tm_gmtoff - 946684800) * ticks_per_second;
+    // Local time, because OSTicksToCalendarTime uses gmtime.
+    calendar_base = (static_cast<OSTime>(now) + local.tm_gmtoff - unix_time_2000) * ticks_per_second;
     __OSStartTime = 0;
 }
 OSBootInfo* boot_info_block() { return boot_info; }
@@ -222,7 +225,6 @@ OSTick OSGetTick() { return static_cast<OSTick>(OSGetTime()); }
 OSTime __OSGetSystemTime() { return OSGetTime(); }
 
 void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime* td) {
-    const std::time_t base = 946684800;  // 2000-01-01 as a UTC time_t.
     const std::int64_t total = calendar_base + ticks;
     std::int64_t seconds = total / ticks_per_second;
     std::int64_t remainder = total % ticks_per_second;
@@ -230,7 +232,7 @@ void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime* td) {
         remainder += ticks_per_second;
         --seconds;
     }
-    const std::time_t when = base + static_cast<std::time_t>(seconds);
+    const std::time_t when = unix_time_2000 + static_cast<std::time_t>(seconds);
     std::tm t{};
     gmtime_r(&when, &t);
     td->sec = t.tm_sec;
@@ -254,7 +256,7 @@ OSTime OSCalendarTimeToTicks(OSCalendarTime* td) {
     t.tm_mon = td->mon;
     t.tm_year = td->year - 1900;
     const std::time_t when = timegm(&t);
-    const std::int64_t seconds = static_cast<std::int64_t>(when) - 946684800;
+    const std::int64_t seconds = static_cast<std::int64_t>(when) - unix_time_2000;
     return seconds * ticks_per_second + std::int64_t(td->msec) * (ticks_per_second / 1000) +
            std::int64_t(td->usec) * ticks_per_second / 1000000 - calendar_base;
 }
@@ -269,7 +271,7 @@ void OSSetAlarm(OSAlarm* alarm, OSTime tick, OSAlarmHandler handler) {
 }
 void OSSetAbsAlarm(OSAlarm* alarm, OSTime time, OSAlarmHandler handler) { alarms().set(alarm, time, 0, handler); }
 void OSSetPeriodicAlarm(OSAlarm* alarm, OSTime start, OSTime period, OSAlarmHandler handler) {
-    // The first expiry is the next start + n * period after now, as the SDK computes it.
+    // As the SDK: the first expiry is the next start + n * period after now.
     OSTime first = start + period;
     const OSTime now = OSGetTime();
     if (first < now) first += ((now - first) / period + 1) * period;
@@ -281,15 +283,13 @@ void OSCancelAlarms(u32 tag) {
     if (tag) alarms().cancel_tag(tag);
 }
 
-// Retail consoles discard OSReport. The game's text goes to the crash report's ring;
-// set_game_log also prints it, with Shift-JIS bytes as '?'.
+// Retail consoles discard OSReport. Shift-JIS bytes print as '?'.
 void OSVReport(const char* message, va_list args) {
     char text[512];
     std::vsnprintf(text, sizeof text, message, args);
     starlet::os::keep_game_message(text);
     if (!print_game_log) return;
-    for (char* c = text; *c; ++c)
-        if (static_cast<unsigned char>(*c) >= 0x7f || (static_cast<unsigned char>(*c) < 0x20 && *c != '\n')) *c = '?';
+    mask_unprintable(text, true);
     std::fputs(text, stdout);
 }
 
@@ -306,8 +306,7 @@ void OSPanic(const char* file, int line, const char* message, ...) {
     char text[512];
     std::vsnprintf(text, sizeof text, message, args);
     va_end(args);
-    for (char* c = text; *c; ++c)
-        if (static_cast<unsigned char>(*c) >= 0x7f || static_cast<unsigned char>(*c) < 0x20) *c = '?';
+    mask_unprintable(text, false);
     std::fflush(stdout);
     std::fprintf(stderr, "starlet: the game stopped at %s:%d: %s\n", file, line, text);
     void* frames[32];

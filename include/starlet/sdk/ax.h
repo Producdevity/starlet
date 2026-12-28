@@ -1,9 +1,7 @@
 #pragma once
 
-// The AX voice library's parameter-block types with the console SDK's layouts, read by the AX DSP
-// model's host and the audio diagnostics.
-// Parameter blocks are native structs: every field keeps its console order and type, pointers are
-// native. Sample data in ARAM stays big-endian as on the console.
+// The AX types with the console SDK's layouts, except that pointers are native. Sample data in ARAM
+// stays big-endian.
 
 #include "starlet/sdk/os.h"
 
@@ -182,7 +180,7 @@ struct AXPROFILE {
     u32 axNumVoices;
 };
 
-// What an aux callback's first argument points at: 160 samples per channel.
+// 160 samples per channel.
 struct AX_AUX_DATA {
     s32* l;
     s32* r;
@@ -253,35 +251,28 @@ constexpr u32 AX_SYNC_FLAG_COPYSELECT = 1u << 0;
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {
 
-// AX
 void AXInit();
 void AXInitEx(starlet::sdk::u32 outputBufferMode);
 void AXQuit();
 
-// AXAlloc
 void AXFreeVoice(starlet::sdk::AXVPB* p);
 starlet::sdk::AXVPB* AXAcquireVoice(starlet::sdk::u32 priority, starlet::sdk::AXVoiceCallback callback, starlet::sdk::u32 userContext);
 void AXSetVoicePriority(starlet::sdk::AXVPB* p, starlet::sdk::u32 priority);
 
-// AXAux
 void AXRegisterAuxACallback(starlet::sdk::AXAuxCallback callback, void* context);
 void AXRegisterAuxBCallback(starlet::sdk::AXAuxCallback callback, void* context);
 
-// AXCL
 void AXSetMode(starlet::sdk::u32 mode);
 starlet::sdk::u32 AXGetMode();
 void AXSetCompressor(starlet::sdk::u32 on);
 
-// AXOut
 extern starlet::sdk::AXPROFILE __AXLocalProfile;
 void AXSetStepMode(starlet::sdk::u32 i);
 starlet::sdk::AXCallback AXRegisterCallback(starlet::sdk::AXCallback callback);
 
-// AXProf
 void AXInitProfile(starlet::sdk::AXPROFILE* profile, starlet::sdk::u32 maxProfiles);
 starlet::sdk::u32 AXGetProfile();
 
-// AXVPB
 void AXSetVoiceSrcType(starlet::sdk::AXVPB* p, starlet::sdk::u32 type);
 void AXSetVoiceState(starlet::sdk::AXVPB* p, starlet::sdk::u16 state);
 void AXSetVoiceType(starlet::sdk::AXVPB* p, starlet::sdk::u16 type);
@@ -310,8 +301,8 @@ void AXSetVoiceLpf(starlet::sdk::AXVPB* p, starlet::sdk::AXPBLPF* lpf);
 void AXSetVoiceLpfCoefs(starlet::sdk::AXVPB* p, starlet::sdk::u16 a0, starlet::sdk::u16 b0);
 void AXGetLpfCoefs(starlet::sdk::u16 freq, starlet::sdk::u16* a0, starlet::sdk::u16* b0);
 
-// The compressor's gain table (the SDK's AXComp.c), which the port links in: 21 frames of 160
-// gains, 11 attack frames then 10 release frames.
+// The SDK's AXComp.c, which the port links in: 21 frames of 160 gains, 11 attack frames then 10 release
+// frames.
 extern starlet::sdk::u16 __AXCompressorTable[3360];
 }
 #endif

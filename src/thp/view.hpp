@@ -3,7 +3,6 @@
 #include <cstring>
 
 namespace starlet::thp {
-// Bounds-checked big-endian reads over movie bytes.
 class View {
 public:
     View() = default;

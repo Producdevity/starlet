@@ -9,7 +9,7 @@
 #include <string>
 
 #if defined(__ELF__)
-// sbc-port-overlay's "Face buttons" option; absent unless the port links the overlay.
+// From sbc-port-overlay; null unless the port links it.
 extern "C" uint32_t spo_face_button(uint32_t) __attribute__((weak));
 #endif
 
@@ -40,7 +40,7 @@ Gamepad sample(SDL_GameController* controller) {
     pad.right_y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTY);
     pad.left_trigger = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     pad.right_trigger = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
-    // Read each sample: SDL can remap an open controller.
+    // SDL can remap an open controller.
     pad.left_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_LEFTX) && bound(controller, SDL_CONTROLLER_AXIS_LEFTY);
     pad.right_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_RIGHTX) && bound(controller, SDL_CONTROLLER_AXIS_RIGHTY);
     return pad;
@@ -54,7 +54,6 @@ struct Controllers::Impl {
     std::array<SDL_GameController*, max_slots> open{};
     mutable std::mutex mutex;
     std::array<Gamepad, max_slots> latest{};
-    // The joystick count last reported without a mapping; -1 once a controller opens.
     int reported_unmapped = -1;
 
     void say(const std::string& line) const {
@@ -67,8 +66,7 @@ struct Controllers::Impl {
         return false;
     }
 
-    // GUID and name of each joystick, for an SDL_GAMECONTROLLERCONFIG line. Mappings carry
-    // GUIDs without the CRC that newer SDL keeps in bytes 2 and 3.
+    // Newer SDL keeps a CRC in GUID bytes 2 and 3, which mappings do not have.
     void report_unmapped() {
         const int count = SDL_NumJoysticks();
         if (count == reported_unmapped) return;

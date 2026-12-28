@@ -1,6 +1,4 @@
-// starlet::card_sdk: the SDK's CARD calls on a GCI folder (Dolphin's <saves>/USA/Card A)
-// that keeps the card across mounts; slot B is empty. Results follow the SDK; file bytes
-// follow Dolphin's GCI folder format.
+// Slot A is a GCI folder, slot B is empty.
 #include "starlet/card/sdk.hpp"
 #include "starlet/os/game_memory.hpp"
 #include "starlet/os/guest_cpu.hpp"
@@ -90,7 +88,6 @@ int count_suffix(const std::string& dir, const char* suffix) {
 
 u32 be32(const u8* p) { return u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3]; }
 
-// Seconds since 2000-01-01, local time.
 u32 card_now() {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -119,7 +116,6 @@ void remount(const char* what) {
     expect_result(CARDMount(0, work_area, nullptr), CARD_RESULT_READY, what);
 }
 
-// Slot B never has a card; slot A has none without a usable folder.
 void missing_card() {
     u64 serial = 0;
     s32 mem = 0, sector = 0;
@@ -157,7 +153,7 @@ void fresh_card() {
     expect(!read_bytes(folder + "/card.txt").empty(), "card identity file");
 }
 
-// The created file's GCI header, as the SDK's CARDCreate fills the entry.
+// As the SDK's CARDCreate fills it.
 const u8 created_header[0x40] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x00,
     'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
@@ -170,7 +166,7 @@ const u8 created_header[0x40] = {
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 };
 
-// After the game's MemoryCard::Mgr::doSetCardStat.
+// As Pikmin 2's MemoryCard::Mgr::doSetCardStat leaves it.
 const u8 status_header[0x40] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x05,
     'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
@@ -270,7 +266,6 @@ void async_callback(s32 chan, s32 result) {
     OSWakeupThread(&async_waiters);
 }
 
-// Asynchronous requests complete as interrupts; the slot is busy until then.
 void async_read() {
     OSInitThreadQueue(&async_waiters);
     CARDFileInfo info;
@@ -308,8 +303,6 @@ void persistence() {
     expect_result(CARDMount(0, work_area, nullptr), CARD_RESULT_READY, "mount after unmount");
 }
 
-// A power cut leaves the old file and maybe a temporary one; a failed write
-// leaves the old file.
 void rename_safe_writes() {
     const std::string path = folder + "/" + save_gci;
     write_bytes(path + ".tmp", {0xDE, 0xAD});
@@ -338,8 +331,7 @@ void rename_safe_writes() {
     CARDClose(&info);
 }
 
-// Hand-made GCI files: a two-block file of this game copied from another card,
-// two files of another game (one public), a truncated file and a duplicate.
+// A file copied from another card.
 const u8 handmade_header[0x40] = {
     'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x05,
     'H', 'a', 'n', 'd', 'm', 'a', 'd', 'e',
@@ -424,7 +416,6 @@ void gci_round_trip() {
     expect(private_files == 1 && shared_files == 1, "other games' files: private hidden, public readable");
 }
 
-// 127 files fill the directory; a 128th is not on the card.
 void full_directory() {
     const std::string full = root + "/full";
     starlet::card::initialize_cards(full);
@@ -444,7 +435,6 @@ void full_directory() {
     expect(serial != first_serial, "a damaged ID gets a new serial");
 }
 
-// A card in another encoding mounts as ENCODING; formatting empties it.
 void encoding_and_format() {
     const std::string japanese = "format_time 0123456789abcdef\nencoding 1\n";
     write_bytes(folder + "/card.txt", std::vector<u8>(japanese.begin(), japanese.end()));
