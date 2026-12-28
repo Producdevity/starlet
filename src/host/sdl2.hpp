@@ -11,9 +11,9 @@ namespace starlet::host {
 // False, with a reason, when libSDL2 or one of the functions is missing. Later calls repeat the first answer.
 bool load_sdl2(std::string& error);
 
-#define STARLET_SDL2_FUNCTIONS(X) \
-    X(InitSubSystem) X(QuitSubSystem) X(GetError) X(OpenAudioDevice) X(CloseAudioDevice) X(PauseAudioDevice) \
-    X(GetCurrentAudioDriver)
+#define STARLET_SDL2_FUNCTIONS(X)                                                                                      \
+    X(InitSubSystem)                                                                                                   \
+    X(QuitSubSystem) X(GetError) X(OpenAudioDevice) X(CloseAudioDevice) X(PauseAudioDevice) X(GetCurrentAudioDriver)
 
 namespace sdl2 {
 #define STARLET_SDL2_DECLARE(name) extern decltype(&::SDL_##name) name;

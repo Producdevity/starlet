@@ -65,7 +65,10 @@ void copy() {
 // The fake's readback pattern.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
-    p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
+    p.width = 16;
+    p.height = 8;
+    p.format = 6;
+    p.stride = 256;
     std::vector<std::uint8_t> pixels(16 * 8 * 4);
     for (std::size_t i = 0; i < pixels.size(); ++i) pixels[i] = std::uint8_t(i % 251);
     alignas(32) std::array<std::uint8_t, copy_bytes> out{};
@@ -77,7 +80,8 @@ std::array<std::uint8_t, copy_bytes> expected;
 
 bool held() {
     const auto start = std::chrono::steady_clock::now();
-    while (!fake::readback_held && std::chrono::steady_clock::now() - start < std::chrono::seconds(5)) std::this_thread::yield();
+    while (!fake::readback_held && std::chrono::steady_clock::now() - start < std::chrono::seconds(5))
+        std::this_thread::yield();
     return fake::readback_held;
 }
 

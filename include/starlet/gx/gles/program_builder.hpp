@@ -25,7 +25,8 @@ struct GlesProgramBuilderStats {
     bool running = false;
     bool planned = false; // The lists are read; to_build is known.
     bool lists_done = false;
-    std::size_t listed = 0, to_build = 0, finished = 0, built = 0, internal_built = 0, rejected = 0, failed = 0, requested = 0;
+    std::size_t listed = 0, to_build = 0, finished = 0, built = 0, internal_built = 0, rejected = 0, failed = 0,
+                requested = 0;
     // Renderer requests no worker has taken, and those not finished (queued <= pending).
     std::size_t queued = 0, pending = 0;
 };
@@ -42,22 +43,28 @@ struct GlesProgramBuilderPolicy {
 // knows. They are cached apart from the programs of draws.
 inline constexpr std::uint32_t internal_program_word = 0xc09b5e7fu;
 struct GlesInternalPrograms {
-    struct Sources { std::string vertex, fragment; };
+    struct Sources {
+        std::string vertex, fragment;
+    };
     GlesProgramCache* cache = nullptr;
     std::function<std::optional<Sources>(const std::vector<std::uint32_t>& words)> sources; // Any thread.
 };
 // From the queue's front (oldest) or back (newest).
-template <typename Queue>
-typename Queue::value_type take_request(Queue& queue, bool newest_first) {
+template <typename Queue> typename Queue::value_type take_request(Queue& queue, bool newest_first) {
     auto job = std::move(newest_first ? queue.back() : queue.front());
-    if (newest_first) queue.pop_back(); else queue.pop_front();
+    if (newest_first) queue.pop_back();
+    else queue.pop_front();
     return job;
 }
 
 // By source key: queued until a worker takes one, then in flight until done.
 class ProgramRequests {
 public:
-    struct Request { std::uint64_t key = 0; std::string vertex, fragment; std::vector<std::uint32_t> words; };
+    struct Request {
+        std::uint64_t key = 0;
+        std::string vertex, fragment;
+        std::vector<std::uint32_t> words;
+    };
     // False when already queued or in flight.
     bool add(std::uint64_t key, std::string vertex, std::string fragment, std::vector<std::uint32_t> words = {});
     // The request is then in flight. False when none is queued.
@@ -69,7 +76,10 @@ public:
     bool queued() const { return !queue_.empty(); }
     std::size_t queued_count() const { return queue_.size(); }
     std::size_t pending_count() const { return pending_.size(); }
-    void clear() { queue_.clear(); pending_.clear(); }
+    void clear() {
+        queue_.clear();
+        pending_.clear();
+    }
 
 private:
     std::deque<Request> queue_;
@@ -86,7 +96,8 @@ private:
 class GlesProgramBuilder {
 public:
     GlesProgramBuilder(GlesProgramCache&, std::vector<std::string> lists, FramebufferFetch, unsigned workers = 2,
-                       GlesProgramBuilderPolicy policy = {}, GlesInternalPrograms internal = {}, ProgramList* recorded = nullptr);
+                       GlesProgramBuilderPolicy policy = {}, GlesInternalPrograms internal = {},
+                       ProgramList* recorded = nullptr);
     // Stops after the programs in progress.
     ~GlesProgramBuilder();
     GlesProgramBuilder(const GlesProgramBuilder&) = delete;
@@ -103,14 +114,18 @@ public:
 
 private:
     struct Context;
-    struct Entry { std::vector<std::uint32_t> words; bool internal = false; };
+    struct Entry {
+        std::vector<std::uint32_t> words;
+        bool internal = false;
+    };
     void work(unsigned index);
     void plan();
     void read_ahead();
     void finish_lists();
     void queue_read(std::uint64_t key);
     bool serve_request();
-    bool build(GlesProgramCache&, const std::string& vertex, const std::string& fragment, std::atomic<std::size_t>& count);
+    bool build(GlesProgramCache&, const std::string& vertex, const std::string& fragment,
+               std::atomic<std::size_t>& count);
     GlesProgramCache& cache_;
     std::vector<std::string> lists_;
     FramebufferFetch fetch_;

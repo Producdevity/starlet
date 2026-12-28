@@ -121,7 +121,8 @@ void jasystem_protocol() {
     m->start();
     check(host.take() == Mails{{0xDCD10000u, true}, {0xF3551111u, false}}, "jasystem: boots with DCD10000, F3551111");
     send(*m, {1, 0x80000000u});
-    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}}, "jasystem: a command is acked with its high half");
+    check(host.take() == Mails{{0xDCD10004u, true}, {0xF3558000u, false}},
+          "jasystem: a command is acked with its high half");
     send(*m, {5, 0x81000000u, 0x100000, 0x110000, 0x112000});
     check(host.take().empty(), "jasystem: a command runs after its last word");
     send(*m, {0x113000});
@@ -144,8 +145,8 @@ constexpr std::uint32_t kLaterTable = 0x100000, kLaterVoices = 20;
 void later_voices(FakeHost& host) {
     for (std::uint32_t v = 0; v < kLaterVoices; ++v) {
         std::uint8_t* b = &host.main[kLaterTable + v * 0x180];
-        b[1] = 1;      // 0x400 enabled
-        b[0x101] = 6;  // 0x480 type
+        b[1] = 1;     // 0x400 enabled
+        b[0x101] = 6; // 0x480 type
     }
 }
 
@@ -245,8 +246,8 @@ void early_skipped_voices() {
     reads_ok &= short_reads == 3 * int(kFrames * kBlocks);
     for (const auto& read : full.voice_reads) reads_ok &= read.second == 0xC0;
     check(reads_ok, "early: an off voice's block is read two words at a time, except the last");
-    bool same = lazy.main == full.main && !lazy.checkpoints.empty() &&
-                lazy.checkpoints.size() == full.checkpoints.size();
+    bool same =
+        lazy.main == full.main && !lazy.checkpoints.empty() && lazy.checkpoints.size() == full.checkpoints.size();
     const std::size_t per_block = kVoices + 2;
     for (std::size_t i = 0; same && i < lazy.checkpoints.size(); ++i) {
         const std::size_t at = i % per_block;
@@ -285,8 +286,7 @@ void dma_kinds() {
             dmas.push_back({address, count, data, false});
             return Host::read_main(address, words, count, data);
         }
-        bool write_main(std::uint32_t address, const std::uint16_t* words, std::uint32_t count,
-                        DmaData data) override {
+        bool write_main(std::uint32_t address, const std::uint16_t* words, std::uint32_t count, DmaData data) override {
             dmas.push_back({address, count, data, true});
             return Host::write_main(address, words, count, data);
         }

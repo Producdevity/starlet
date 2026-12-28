@@ -53,7 +53,10 @@ public:
     RendererCall(const GlesRenderer* renderer, Op op, const std::function<void(Encoder&)>& arguments = {});
     ~RendererCall();
     void result(std::int32_t value);
-    std::int32_t returned(std::int32_t value) { result(value); return value; }
+    std::int32_t returned(std::int32_t value) {
+        result(value);
+        return value;
+    }
     RendererCall(const RendererCall&) = delete;
     RendererCall& operator=(const RendererCall&) = delete;
 
@@ -63,7 +66,8 @@ private:
 
 } // namespace starlet::gx::trace
 
-#define STARLET_GX_TRACE_RENDERER(op, ...) ::starlet::gx::trace::RendererCall starlet_trace_call(this, ::starlet::gx::trace::Op::op, ##__VA_ARGS__)
+#define STARLET_GX_TRACE_RENDERER(op, ...)                                                                             \
+    ::starlet::gx::trace::RendererCall starlet_trace_call(this, ::starlet::gx::trace::Op::op, ##__VA_ARGS__)
 #define STARLET_GX_TRACE_RETURN(value) starlet_trace_call.returned(value)
 
 #else

@@ -63,7 +63,7 @@ CapturingRenderer renderer;
 std::uint8_t* arena = nullptr;
 
 void cp(std::uint8_t address, std::uint32_t value) {
-    GX_WRITE_U8(0x08);  // CP register load
+    GX_WRITE_U8(0x08); // CP register load
     GX_WRITE_U8(address);
     GX_WRITE_U32(value);
 }

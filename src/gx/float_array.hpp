@@ -63,7 +63,7 @@ struct FloatArray {
         std::size_t first = SIZE_MAX, end = 0;
     };
 
-    template<unsigned IndexBytes, unsigned Components>
+    template <unsigned IndexBytes, unsigned Components>
     std::size_t gather(std::array<float, 6>* bounds, Output* out = nullptr) const {
         constexpr unsigned size = Components * 4;
         if (bytes.size < size) return 0;

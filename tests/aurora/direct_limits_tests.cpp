@@ -8,7 +8,9 @@
 
 using namespace starlet::gx;
 namespace {
-void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
 struct Memory : MemoryReader {
     bool copy(std::uint32_t, std::uint8_t*, std::size_t) override { return false; }
 };
@@ -20,18 +22,31 @@ struct Sink : CommandSink {
 
 // Animal Crossing's inventory hand on a Miyoo Flip: a 64x64 viewport at (160.5, 208.5) of the 640x480 frame.
 void animal_crossing_hand() {
-    EfbLayout efb; efb.height = 480;
-    Memory memory; Sink sink; Decoder decoder(memory, sink, {}, efb);
+    EfbLayout efb;
+    efb.height = 480;
+    Memory memory;
+    Sink sink;
+    Decoder decoder(memory, sink, {}, efb);
     auto bp = [&](unsigned reg, std::uint32_t word) {
         check(bool(decoder.write_u8(0x61)) && bool(decoder.write_u32((reg << 24) | word)), "BP write");
     };
     const float viewport[] = {32, -32, 16760815, 534.5f, 582.5f, 16760815};
     for (unsigned i = 0; i < 6; ++i)
         check(bool(decoder.write_u8(0x10)) && bool(decoder.write_u32(0x101a + i)) &&
-              bool(decoder.write_f32(viewport[i])), "XF write");
-    bp(0x00, 0x008412); bp(0x20, 0x156156); bp(0x21, 0x3d5335); bp(0x59, 0x02acab);
-    bp(0x40, 0x13); bp(0x41, 0x0054ad); bp(0x42, 0); bp(0x43, 0x41); bp(0x44, 3); bp(0x68, 0);
-    const auto c = capture_raster(decoder.state()); check(bool(c), "hand capture");
+                  bool(decoder.write_f32(viewport[i])),
+              "XF write");
+    bp(0x00, 0x008412);
+    bp(0x20, 0x156156);
+    bp(0x21, 0x3d5335);
+    bp(0x59, 0x02acab);
+    bp(0x40, 0x13);
+    bp(0x41, 0x0054ad);
+    bp(0x42, 0);
+    bp(0x43, 0x41);
+    bp(0x44, 3);
+    bp(0x68, 0);
+    const auto c = capture_raster(decoder.state());
+    check(bool(c), "hand capture");
 
     GlesDirectLimits direct;
     aurora::starlet_backend::configure_direct(direct);

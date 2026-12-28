@@ -38,10 +38,13 @@ EfbClear efb_clear(EfbLayout efb, bool rgba6, RasterRect rectangle, std::array<s
 
 class Check {
 public:
-    Check() : memory_(static_cast<std::uint8_t*>(std::aligned_alloc(64, size_))) { std::memset(memory_.get(), 0, size_); }
+    Check() : memory_(static_cast<std::uint8_t*>(std::aligned_alloc(64, size_))) {
+        std::memset(memory_.get(), 0, size_);
+    }
 
     int run(const std::vector<std::string>& lists) {
-        const std::array<std::pair<DirectShading, int>, 3> modes = {{{DirectShading::exact, 1}, {DirectShading::fast, 1}, {DirectShading::fast, 2}}};
+        const std::array<std::pair<DirectShading, int>, 3> modes = {
+            {{DirectShading::exact, 1}, {DirectShading::fast, 1}, {DirectShading::fast, 2}}};
         for (const auto& [shading, divisor] : modes) {
             shading_ = shading;
             divisor_ = divisor;
@@ -53,20 +56,25 @@ public:
             efb_programs();
             renderer_.reset();
         }
-        std::printf("shaders: %zu texture-copy define sets built from %llu copies (%llu refused before GL work, %llu unsupported), %llu EFB steps\n",
-                    defines_.size(), (unsigned long long)copies_, (unsigned long long)refused_, (unsigned long long)unsupported_,
-                    (unsigned long long)efb_steps_);
+        std::printf(
+            "shaders: %zu texture-copy define sets built from %llu copies (%llu refused before GL work, %llu unsupported), %llu EFB steps\n",
+            defines_.size(), (unsigned long long)copies_, (unsigned long long)refused_,
+            (unsigned long long)unsupported_, (unsigned long long)efb_steps_);
         for (const auto& list : lists) program_list(list);
         for (const auto& f : failures_) std::printf("FAILED %s\n", f.c_str());
         return failures_.empty() ? 0 : 1;
     }
 
 private:
-    struct Free { void operator()(std::uint8_t* p) const { std::free(p); } };
+    struct Free {
+        void operator()(std::uint8_t* p) const { std::free(p); }
+    };
     static constexpr std::size_t size_ = 8 << 20;
     static constexpr std::uint32_t token_ = 0x00100000;
 
-    const char* shading_name() const { return divisor_ == 2 ? "half" : shading_ == DirectShading::fast ? "fast" : "exact"; }
+    const char* shading_name() const {
+        return divisor_ == 2 ? "half" : shading_ == DirectShading::fast ? "fast" : "exact";
+    }
     void fresh() {
         GlesLimits limits;
         limits.efb = efb_;
@@ -85,7 +93,10 @@ private:
             failures_.push_back(std::string(shading_name()) + " " + name + ": renderer failed");
         } catch (const std::exception& e) {
             error_ = e.what();
-            if (!renderer_->failed()) { ++refused_; return false; }
+            if (!renderer_->failed()) {
+                ++refused_;
+                return false;
+            }
             // Unsupported combinations end up here too.
             const std::string what = e.what();
             if (what.rfind("GLES shader", 0) == 0 || what.rfind("GLES link", 0) == 0)
@@ -122,17 +133,25 @@ private:
                                     p.strip = region == 2;
                                     p.stride = 2048;
                                     std::size_t bytes;
-                                    try { bytes = texture_copy_bytes(p); } catch (const std::invalid_argument&) { continue; }
+                                    try {
+                                        bytes = texture_copy_bytes(p);
+                                    } catch (const std::invalid_argument&) {
+                                        continue;
+                                    }
                                     ++copies_;
                                     char name[160];
-                                    std::snprintf(name, sizeof name, "texture copy FORMAT=%u HALF=%d RGBA6=%d LUMINANCE=%d DEPTH=%d FILTER=%d SPLIT=%d STRIP=%d",
-                                                  format, half, rgba6, luminance, depth, filter, int(p.split), int(p.strip));
+                                    std::snprintf(
+                                        name, sizeof name,
+                                        "texture copy FORMAT=%u HALF=%d RGBA6=%d LUMINANCE=%d DEPTH=%d FILTER=%d SPLIT=%d STRIP=%d",
+                                        format, half, rgba6, luminance, depth, filter, int(p.split), int(p.strip));
                                     const bool ok = step(name, [&] {
                                         if (rgba6 != rgba6_) clear(rgba6, true);
                                         renderer_->copy_texture_resident(p, memory_.get(), size_, token_);
                                         renderer_->before_dma_read(memory_.get(), bytes);
                                     });
-                                    if (ok) defines_.insert(std::make_tuple(format, half, rgba6, luminance, depth, filter, int(p.split)));
+                                    if (ok)
+                                        defines_.insert(std::make_tuple(format, half, rgba6, luminance, depth, filter,
+                                                                        int(p.split)));
                                 }
     }
     // Strip tiles copied in one pass must give the same bytes and strip as copies made one by one.
@@ -152,7 +171,8 @@ private:
                     for (int x = 0; x < EfbLayout::width; ++x) {
                         fill.strip_rectangle = {x, y, 1, 1};
                         std::array<std::uint8_t, 4> texel;
-                        for (auto& channel : texel) channel = std::uint8_t((seed = seed * 1664525u + 1013904223u) >> 24);
+                        for (auto& channel : texel)
+                            channel = std::uint8_t((seed = seed * 1664525u + 1013904223u) >> 24);
                         fill.tile.fill(texel);
                         renderer_->clear_efb(fill);
                     }
@@ -174,7 +194,8 @@ private:
                         p.clear->strip_rectangle = {p.x, EfbLayout::rows - p.y - size, size, size};
                         p.clear->tile.fill({std::uint8_t(i), 20, 30, 40});
                     }
-                    renderer_->copy_texture_resident(p, memory_.get() + i * slot, slot, token_ + std::uint32_t(i * slot));
+                    renderer_->copy_texture_resident(p, memory_.get() + i * slot, slot,
+                                                     token_ + std::uint32_t(i * slot));
                     if (separate) renderer_->wait_until_idle();
                 }
                 renderer_->wait_until_idle();
@@ -187,16 +208,23 @@ private:
                 strip.format = 6;
                 strip.stride = 160 * 64;
                 strip.rgba6 = strip.strip = true;
-                renderer_->copy_texture_resident(strip, memory_.get() + slot * tiles, strip_bytes, token_ + std::uint32_t(slot * tiles));
+                renderer_->copy_texture_resident(strip, memory_.get() + slot * tiles, strip_bytes,
+                                                 token_ + std::uint32_t(slot * tiles));
                 renderer_->before_dma_read(memory_.get(), slot * tiles + strip_bytes);
                 results[separate].assign(memory_.get(), memory_.get() + slot * tiles + strip_bytes);
             });
-            if (!ok) { failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_); return; }
+            if (!ok) {
+                failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_);
+                return;
+            }
         }
-        if (results[0] != results[1]) failures_.push_back(std::string(shading_name()) + " " + name + ": a run differs from separate copies");
+        if (results[0] != results[1])
+            failures_.push_back(std::string(shading_name()) + " " + name + ": a run differs from separate copies");
         const bool runs = shading_ == DirectShading::fast && divisor_ == 1;
-        if (merged[1] || (merged[0] != 0) != runs) failures_.push_back(std::string(shading_name()) + " " + name + ": unexpected merging");
-        std::printf("shaders: %s strip copies: %llu of %d merged, %zu bytes compared\n", shading_name(), (unsigned long long)merged[0], tiles, results[0].size());
+        if (merged[1] || (merged[0] != 0) != runs)
+            failures_.push_back(std::string(shading_name()) + " " + name + ": unexpected merging");
+        std::printf("shaders: %s strip copies: %llu of %d merged, %zu bytes compared\n", shading_name(),
+                    (unsigned long long)merged[0], tiles, results[0].size());
     }
     // Tiles in places of their own must give the same bytes and strip as tiles drawn in the strip. Interpolated colors
     // may round differently at another column, so formats that drop bits get flat ones.
@@ -209,7 +237,9 @@ private:
         for (int in_strip = 0; in_strip < 2; ++in_strip) {
             const bool ok = step(name, [&] {
                 std::uint32_t seed = 7;
-                const auto random = [&](unsigned below) { return ((seed = seed * 1664525u + 1013904223u) >> 16) % below; };
+                const auto random = [&](unsigned below) {
+                    return ((seed = seed * 1664525u + 1013904223u) >> 16) % below;
+                };
                 EfbClear clear;
                 clear.efb = efb_;
                 clear.color_write = clear.alpha_write = clear.depth_write = clear.rgba6 = true;
@@ -228,7 +258,8 @@ private:
                     for (unsigned v = 0; v < 4; ++v) {
                         std::vector<std::uint8_t> word;
                         for (float value : at[v]) test::append_float(word, value);
-                        if (!v || !flat) for (auto& channel : color) channel = std::uint8_t(random(256));
+                        if (!v || !flat)
+                            for (auto& channel : color) channel = std::uint8_t(random(256));
                         if (opaque) color[3] |= 0x80;
                         word.insert(word.end(), color.begin(), color.end());
                         std::copy(word.begin(), word.end(), f.vertices.begin() + v * 32);
@@ -241,7 +272,7 @@ private:
                     seed = kept;
                 };
                 f.full_opaque_quad(); // Vertex color alone.
-                f.bp(0x43, 1); // RGBA6.
+                f.bp(0x43, 1);        // RGBA6.
                 const unsigned formats[] = {5, 6, 5, 4, 3, 6, 8, 0};
                 for (int i = 0; i < tiles; ++i) {
                     const int width = i % 11 == 5 ? 16 : size, x = int(random(3)) * 48 + i % 2, y = int(random(5)) * 8;
@@ -249,12 +280,13 @@ private:
                     const unsigned format = formats[i % 8];
                     flat = format == 0 || format == 4 || format == 5;
                     f.strip_area(x, y, width, size);
-                    f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
+                    f.bp(0x40, 0);
+                    f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
                     if (in_strip) dot();
                     if (depth) f.bp(0x40, 0x1f);
                     quad(0, 0, 640, 456, -.25f - .0625f * float(random(8)), true);
                     if (second) {
-                        if (depth) f.bp(0x40, 0x17); // Less or equal, writing.
+                        if (depth) f.bp(0x40, 0x17);              // Less or equal, writing.
                         f.bp(0x41, 0x18 | 1 | 4u << 8 | 5u << 5); // Source alpha blending.
                         quad(100, 50, 500, 400, -.5f, false);
                     }
@@ -277,7 +309,8 @@ private:
                     after.tile.fill({std::uint8_t(i), 20, 30, 40});
                     if (i % 4 < 2) p.clear = after;
                     const int place = i % 13 == 12 ? i - 1 : i; // Into the memory of the copy before it.
-                    renderer_->copy_texture_resident(p, memory_.get() + place * slot, slot, token_ + std::uint32_t(place * slot));
+                    renderer_->copy_texture_resident(p, memory_.get() + place * slot, slot,
+                                                     token_ + std::uint32_t(place * slot));
                     if (i % 8 == 6) {
                         after.strip_rectangle.width = width / 2;
                         renderer_->clear_efb(after);
@@ -302,7 +335,8 @@ private:
                 strip.format = 6;
                 strip.stride = 160 * 64;
                 strip.rgba6 = strip.strip = true;
-                renderer_->copy_texture_resident(strip, memory_.get() + slot * tiles, strip_bytes, token_ + std::uint32_t(slot * tiles));
+                renderer_->copy_texture_resident(strip, memory_.get() + slot * tiles, strip_bytes,
+                                                 token_ + std::uint32_t(slot * tiles));
                 renderer_->before_dma_read(memory_.get(), bytes);
                 auto& result = results[in_strip];
                 result.assign(memory_.get(), memory_.get() + bytes);
@@ -312,14 +346,25 @@ private:
                         for (int shift = 0; shift < 24; shift += 8) result.push_back(std::uint8_t(depth >> shift));
                     }
             });
-            if (!ok) { failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_); return; }
+            if (!ok) {
+                failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_);
+                return;
+            }
         }
         std::size_t different = 0, first = 0;
-        for (std::size_t i = 0; i < results[0].size(); ++i) if (std::abs(int(results[0][i]) - int(results[1][i])) > 1) { if (!different++) first = i; }
-        if (different) failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(different) + " bytes differ from tiles drawn in the strip, first at " + std::to_string(first));
+        for (std::size_t i = 0; i < results[0].size(); ++i)
+            if (std::abs(int(results[0][i]) - int(results[1][i])) > 1) {
+                if (!different++) first = i;
+            }
+        if (different)
+            failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(different) +
+                                " bytes differ from tiles drawn in the strip, first at " + std::to_string(first));
         const bool used = shading_ == DirectShading::fast && divisor_ == 1;
-        if (drawn[1] || drawn[0] != (used ? std::uint64_t(tiles + 2) : 0)) failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(drawn[0]) + " and " + std::to_string(drawn[1]) + " tiles");
-        std::printf("shaders: %s strip tiles: %llu of %d, %zu bytes compared\n", shading_name(), (unsigned long long)drawn[0], tiles + 2, results[0].size());
+        if (drawn[1] || drawn[0] != (used ? std::uint64_t(tiles + 2) : 0))
+            failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(drawn[0]) + " and " +
+                                std::to_string(drawn[1]) + " tiles");
+        std::printf("shaders: %s strip tiles: %llu of %d, %zu bytes compared\n", shading_name(),
+                    (unsigned long long)drawn[0], tiles + 2, results[0].size());
     }
     // Must write the bytes of the draw it replaces: a full-screen quad that blends where a copy of the EFB's alpha
     // exceeds the threshold.
@@ -333,17 +378,22 @@ private:
             const bool ok = step(name, [&] {
                 clear(true, true);
                 std::uint32_t seed = 5;
-                const auto random = [&](unsigned below) { return ((seed = seed * 1664525u + 1013904223u) >> 16) % below; };
+                const auto random = [&](unsigned below) {
+                    return ((seed = seed * 1664525u + 1013904223u) >> 16) % below;
+                };
                 const std::uint8_t alphas[] = {0, 1, 2, 3, 4, 127, 128, 255};
                 test::Fixture f;
                 f.full_opaque_quad();
                 const auto corners = f.vertices;
                 f.bp(0x43, 1); // RGBA6.
-                f.bp(0x40, 0); f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
+                f.bp(0x40, 0);
+                f.bp(0x41, 0x18); // No depth; color and alpha, not blended.
                 for (int i = 0; i < 400; ++i) {
-                    const float x = float(random(600)), y = float(random(420)), w = float(1 + random(200)), h = float(1 + random(200));
+                    const float x = float(random(600)), y = float(random(420)), w = float(1 + random(200)),
+                                h = float(1 + random(200));
                     const float at[4][2] = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
-                    const std::uint8_t color[] = {std::uint8_t(random(256)), std::uint8_t(random(256)), std::uint8_t(random(256)), alphas[random(8)]};
+                    const std::uint8_t color[] = {std::uint8_t(random(256)), std::uint8_t(random(256)),
+                                                  std::uint8_t(random(256)), alphas[random(8)]};
                     for (unsigned v = 0; v < 4; ++v) {
                         std::vector<std::uint8_t> word;
                         for (float value : at[v]) test::append_float(word, value);
@@ -364,31 +414,47 @@ private:
                     p.stride = EfbLayout::width / 8 * 32;
                     renderer_->copy_texture_resident(p, memory_.get(), size_, token_);
                     f.vertices = corners;
-                    f.bp(0x83, 0x90); f.bp(0x8b, 639u | 455u << 10 | 1u << 20); f.bp(0x97, token_ >> 5); // Linear I8.
-                    f.bp(0x32, 639); f.bp(0x33, 455); f.bp(0x28, 0x4b);
-                    f.bp(0xe2, 0x80u << 12); f.bp(0xe3, 0); f.bp(0xe0, 0x800000 | 1u << 12); f.bp(0xe1, 0x800000);
+                    f.bp(0x83, 0x90);
+                    f.bp(0x8b, 639u | 455u << 10 | 1u << 20);
+                    f.bp(0x97, token_ >> 5); // Linear I8.
+                    f.bp(0x32, 639);
+                    f.bp(0x33, 455);
+                    f.bp(0x28, 0x4b);
+                    f.bp(0xe2, 0x80u << 12);
+                    f.bp(0xe3, 0);
+                    f.bp(0xe0, 0x800000 | 1u << 12);
+                    f.bp(0xe1, 0x800000);
                     f.bp(0xf6, 4 | 0x1cu << 9);
                     f.bp(0xc0, 0x80000 | 2u << 12 | 15u << 8 | 15u << 4 | 15);
                     f.bp(0xc1, 0x80000 | 3u << 20 | 3u << 16 | 4u << 13 | 6u << 10 | 1u << 7 | 7u << 4);
-                    f.bp(0xf3, 4u << 16 | 7u << 19); f.bp(0x42, 0x100);
-                    f.bp(0x40, 0xf); f.bp(0x41, 0x18 | 1 | 5u << 5 | 4u << 8);
+                    f.bp(0xf3, 4u << 16 | 7u << 19);
+                    f.bp(0x42, 0x100);
+                    f.bp(0x40, 0xf);
+                    f.bp(0x41, 0x18 | 1 | 5u << 5 | 4u << 8);
                     renderer_->draw_direct(f.decoder.state(), f.command(), f.memory);
                 }
                 p.format = 6;
                 p.stride = EfbLayout::width / 4 * 64;
                 const std::size_t offset = 1 << 20;
-                renderer_->copy_texture_resident(p, memory_.get() + offset, size_ - offset, token_ + std::uint32_t(offset));
+                renderer_->copy_texture_resident(p, memory_.get() + offset, size_ - offset,
+                                                 token_ + std::uint32_t(offset));
                 renderer_->before_dma_read(memory_.get() + offset, bytes);
                 results[in_place].assign(memory_.get() + offset, memory_.get() + offset + bytes);
             });
-            if (!ok) { failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_); return; }
+            if (!ok) {
+                failures_.push_back(std::string(shading_name()) + " " + name + ": not rendered, " + error_);
+                return;
+            }
         }
         std::size_t different = 0;
         for (std::size_t i = 0; i < bytes; ++i) different += results[0][i] != results[1][i];
         for (std::size_t block = 0; block < bytes; block += 64)
             for (std::size_t texel = 0; texel < 16; ++texel) filled += results[1][block + texel * 2] == 0;
-        if (different) failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(different) + " bytes differ from the copy and draw");
-        std::printf("shaders: %s alpha fill: %zu pixels without alpha, %zu bytes compared\n", shading_name(), filled, bytes);
+        if (different)
+            failures_.push_back(std::string(shading_name()) + " " + name + ": " + std::to_string(different) +
+                                " bytes differ from the copy and draw");
+        std::printf("shaders: %s alpha fill: %zu pixels without alpha, %zu bytes compared\n", shading_name(), filled,
+                    bytes);
     }
     // A format change reinterprets the EFB.
     void clear(bool rgba6, bool constant) {
@@ -420,8 +486,9 @@ private:
         for (int rgba6 = 0; rgba6 < 2; ++rgba6)
             for (const auto& f : filters)
                 for (int full = 0; full < 2; ++full) {
-                    const std::string name = "display copy rgba6=" + std::to_string(rgba6) + " filter=" + std::to_string(f[0]) + "," +
-                                             std::to_string(f[1]) + "," + std::to_string(f[2]) + " full=" + std::to_string(full);
+                    const std::string name = "display copy rgba6=" + std::to_string(rgba6) +
+                                             " filter=" + std::to_string(f[0]) + "," + std::to_string(f[1]) + "," +
+                                             std::to_string(f[2]) + " full=" + std::to_string(full);
                     efb_step(name, [&] {
                         if (rgba6 != rgba6_) clear(rgba6, true);
                         DisplayCopy d;
@@ -493,7 +560,10 @@ private:
 
     void program_list(const std::string& list) {
         char directory[] = "/tmp/starlet-shaders-XXXXXX";
-        if (!mkdtemp(directory)) { failures_.push_back("cannot make a cache directory"); return; }
+        if (!mkdtemp(directory)) {
+            failures_.push_back("cannot make a cache directory");
+            return;
+        }
         FramebufferFetch fetch = FramebufferFetch::none;
         GLint count = 0;
         glGetIntegerv(GL_NUM_EXTENSIONS, &count);
@@ -505,19 +575,27 @@ private:
         {
             GlesProgramCache cache(directory);
             GlesProgramBuilder builder(cache, {list}, fetch, 4);
-            if (!builder.running()) { failures_.push_back("program list " + list + ": the builder cannot start"); return; }
+            if (!builder.running()) {
+                failures_.push_back("program list " + list + ": the builder cannot start");
+                return;
+            }
             const auto start = std::chrono::steady_clock::now();
             for (;;) {
                 s = builder.stats();
                 if (s.lists_done && s.finished >= s.to_build) break;
-                if (std::chrono::steady_clock::now() - start > std::chrono::minutes(10)) { failures_.push_back("program list " + list + ": timeout"); break; }
+                if (std::chrono::steady_clock::now() - start > std::chrono::minutes(10)) {
+                    failures_.push_back("program list " + list + ": timeout");
+                    break;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
         }
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
-        std::printf("shaders: %s: %zu listed, %zu built, %zu failed, %zu rejected entries\n", list.c_str(), s.listed, s.built, s.failed, s.rejected);
-        if (s.failed) failures_.push_back("program list " + list + ": " + std::to_string(s.failed) + " programs failed to build");
+        std::printf("shaders: %s: %zu listed, %zu built, %zu failed, %zu rejected entries\n", list.c_str(), s.listed,
+                    s.built, s.failed, s.rejected);
+        if (s.failed)
+            failures_.push_back("program list " + list + ": " + std::to_string(s.failed) + " programs failed to build");
     }
 
     EfbLayout efb_;

@@ -17,14 +17,31 @@ void Sha1::block(const std::uint8_t* data) {
     auto [a, b, c, d, e] = state_;
     for (unsigned i = 0; i < 80; ++i) {
         std::uint32_t f, k;
-        if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
-        else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
-        else { f = b ^ c ^ d; k = 0xca62c1d6; }
+        if (i < 20) {
+            f = (b & c) | (~b & d);
+            k = 0x5a827999;
+        } else if (i < 40) {
+            f = b ^ c ^ d;
+            k = 0x6ed9eba1;
+        } else if (i < 60) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 0x8f1bbcdc;
+        } else {
+            f = b ^ c ^ d;
+            k = 0xca62c1d6;
+        }
         const auto next = rotate(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = rotate(b, 30); b = a; a = next;
+        e = d;
+        d = c;
+        c = rotate(b, 30);
+        b = a;
+        a = next;
     }
-    state_[0] += a; state_[1] += b; state_[2] += c; state_[3] += d; state_[4] += e;
+    state_[0] += a;
+    state_[1] += b;
+    state_[2] += c;
+    state_[3] += d;
+    state_[4] += e;
 }
 
 void Sha1::update(const void* data, std::size_t size) {
@@ -33,7 +50,9 @@ void Sha1::update(const void* data, std::size_t size) {
     if (used_) {
         const auto take = std::min(size, pending_.size() - used_);
         std::memcpy(pending_.data() + used_, bytes, take);
-        used_ += take; bytes += take; size -= take;
+        used_ += take;
+        bytes += take;
+        size -= take;
         if (used_ < pending_.size()) return;
         block(pending_.data());
         used_ = 0;
@@ -60,7 +79,10 @@ std::array<std::uint8_t, 20> Sha1::finish() {
 std::string Sha1::hex() {
     static constexpr char digits[] = "0123456789abcdef";
     std::string text;
-    for (const auto byte : finish()) { text += digits[byte >> 4]; text += digits[byte & 15]; }
+    for (const auto byte : finish()) {
+        text += digits[byte >> 4];
+        text += digits[byte & 15];
+    }
     return text;
 }
 

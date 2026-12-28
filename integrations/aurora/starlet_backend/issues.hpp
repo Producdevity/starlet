@@ -14,11 +14,12 @@ namespace aurora::starlet_backend::issues {
 enum class Occurrence { quiet, first, returned };
 // Says whether to log this occurrence, so that frequent callers format the detail only then.
 Occurrence note(std::string_view kind);
-void write(std::string_view kind, Occurrence when, const starlet::gx::State* state = nullptr, std::string_view detail = {});
+void write(std::string_view kind, Occurrence when, const starlet::gx::State* state = nullptr,
+           std::string_view detail = {});
 inline void report(std::string_view kind, const starlet::gx::State* state = nullptr, std::string_view detail = {}) {
-  if (const auto when = note(kind); when != Occurrence::quiet) {
-    write(kind, when, state, detail);
-  }
+    if (const auto when = note(kind); when != Occurrence::quiet) {
+        write(kind, when, state, detail);
+    }
 }
 void set_frame(std::uint64_t frame);
 

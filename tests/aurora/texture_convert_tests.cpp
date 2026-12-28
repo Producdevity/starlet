@@ -19,7 +19,9 @@ using aurora::starlet_backend::tile_i8;
 using aurora::starlet_backend::tile_rgba8;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 struct Memory : MemoryReader {
     std::vector<std::uint8_t> image;
@@ -35,7 +37,8 @@ struct Sink : CommandSink {
     bool invalidate_vertices() override { return true; }
 };
 
-std::vector<std::uint8_t> decode(TextureFormat format, unsigned width, unsigned height, std::vector<std::uint8_t> tiled) {
+std::vector<std::uint8_t> decode(TextureFormat format, unsigned width, unsigned height,
+                                 std::vector<std::uint8_t> tiled) {
     Memory memory;
     Sink sink;
     Decoder decoder{memory, sink};
@@ -52,7 +55,8 @@ std::vector<std::uint8_t> decode(TextureFormat format, unsigned width, unsigned 
     memory.image = std::move(tiled);
     const auto result = capture_texture(decoder.state(), 0, memory, TextureCmprModel::s3tc_candidate_v1, {}, nullptr);
     check(static_cast<bool>(result), result.message.c_str());
-    check(result.snapshot->levels().at(0).width == width && result.snapshot->levels()[0].height == height, "decoded size");
+    check(result.snapshot->levels().at(0).width == width && result.snapshot->levels()[0].height == height,
+          "decoded size");
     return result.snapshot->levels()[0].rgba;
 }
 
@@ -112,8 +116,10 @@ void bc1(unsigned width, unsigned height) {
     // Even blocks use four colours, odd ones three and transparent.
     for (std::size_t block = 0; block < std::size_t{columns} * rows; ++block) {
         auto* bytes = linear.data() + block * 8;
-        if (block % 2 == 0 && (bytes[0] | bytes[1] << 8) <= (bytes[2] | bytes[3] << 8)) std::swap_ranges(bytes, bytes + 2, bytes + 2);
-        if (block % 2 == 1 && (bytes[0] | bytes[1] << 8) > (bytes[2] | bytes[3] << 8)) std::swap_ranges(bytes, bytes + 2, bytes + 2);
+        if (block % 2 == 0 && (bytes[0] | bytes[1] << 8) <= (bytes[2] | bytes[3] << 8))
+            std::swap_ranges(bytes, bytes + 2, bytes + 2);
+        if (block % 2 == 1 && (bytes[0] | bytes[1] << 8) > (bytes[2] | bytes[3] << 8))
+            std::swap_ranges(bytes, bytes + 2, bytes + 2);
     }
     std::vector<std::uint8_t> tiled(cmpr_tiled_size(width, height));
     tile_bc1_as_cmpr(linear.data(), width, height, tiled.data());
@@ -134,7 +140,8 @@ int main() {
             i8(w, h);
             rgba8(w, h);
         }
-        for (const auto [w, h] : {std::pair{4u, 4u}, {8u, 8u}, {16u, 8u}, {12u, 20u}, {5u, 3u}, {1u, 1u}, {37u, 21u}, {64u, 64u}}) {
+        for (const auto [w, h] :
+             {std::pair{4u, 4u}, {8u, 8u}, {16u, 8u}, {12u, 20u}, {5u, 3u}, {1u, 1u}, {37u, 21u}, {64u, 64u}}) {
             bc1(w, h);
         }
     } catch (const std::exception& e) {

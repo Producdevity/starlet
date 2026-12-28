@@ -42,17 +42,13 @@ public:
             return done(kOk);
         case kStmViDimming:
         case kStmLedFlash:
-        case kStmLedMode:
-            return done(kOk);
-        default:
-            log("IOS: /dev/stm/immediate ioctl %x not served\n", r.arg[0]);
-            return done(kEInval);
+        case kStmLedMode: return done(kOk);
+        default: log("IOS: /dev/stm/immediate ioctl %x not served\n", r.arg[0]); return done(kEInval);
         }
     }
 };
 
-template <class H>
-struct StmService final : Service {
+template <class H> struct StmService final : Service {
     std::unique_ptr<Handle> open(const std::string&, std::uint32_t, std::int32_t&) override {
         return std::make_unique<H>();
     }

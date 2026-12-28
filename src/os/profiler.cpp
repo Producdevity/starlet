@@ -90,9 +90,7 @@ void on_sample(int, siginfo_t*, void* context) {
 
 bool frame_stats = false;
 
-const char* setting(const std::string& prefix, const char* name) {
-    return std::getenv((prefix + "_" + name).c_str());
-}
+const char* setting(const std::string& prefix, const char* name) { return std::getenv((prefix + "_" + name).c_str()); }
 
 }
 
@@ -108,7 +106,7 @@ void start_profiler(const char* prefix_text) {
     frames.resize(1 << 16);
     clock_gettime(CLOCK_MONOTONIC, &started);
     if (const char* from = setting(prefix, "PROFILE_FROM")) from_ms = std::uint32_t(std::atoi(from)) * 1000u;
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = on_sample;
     action.sa_flags = SA_SIGINFO | SA_RESTART;
     sigemptyset(&action.sa_mask);
@@ -143,7 +141,8 @@ void start_profiler(const char* prefix_text) {
                     std::fclose(f);
                 }
                 bool match = false;
-                for (const auto& prefix : prefixes) match = match || std::strncmp(name, prefix.c_str(), prefix.size()) == 0;
+                for (const auto& prefix : prefixes)
+                    match = match || std::strncmp(name, prefix.c_str(), prefix.size()) == 0;
                 // "guest16" selects it too.
                 if (std::strcmp(name, guest_cpu_thread_name) == 0)
                     for (const auto& prefix : prefixes) match = match || prefix.compare(0, 5, "guest") == 0;
@@ -217,8 +216,10 @@ void write_profile(const char* capture_dir) {
     for (std::size_t i = 0; i < marked; ++i) std::fprintf(out, "# frame %u\n", frames[i]);
     for (std::size_t i = 0; i < count; ++i) {
         const Sample& sample = samples[i];
-        std::fprintf(out, "%u %u %lx %lx", sample.milliseconds, sample.thread, (unsigned long)sample.pc, (unsigned long)sample.lr);
-        for (int f = 0; f < frame_depth && sample.frames[f]; ++f) std::fprintf(out, " %lx", (unsigned long)sample.frames[f]);
+        std::fprintf(out, "%u %u %lx %lx", sample.milliseconds, sample.thread, (unsigned long)sample.pc,
+                     (unsigned long)sample.lr);
+        for (int f = 0; f < frame_depth && sample.frames[f]; ++f)
+            std::fprintf(out, " %lx", (unsigned long)sample.frames[f]);
         std::fputc('\n', out);
     }
     std::fclose(out);
@@ -243,7 +244,9 @@ void profile_frame() {
     static timespec last{}, window{};
     static unsigned buckets[4] = {}, count = 0;
     static double longest = 0;
-    const auto ms = [](const timespec& a, const timespec& b) { return (a.tv_sec - b.tv_sec) * 1000.0 + (a.tv_nsec - b.tv_nsec) / 1e6; };
+    const auto ms = [](const timespec& a, const timespec& b) {
+        return (a.tv_sec - b.tv_sec) * 1000.0 + (a.tv_nsec - b.tv_nsec) / 1e6;
+    };
     if (last.tv_sec) {
         const double interval = ms(now, last);
         ++buckets[interval < 25 ? 0 : interval < 42 ? 1 : interval < 58 ? 2 : 3];

@@ -30,24 +30,24 @@ namespace starlet::os {
 namespace {
 
 constexpr int interrupt_priority = -1;
-constexpr int priority_slots = OS_PRIORITY_MAX + 2;  // Slot 0 is the interrupt thread.
+constexpr int priority_slots = OS_PRIORITY_MAX + 2; // Slot 0 is the interrupt thread.
 // Native frames are larger than the console's, and stdio, SDL and GL run on guest stacks.
 constexpr std::size_t minimum_stack = std::size_t{1} << 20;
 
 struct Guest {
     OSThread* os = nullptr;
     fiber::Context fiber;
-    bool interrupts = true;  // MSR[EE] of this thread's context.
+    bool interrupts = true; // MSR[EE] of this thread's context.
     bool interrupt_thread = false;
     bool queued = false;
-    bool killed = false;    // Ends at its next switch.
-    bool detached = false;  // Deleted by the context that frees its stack.
+    bool killed = false;   // Ends at its next switch.
+    bool detached = false; // Deleted by the context that frees its stack.
     void* stack = nullptr;
     std::size_t stack_size = 0;
     void* (*entry)(void*) = nullptr;
-    int (*main)() = nullptr;  // Runs instead of entry on the main thread.
+    int (*main)() = nullptr; // Runs instead of entry on the main thread.
     void* parameter = nullptr;
-    void* entry_frame = nullptr;  // From fiber::call_entry.
+    void* entry_frame = nullptr; // From fiber::call_entry.
     char name[16] = {};
     int priority() const { return interrupt_thread ? interrupt_priority : os->priority; }
 };
@@ -55,12 +55,12 @@ struct Guest {
 std::mutex scheduler;
 Guest* running = nullptr;
 std::array<std::deque<Guest*>, priority_slots> ready;
-std::atomic<int> best_ready{priority_slots};  // A slot index.
+std::atomic<int> best_ready{priority_slots}; // A slot index.
 std::deque<std::function<void()>> pending;
 std::condition_variable interrupt_raised;
 std::atomic<bool> pending_flag{false};
 std::atomic<bool> tracking_pending{false};
-std::atomic<std::uint64_t> pending_since_ns{0};  // CLOCK_MONOTONIC; 0 while none are pending.
+std::atomic<std::uint64_t> pending_since_ns{0}; // CLOCK_MONOTONIC; 0 while none are pending.
 std::unordered_map<OSThread*, Guest*> guests;
 int scheduler_disabled = 0;
 Guest interrupt_guest;
@@ -98,7 +98,6 @@ std::uint64_t thread_cpu_us() {
     return std::uint64_t(t.tv_sec) * 1000000u + std::uint64_t(t.tv_nsec) / 1000u;
 }
 
-
 std::uint64_t monotonic_ns() {
     timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -129,13 +128,17 @@ void trace_release(const Guest* g) {
     const auto trace = switch_trace.load(std::memory_order_relaxed);
     if (!trace) return;
     const std::uint64_t used = run_cpu_start ? thread_cpu_us() - run_cpu_start : 0;
-    trace('x', std::uint32_t(slot(g)) | (g->queued ? 0x80u : 0u) | std::uint32_t(std::min<std::uint64_t>(used, 0xffffff) << 8));
+    trace('x', std::uint32_t(slot(g)) | (g->queued ? 0x80u : 0u) |
+                   std::uint32_t(std::min<std::uint64_t>(used, 0xffffff) << 8));
 }
 
 void update_best() {
     int best = priority_slots;
     for (int i = 0; i < priority_slots; ++i)
-        if (!ready[i].empty()) { best = i; break; }
+        if (!ready[i].empty()) {
+            best = i;
+            break;
+        }
     best_ready.store(best, std::memory_order_release);
 }
 
@@ -501,7 +504,7 @@ void checkpoint() {
 
 int run_main_thread(int (*entry)()) {
     name_thread(guest_cpu_thread_name);
-    install_signal_stack();  // So a guest stack overflow is reported.
+    install_signal_stack(); // So a guest stack overflow is reported.
     {
         host_allocation_scope host_;
         std::lock_guard<std::mutex> lock(scheduler);
@@ -510,7 +513,8 @@ int run_main_thread(int (*entry)()) {
         interrupt_guest.interrupts = false;
         start_fiber(&interrupt_guest, 0);
     }
-    OSCreateThread(&main_thread, nullptr, nullptr, main_thread_stack_marker + sizeof main_thread_stack_marker, 0, 16, 0);
+    OSCreateThread(&main_thread, nullptr, nullptr, main_thread_stack_marker + sizeof main_thread_stack_marker, 0, 16,
+                   0);
     {
         host_allocation_scope host_;
         std::lock_guard<std::mutex> lock(scheduler);
@@ -969,5 +973,4 @@ BOOL OSReceiveMessage(OSMessageQueue* queue, OSMessage* msgPtr, s32 flags) {
     reschedule(lock, false);
     return TRUE;
 }
-
 }

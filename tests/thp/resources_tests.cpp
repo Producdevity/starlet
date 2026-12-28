@@ -8,19 +8,17 @@
 #include <vector>
 using namespace test;
 namespace {
-void check(bool ok, const char *why) {
-    if (!ok)
-        throw std::runtime_error(why);
+void check(bool ok, const char* why) {
+    if (!ok) throw std::runtime_error(why);
 }
-void word(std::vector<std::uint8_t> &b, unsigned at, std::uint32_t n) {
-    for (unsigned i = 0; i < 4; ++i)
-        b.at(at + i) = n >> ((3 - i) * 8);
+void word(std::vector<std::uint8_t>& b, unsigned at, std::uint32_t n) {
+    for (unsigned i = 0; i < 4; ++i) b.at(at + i) = n >> ((3 - i) * 8);
 }
 template <class F> void rejects(F fn) {
     bool threw = false;
     try {
         fn();
-    } catch (const assets::AssetError &) {
+    } catch (const assets::AssetError&) {
         threw = true;
     }
     check(threw, "invalid THP resource must reject");
@@ -41,10 +39,8 @@ void audio() {
           "stereo sample count");
     for (unsigned i = 0; i < 14; ++i) {
         int l = i, r = 15 - i;
-        if (l >= 8)
-            l -= 16;
-        if (r >= 8)
-            r -= 16;
+        if (l >= 8) l -= 16;
+        if (r >= 8) r -= 16;
         check(out[2 + i * 2] == r && out[3 + i * 2] == l, "native THP R,L sample order and sign");
     }
     check(out[0] == 12345 && out[1] == 12345 && out[30] == 12345 && out[31] == 12345, "audio canaries");
@@ -78,13 +74,13 @@ void audio() {
     for (unsigned i = 0; i < 14; ++i)
         check(out[2 + i * 2] == 0 && out[3 + i * 2] == 1, "SDK predictor rounds half upward on each sample");
 }
-void movie(const char *path, const char *dump) {
+void movie(const char* path, const char* dump) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     check(bool(input), "open original movie");
     const auto length = input.tellg();
     input.seekg(0);
     std::array<std::uint8_t, 96> bytes{};
-    input.read(reinterpret_cast<char *>(bytes.data()), bytes.size());
+    input.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
     assets::ByteView b(bytes.data(), bytes.size());
     auto header = platform::read_thp_header(b, length);
     auto comp = platform::read_thp_components(b.subview(header.compInfoDataOffsets, 20));
@@ -93,14 +89,13 @@ void movie(const char *path, const char *dump) {
     check(video.xSize == 640 && video.ySize == 368 && sound.sndChannels == 2 && sound.sndFrequency == 32000,
           "original movie metadata");
     std::ofstream output;
-    if (dump)
-        output.open(dump, std::ios::binary);
+    if (dump) output.open(dump, std::ios::binary);
     std::uint64_t digest = 14695981039346656037ull;
     auto offset = header.movieDataOffsets, size = header.firstFrameSize;
     for (unsigned f = 0; f < 20; ++f) {
         std::vector<std::uint8_t> packet(size);
         input.seekg(offset);
-        input.read(reinterpret_cast<char *>(packet.data()), packet.size());
+        input.read(reinterpret_cast<char*>(packet.data()), packet.size());
         check(std::size_t(input.gcount()) == size, "movie frame extent");
         assets::ByteView frame(packet.data(), packet.size());
         auto sizes = platform::read_thp_frame_sizes(frame, comp, sound.sndNumTracks);
@@ -116,8 +111,7 @@ void movie(const char *path, const char *dump) {
             digest ^= n >> 8;
             digest *= 1099511628211ull;
         }
-        if (dump)
-            output.write(reinterpret_cast<const char *>(pcm.data() + 16), samples * 4);
+        if (dump) output.write(reinterpret_cast<const char*>(pcm.data() + 16), samples * 4);
         offset += size;
         size = frame.be32(0);
     }
@@ -139,13 +133,12 @@ void movie(const char *path, const char *dump) {
     });
 }
 } // namespace
-int main(int argc, char **argv) {
+int main(int argc, char** argv) {
     try {
         audio();
-        if (argc >= 2)
-            movie(argv[1], argc == 3 ? argv[2] : nullptr);
+        if (argc >= 2) movie(argv[1], argc == 3 ? argv[2] : nullptr);
         std::puts("native THP resources passed");
-    } catch (const std::exception &e) {
+    } catch (const std::exception& e) {
         std::fprintf(stderr, "THP resources: %s\n", e.what());
         return 1;
     }

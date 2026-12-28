@@ -50,9 +50,9 @@ std::uint16_t stored(std::uint32_t sum) { return std::uint16_t(sum) == 0xFFFF ? 
 
 // Pikmin 2's save file entry as Dolphin exports it.
 const std::uint8_t pikmin_entry[entry_size] = {
-    'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x01, 'P', 'i', 'k', 'm', 'i', 'n', '2', '_',
-    'S', 'a', 'v', 'e', 'D', 'a', 't', 'a', 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0x2E, 0x8C, 0x15, 0x2A, 0x00, 0x00, 0x00, 0x00,
+    'G',  'P',  'V',  'E',  '0',  '1',  0xFF, 0x01, 'P',  'i',  'k',  'm',  'i',  'n',  '2',  '_',
+    'S',  'a',  'v',  'e',  'D',  'a',  't',  'a',  0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,    0x2E, 0x8C, 0x15, 0x2A, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x05, 0x00, 0x0F, 0x04, 0x00, 0x00, 0x05, 0x00, 0x1B, 0xFF, 0xFF, 0x00, 0x00, 0x1C, 0x00,
 };
 
@@ -83,8 +83,10 @@ void gci_fixture() {
     if (!file) return;
     const Entry& e = file->entry;
     check(e.game() == "GPVE" && e.company() == "01" && e.name() == "Pikmin2_SaveData", "GCI owner and name");
-    check(e.length() == 27 && e.first_block() == 5 && e.comment_address() == 0x1C00 && e.icon_address() == 0, "GCI geometry");
-    check(e.icon_format() == 0x0005 && e.icon_speed() == 0x000F && e.permission() == 4 && e.banner_format() == 1, "GCI icon fields");
+    check(e.length() == 27 && e.first_block() == 5 && e.comment_address() == 0x1C00 && e.icon_address() == 0,
+          "GCI geometry");
+    check(e.icon_format() == 0x0005 && e.icon_speed() == 0x000F && e.permission() == 4 && e.banner_format() == 1,
+          "GCI icon fields");
     check(e.time() == 0x2E8C152A, "GCI time");
     check(gci_name(e) == "01-GPVE-Pikmin2_SaveData.gci", "Dolphin file name");
     check(write_gci(*file) == bytes, "GCI writes back byte for byte");
@@ -129,12 +131,13 @@ void images() {
     const std::uint8_t* img = empty->data();
     std::uint16_t sum, inverse;
     checksum(img, 0x1FC, sum, inverse);
-    check(be16(img + 0x1FC) == sum && be16(img + 0x1FE) == inverse && be16(img + 0x22) == 4 && be16(img + 0x20) == 0, "ID block");
+    check(be16(img + 0x1FC) == sum && be16(img + 0x1FE) == inverse && be16(img + 0x22) == 4 && be16(img + 0x20) == 0,
+          "ID block");
     const std::uint8_t* fat = img + 3 * block_size;
     check(be16(fat + 6) == 59 && be16(fat + 8) == 4, "an empty card has 59 free blocks, last allocated 4");
     for (int copy = 0; copy < 2; ++copy) {
         const std::uint8_t* f = img + (3 + copy) * block_size;
-        std::uint32_t s = 0, si = 0;  // __CARDCheckSum
+        std::uint32_t s = 0, si = 0; // __CARDCheckSum
         for (std::size_t i = 4; i < block_size; i += 2) {
             s += be16(f + i);
             si += std::uint16_t(~be16(f + i));
@@ -151,29 +154,37 @@ void images() {
     check(be16(img + block_size + 0x1FFA) == 0 && be16(img + 2 * block_size + 0x1FFA) == 1, "directory check codes");
     check(parse_image(img, empty->size(), id.flash_id, Encoding::ansi).result == ready, "a formatted card verifies");
 
-    std::vector<File> files = {sample("GPVE", "01", "Pikmin2_SaveData", 27, 0x11), sample("GOTH", "8P", "other", 3, 0x22)};
+    std::vector<File> files = {sample("GPVE", "01", "Pikmin2_SaveData", 27, 0x11),
+                               sample("GOTH", "8P", "other", 3, 0x22)};
     auto full = build_image(16, id, files);
     check(bool(full), "two files fit a Memory Card 251");
     if (!full) return;
     auto parsed = parse_image(full->data(), full->size(), id.flash_id, Encoding::ansi);
     check(parsed.result == ready && parsed.files.size() == 2, "files read back from an image");
     if (parsed.files.size() == 2) {
-        check(parsed.files[0].data == files[0].data && parsed.files[1].data == files[1].data, "file data survives the image");
-        check(parsed.files[0].entry.first_block() == 5 && parsed.files[1].entry.first_block() == 32, "contiguous allocation");
+        check(parsed.files[0].data == files[0].data && parsed.files[1].data == files[1].data,
+              "file data survives the image");
+        check(parsed.files[0].entry.first_block() == 5 && parsed.files[1].entry.first_block() == 32,
+              "contiguous allocation");
     }
     check(be16(full->data() + 3 * block_size + 6) == 251 - 30, "free blocks count the files");
 
     auto damaged = *full;
     damaged[block_size + 10] ^= 0xFF;
-    check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == ready, "one damaged directory copy is repaired");
+    check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == ready,
+          "one damaged directory copy is repaired");
     damaged[2 * block_size + 10] ^= 0xFF;
-    check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == broken, "both directory copies damaged is broken");
+    check(parse_image(damaged.data(), damaged.size(), id.flash_id, Encoding::ansi).result == broken,
+          "both directory copies damaged is broken");
     auto other = id.flash_id;
     other[0] ^= 1;
-    check(parse_image(full->data(), full->size(), other, Encoding::ansi).result == broken, "another console's card is broken");
-    check(parse_image(full->data(), full->size(), id.flash_id, Encoding::shift_jis).result == encoding, "encoding mismatch");
+    check(parse_image(full->data(), full->size(), other, Encoding::ansi).result == broken,
+          "another console's card is broken");
+    check(parse_image(full->data(), full->size(), id.flash_id, Encoding::shift_jis).result == encoding,
+          "encoding mismatch");
     std::vector<std::uint8_t> blank(64 * block_size, 0xFF);
-    check(parse_image(blank.data(), blank.size(), id.flash_id, Encoding::ansi).result == no_card, "an unformatted card");
+    check(parse_image(blank.data(), blank.size(), id.flash_id, Encoding::ansi).result == no_card,
+          "an unformatted card");
     std::vector<File> too_many(128, sample("GPVE", "01", "x", 1, 0));
     check(!build_image(64, id, too_many), "more than 127 files do not fit");
 }
@@ -192,7 +203,8 @@ void sdk() {
     check(card.open("Pikmin2_SaveData", info) == no_file, "no file yet");
     check(card.create("Pikmin2_SaveData", 27 * block_size, info) == ready && info.file_no == 0, "CARDCreate");
     check(card.create("Pikmin2_SaveData", block_size, info) == exist, "a second create of the same name");
-    check(listing(path) == std::vector<std::string>({"01-GPVE-Pikmin2_SaveData.gci", "card.txt"}), "the folder holds Dolphin's file");
+    check(listing(path) == std::vector<std::string>({"01-GPVE-Pikmin2_SaveData.gci", "card.txt"}),
+          "the folder holds Dolphin's file");
     std::vector<std::uint8_t> save(2 * block_size);
     for (std::size_t i = 0; i < save.size(); ++i) save[i] = std::uint8_t(i * 7);
     check(card.write(info, save.data(), std::int32_t(save.size()), std::int32_t(block_size)) == ready, "CARDWrite");
@@ -211,18 +223,23 @@ void sdk() {
     check(again.mount() == ready, "remount");
     check(again.open("Pikmin2_SaveData", info) == ready, "the file persists");
     std::vector<std::uint8_t> back(save.size());
-    check(again.read(info, back.data(), std::int32_t(back.size()), std::int32_t(block_size)) == ready && back == save, "data persists");
+    check(again.read(info, back.data(), std::int32_t(back.size()), std::int32_t(block_size)) == ready && back == save,
+          "data persists");
     std::uint64_t serial2 = 1;
     check(again.serial(serial2) == ready && serial2 == serial, "the serial number persists");
-    check(again.get_status(0, stat) == ready && stat.comment_address == 0x1C00 && stat.offset_banner == 0 && stat.offset_icon[0] == 96 * 32 + 512,
+    check(again.get_status(0, stat) == ready && stat.comment_address == 0x1C00 && stat.offset_banner == 0 &&
+              stat.offset_icon[0] == 96 * 32 + 512,
           "status persists, offsets follow the banner");
     Card stranger(folder, "GXXE", "01");
-    check(stranger.mount() == ready && stranger.open("Pikmin2_SaveData", info) == no_file, "other games do not open the file");
-    check(stranger.fast_open(0, info) == ready && stranger.get_status(0, stat) == ready, "public files are readable to others");
+    check(stranger.mount() == ready && stranger.open("Pikmin2_SaveData", info) == no_file,
+          "other games do not open the file");
+    check(stranger.fast_open(0, info) == ready && stranger.get_status(0, stat) == ready,
+          "public files are readable to others");
     check(stranger.erase(0) == no_permission, "other games cannot delete it");
 
     check(again.rename("Pikmin2_SaveData", "Renamed") == ready, "CARDRename");
-    check(listing(path) == std::vector<std::string>({"01-GPVE-Renamed.gci", "card.txt"}), "the renamed file replaces the old one");
+    check(listing(path) == std::vector<std::string>({"01-GPVE-Renamed.gci", "card.txt"}),
+          "the renamed file replaces the old one");
     check(again.erase("Renamed") == ready, "CARDDelete");
     auto after = listing(path);
     check(after.size() == 2 && after[1].rfind("removed-", 0) == 0, "a deleted file is kept aside");
@@ -233,8 +250,12 @@ void sdk() {
     again.serial(serial3);
     check(serial3 != serial, "a formatted card has a new serial");
 
-    { std::ofstream(path + "/card.txt") << "junk"; }
-    { std::ofstream(path + "/broken.gci") << "not a gci"; }
+    {
+        std::ofstream(path + "/card.txt") << "junk";
+    }
+    {
+        std::ofstream(path + "/broken.gci") << "not a gci";
+    }
     Card damaged(folder, "GPVE", "01");
     check(damaged.mount() == ready, "a damaged card.txt gives a fresh identity, stray files are skipped");
 
@@ -247,8 +268,10 @@ void sdk() {
     auto missing = std::make_shared<Folder>("/proc/no/such/dir", 0, console);
     Card none(missing, "GPVE", "01");
     check(!none.present() && none.mount() == no_card, "no folder, no card");
-    check(folder_for("/s", region_of('E'), 0) == "/s/USA/Card A" && folder_for("/s", region_of('P'), 1) == "/s/EUR/Card B" &&
-          folder_for("/s", region_of('J'), 0) == "/s/JAP/Card A", "Dolphin's folder layout");
+    check(folder_for("/s", region_of('E'), 0) == "/s/USA/Card A" &&
+              folder_for("/s", region_of('P'), 1) == "/s/EUR/Card B" &&
+              folder_for("/s", region_of('J'), 0) == "/s/JAP/Card A",
+          "Dolphin's folder layout");
 }
 
 void hardware() {
@@ -258,7 +281,8 @@ void hardware() {
     auto folder = std::make_shared<Folder>(path, 1, console, 4);
     Card card(folder, "GMSE", "01");
     Card::FileInfo info;
-    check(card.mount() == ready && card.create("super_mario_sunshine", 7 * block_size, info) == ready, "a save made at the SDK level");
+    check(card.mount() == ready && card.create("super_mario_sunshine", 7 * block_size, info) == ready,
+          "a save made at the SDK level");
     auto image = folder->image();
     auto parsed = parse_image(image.data(), image.size(), console.flash_id[1], Encoding::ansi);
     check(parsed.result == ready && parsed.files.size() == 1 && parsed.files[0].entry.name() == "super_mario_sunshine",
@@ -272,7 +296,8 @@ void hardware() {
     check(changed && folder->store_image(changed->data(), changed->size()) == ready, "a changed image is stored");
     check(card.mount() == ready && card.open("second", info) == ready, "the new file is in the folder");
     std::vector<std::uint8_t> block(512);
-    check(card.open("super_mario_sunshine", info) == ready && card.read(info, block.data(), 512, 0) == ready && block[100] == 0xAB,
+    check(card.open("super_mario_sunshine", info) == ready && card.read(info, block.data(), 512, 0) == ready &&
+              block[100] == 0xAB,
           "the changed file is in the folder");
 
     Identity formatted = id;
@@ -288,7 +313,8 @@ void hardware() {
     foreign.format_time = 123456789;
     auto raw = build_image(4, foreign, {sample("GMSE", "01", "imported", 3, 0x44)});
     check(folder->store_image(raw->data(), raw->size()) == broken, "another console's image is not stored");
-    check(folder->import_image(raw->data(), raw->size()) == ready && card.mount() == ready && card.open("imported", info) == ready,
+    check(folder->import_image(raw->data(), raw->size()) == ready && card.mount() == ready &&
+              card.open("imported", info) == ready,
           "another console's image imports its files");
     std::vector<std::uint8_t> erased(image.size(), 0xFF);
     check(folder->store_image(erased.data(), erased.size()) == no_card, "an erased image leaves the folder alone");
@@ -297,9 +323,12 @@ void hardware() {
 void interrupted() {
     const std::string path = fresh("interrupted");
     std::vector<std::string> lines;
-    const auto open_folder = [&] { return Folder(path, 0, Console{}, 4, [&](const std::string& line) { lines.push_back(line); }); };
+    const auto open_folder = [&] {
+        return Folder(path, 0, Console{}, 4, [&](const std::string& line) { lines.push_back(line); });
+    };
     const auto put = [&](const std::string& name, const std::vector<std::uint8_t>& bytes) {
-        std::ofstream(path + "/" + name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        std::ofstream(path + "/" + name, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     };
     const auto suffix = [](const std::vector<std::uint8_t>& bytes) {
         std::uint32_t crc = ~0u;
@@ -318,7 +347,8 @@ void interrupted() {
         return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {}) == bytes && listing(path).size() == 1;
     };
     open_folder();
-    const auto old_save = write_gci(sample("GLME", "01", "save", 1, 0x11)), new_save = write_gci(sample("GLME", "01", "save", 1, 0x22));
+    const auto old_save = write_gci(sample("GLME", "01", "save", 1, 0x11)),
+               new_save = write_gci(sample("GLME", "01", "save", 1, 0x22));
     put(name, old_save);
     put(name + suffix(new_save), new_save);
     check(holds(new_save), "a write killed before its rename is finished at the next start");

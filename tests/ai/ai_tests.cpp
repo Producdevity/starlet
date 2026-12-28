@@ -72,7 +72,8 @@ void guest_addresses() {
     fake_ai::run_interrupts();
     starlet::ai::latch_interrupts(true);
     fake_ai::pull(16);
-    check(fake_ai::queued_interrupts() == 1, "latched: blocks finished before the guest takes the interrupt raise no other");
+    check(fake_ai::queued_interrupts() == 1,
+          "latched: blocks finished before the guest takes the interrupt raise no other");
     fake_ai::run_interrupts();
     fake_ai::pull(8);
     check(fake_ai::queued_interrupts() == 1, "latched: the next block after the handler raises again");
@@ -84,7 +85,8 @@ void guest_addresses() {
 
 void sample_rate_and_stream() {
     AISetDSPSampleRate(AI_SAMPLERATE_48KHZ);
-    check(fake_ai::output_rate == 48043 && AIGetDSPSampleRate() == AI_SAMPLERATE_48KHZ, "48 kHz reopens the output at 48043 Hz");
+    check(fake_ai::output_rate == 48043 && AIGetDSPSampleRate() == AI_SAMPLERATE_48KHZ,
+          "48 kHz reopens the output at 48043 Hz");
     AISetDSPSampleRate(AI_SAMPLERATE_32KHZ);
     AISetStreamVolLeft(0x12);
     AISetStreamVolRight(0x34);
@@ -110,10 +112,12 @@ void shutdown_closes() {
     check(shutdown_callbacks == 1, "a block's interrupt runs the callback");
     starlet::ai::shutdown();
     const auto out = fake_ai::pull(8);
-    check(!AICheckInit() && !AIGetDMAEnableFlag() && shutdown_callbacks == 1 && out[1] == 0, "shutdown stops the DMA and closes the output");
+    check(!AICheckInit() && !AIGetDMAEnableFlag() && shutdown_callbacks == 1 && out[1] == 0,
+          "shutdown stops the DMA and closes the output");
     const int opens = fake_ai::opens;
     AIInit(nullptr);
-    check(AICheckInit() && fake_ai::opens == opens + 1 && !AIRegisterDMACallback(nullptr), "AIInit after shutdown opens the output without the old callback");
+    check(AICheckInit() && fake_ai::opens == opens + 1 && !AIRegisterDMACallback(nullptr),
+          "AIInit after shutdown opens the output without the old callback");
 }
 
 }

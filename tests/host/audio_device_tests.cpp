@@ -42,7 +42,8 @@ void plays(bool with_device) {
             with_device ? "the dummy driver opens" : "no device, and why");
     require(!with_device || opened.device_frames > 0, "the device buffer SDL granted");
     // More than the ring holds, so something consumes it.
-    for (int i = 0; i < 3000 && pulled <= 2 * opened.ring_frames; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    for (int i = 0; i < 3000 && pulled <= 2 * opened.ring_frames; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     require(pulled > 2 * opened.ring_frames, "the output consumes the pulled frames");
     output.close();
     require(!output.is_open() && output.stats().frames == pulled, "pulled frames are counted");

@@ -27,13 +27,13 @@ static_assert(sizeof(GXFifoObj) == 128, "the SDK's FIFO object");
 // reads these fields too.
 struct GXFifoObjPriv {
     u8* base;
-    u8* top;  // base + size - 4
+    u8* top; // base + size - 4
     u32 size;
     u32 hiWatermark;
     u32 loWatermark;
     void* rdPtr;
     void* wrPtr;
-    s32 count;  // bytes between rdPtr and wrPtr
+    s32 count; // bytes between rdPtr and wrPtr
     u8 bind_cpu;
     u8 bind_gp;
 };

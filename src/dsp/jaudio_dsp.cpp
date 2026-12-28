@@ -28,54 +28,134 @@ using s64 = std::int64_t;
 
 // DSP data memory, word addresses.
 enum : u16 {
-    RESAMPLE_COEFS = 0x000, PATTERN_0 = 0x100, PATTERN_1 = 0x140, PATTERN_2 = 0x180, PATTERN_3 = 0x1C0,
-    SINE_TABLE = 0x200, AFC_COEFS = 0x300, FX_LINE = 0x390, FX_RING_INDEX = 0x3A4, FX_PARAMS = 0x3A8,
-    COEF_SCRATCH = 0x3E8, MD_WRITE = 0x3F0, MD_READ = 0x3F1, MD_DIRECTION = 0x3F2, MD_THRESHOLD_0 = 0x3F3,
-    MD_THRESHOLD_1 = 0x3F4, MD_STEP = 0x3F5, MD_FRACTION = 0x3F6, MD_STEP_DELTA = 0x3F7, SAVED_HELD_SAMPLE = 0x3F8,
+    RESAMPLE_COEFS = 0x000,
+    PATTERN_0 = 0x100,
+    PATTERN_1 = 0x140,
+    PATTERN_2 = 0x180,
+    PATTERN_3 = 0x1C0,
+    SINE_TABLE = 0x200,
+    AFC_COEFS = 0x300,
+    FX_LINE = 0x390,
+    FX_RING_INDEX = 0x3A4,
+    FX_PARAMS = 0x3A8,
+    COEF_SCRATCH = 0x3E8,
+    MD_WRITE = 0x3F0,
+    MD_READ = 0x3F1,
+    MD_DIRECTION = 0x3F2,
+    MD_THRESHOLD_0 = 0x3F3,
+    MD_THRESHOLD_1 = 0x3F4,
+    MD_STEP = 0x3F5,
+    MD_FRACTION = 0x3F6,
+    MD_STEP_DELTA = 0x3F7,
+    SAVED_HELD_SAMPLE = 0x3F8,
     // The voice block; its first 0x80 words go back to the CPU.
-    VOICE = 0x400, V_ENABLED = 0x400, V_DONE = 0x401, V_PITCH = 0x402, V_RESET = 0x404, V_END_REACHED = 0x405,
-    V_PAUSED = 0x406, V_DELAY_COUNT = 0x407, V_SENDS = 0x408, V_PAN = 0x428, V_FX = 0x429, V_AM_CURRENT = 0x42A,
-    V_AM_TARGET = 0x42B, V_AUTO_MIXER = 0x42C, V_AUTO_MIXER_COPY = 0x42D, V_PHASE = 0x430, V_AFC_INDEX = 0x431,
-    V_AFC_COUNT = 0x432, V_HELD = 0x433, V_POSITION = 0x434, V_BLOCK = 0x436, V_ARAM = 0x438, V_REMAINING = 0x43A,
-    V_RESAMPLE_HISTORY = 0x43C, V_FIR_HISTORY = 0x440, V_IIR_HISTORY = 0x454, V_AFC_DECODED = 0x458,
-    V_AFC_OLDER = 0x466, V_AFC_NEWER = 0x467, V_DELAY_HISTORY_END = 0x477, V_DIST_Y = 0x478, V_DIST_X = 0x479,
-    V_TYPE = 0x480, V_LOOP = 0x481, V_LOOP_NEWER = 0x482, V_LOOP_OLDER = 0x483, V_FILTER = 0x484, V_STOP = 0x485,
-    V_LOOP_START = 0x488, V_END = 0x48A, V_BASE = 0x48C, V_FIR_COEFS = 0x490, V_IIR_COEFS = 0x4A4,
+    VOICE = 0x400,
+    V_ENABLED = 0x400,
+    V_DONE = 0x401,
+    V_PITCH = 0x402,
+    V_RESET = 0x404,
+    V_END_REACHED = 0x405,
+    V_PAUSED = 0x406,
+    V_DELAY_COUNT = 0x407,
+    V_SENDS = 0x408,
+    V_PAN = 0x428,
+    V_FX = 0x429,
+    V_AM_CURRENT = 0x42A,
+    V_AM_TARGET = 0x42B,
+    V_AUTO_MIXER = 0x42C,
+    V_AUTO_MIXER_COPY = 0x42D,
+    V_PHASE = 0x430,
+    V_AFC_INDEX = 0x431,
+    V_AFC_COUNT = 0x432,
+    V_HELD = 0x433,
+    V_POSITION = 0x434,
+    V_BLOCK = 0x436,
+    V_ARAM = 0x438,
+    V_REMAINING = 0x43A,
+    V_RESAMPLE_HISTORY = 0x43C,
+    V_FIR_HISTORY = 0x440,
+    V_IIR_HISTORY = 0x454,
+    V_AFC_DECODED = 0x458,
+    V_AFC_OLDER = 0x466,
+    V_AFC_NEWER = 0x467,
+    V_DELAY_HISTORY_END = 0x477,
+    V_DIST_Y = 0x478,
+    V_DIST_X = 0x479,
+    V_TYPE = 0x480,
+    V_LOOP = 0x481,
+    V_LOOP_NEWER = 0x482,
+    V_LOOP_OLDER = 0x483,
+    V_FILTER = 0x484,
+    V_STOP = 0x485,
+    V_LOOP_START = 0x488,
+    V_END = 0x48A,
+    V_BASE = 0x48C,
+    V_FIR_COEFS = 0x490,
+    V_IIR_COEFS = 0x4A4,
     V_DIST_COEF = 0x4A8,
-    ACTIVE_MASK = 0x4FC, VOICE_OUT = 0x520, RAW = 0x580,
-    BUS_AUX_CENTER = 0x9A0, BUS_REAR_LEFT_FX = 0xC00, BUS_REAR_RIGHT_FX = 0xC50, BUS_REAR_RIGHT = 0xCA0,
-    BUS_FRONT_LEFT = 0xD00, BUS_FRONT_RIGHT = 0xD60, BUS_FX_0 = 0xDC0, BUS_FRONT_LEFT_FX = 0xE80,
-    BUS_FRONT_RIGHT_FX = 0xEE0, BUS_REAR_LEFT = 0xF40, BUS_AUX_RIGHT_SUBTRACT = 0xFA0,
+    ACTIVE_MASK = 0x4FC,
+    VOICE_OUT = 0x520,
+    RAW = 0x580,
+    BUS_AUX_CENTER = 0x9A0,
+    BUS_REAR_LEFT_FX = 0xC00,
+    BUS_REAR_RIGHT_FX = 0xC50,
+    BUS_REAR_RIGHT = 0xCA0,
+    BUS_FRONT_LEFT = 0xD00,
+    BUS_FRONT_RIGHT = 0xD60,
+    BUS_FX_0 = 0xDC0,
+    BUS_FRONT_LEFT_FX = 0xE80,
+    BUS_FRONT_RIGHT_FX = 0xEE0,
+    BUS_REAR_LEFT = 0xF40,
+    BUS_AUX_RIGHT_SUBTRACT = 0xFA0,
     // The modulated delay uses 0xA00 and main-memory PCM 0xB00; swapped in the early microcode.
-    SCRATCH_A00 = 0xA00, SCRATCH_B00 = 0xB00,
+    SCRATCH_A00 = 0xA00,
+    SCRATCH_B00 = 0xB00,
     // Later variants: the fold-down's biquad coefficients and each rear bus's filter state.
-    BIQUAD_COEFS = 0x4E8, BIQUAD_LEFT = 0x4EC, BIQUAD_RIGHT = 0x4F4, AFC_RESETS = 0x4FB,
+    BIQUAD_COEFS = 0x4E8,
+    BIQUAD_LEFT = 0x4EC,
+    BIQUAD_RIGHT = 0x4F4,
+    AFC_RESETS = 0x4FB,
     // Early: the resampler's coefficient offsets.
     INDEX_SCRATCH = 0xC00,
     // Galaxy's.
-    FOUR_CHANNEL = 0x374, SAMPLE_BASE = 0x37D, FX_SCRATCH = 0x580, PCM8_SCRATCH = 0x780,
-    BUS_REAR_LEFT_FX_GALAXY = 0xBE0, BUS_REAR_RIGHT_FX_GALAXY = 0xC40,
+    FOUR_CHANNEL = 0x374,
+    SAMPLE_BASE = 0x37D,
+    FX_SCRATCH = 0x580,
+    PCM8_SCRATCH = 0x780,
+    BUS_REAR_LEFT_FX_GALAXY = 0xBE0,
+    BUS_REAR_RIGHT_FX_GALAXY = 0xC40,
 };
 
 enum : u16 {
-    SOURCE_AFC_LQ = 0x05, SOURCE_PCM8_ARAM = 0x08, SOURCE_AFC_HQ = 0x09, SOURCE_PCM16_ARAM = 0x10,
-    SOURCE_PCM16_MRAM_DIRECT = 0x20, SOURCE_PCM16_MRAM_RESAMPLED = 0x21,
+    SOURCE_AFC_LQ = 0x05,
+    SOURCE_PCM8_ARAM = 0x08,
+    SOURCE_AFC_HQ = 0x09,
+    SOURCE_PCM16_ARAM = 0x10,
+    SOURCE_PCM16_MRAM_DIRECT = 0x20,
+    SOURCE_PCM16_MRAM_RESAMPLED = 0x21,
 };
 // The other sources, by their low six bits. The rear right bus varies the step of the modulated ones.
 enum : u16 {
-    GENERATOR_SQUARE = 0x00, GENERATOR_SAW = 0x01, GENERATOR_SQUARE_MODULATED = 0x02, GENERATOR_PULSE = 0x03,
-    GENERATOR_PATTERN_1 = 0x04, GENERATOR_CONSTANT = 0x06, GENERATOR_PATTERN_0 = 0x07,
-    GENERATOR_PATTERN_0_MODULATED = 0x0A, GENERATOR_PATTERN_2 = 0x0B, GENERATOR_PATTERN_3 = 0x0C,
+    GENERATOR_SQUARE = 0x00,
+    GENERATOR_SAW = 0x01,
+    GENERATOR_SQUARE_MODULATED = 0x02,
+    GENERATOR_PULSE = 0x03,
+    GENERATOR_PATTERN_1 = 0x04,
+    GENERATOR_CONSTANT = 0x06,
+    GENERATOR_PATTERN_0 = 0x07,
+    GENERATOR_PATTERN_0_MODULATED = 0x0A,
+    GENERATOR_PATTERN_2 = 0x0B,
+    GENERATOR_PATTERN_3 = 0x0C,
 };
 
 constexpr int kBlock = 80;
-constexpr s16 kUnity = 0x7FFF, kRearCross = static_cast<s16>(0xB820);   // Dolby surround fold-down
+constexpr s16 kUnity = 0x7FFF, kRearCross = static_cast<s16>(0xB820); // Dolby surround fold-down
 constexpr u16 kPositionalDestinations[8] = {
-    BUS_FRONT_LEFT, BUS_FRONT_RIGHT, BUS_REAR_LEFT, BUS_REAR_RIGHT,
+    BUS_FRONT_LEFT,    BUS_FRONT_RIGHT,    BUS_REAR_LEFT,    BUS_REAR_RIGHT,
     BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX, BUS_REAR_RIGHT_FX,
 };
 constexpr u16 kGalaxyPositionalDestinations[8] = {
-    BUS_FRONT_LEFT, BUS_FRONT_RIGHT, BUS_REAR_LEFT, BUS_REAR_RIGHT,
+    BUS_FRONT_LEFT,    BUS_FRONT_RIGHT,    BUS_REAR_LEFT,           BUS_REAR_RIGHT,
     BUS_FRONT_LEFT_FX, BUS_FRONT_RIGHT_FX, BUS_REAR_LEFT_FX_GALAXY, BUS_REAR_RIGHT_FX_GALAXY,
 };
 
@@ -103,7 +183,8 @@ void JaudioDsp::reset() {
     for (auto& w : m_) w = 0;
     if (later()) {
         // The fold-down uses only the first set.
-        static constexpr u16 kFirst[4] = {0x8240, 0x7FFF, 0x7DBF, 0x843F}, kSecond[4] = {0xB23B, 0x7FFF, 0x4DC4, 0xD808};
+        static constexpr u16 kFirst[4] = {0x8240, 0x7FFF, 0x7DBF, 0x843F},
+                             kSecond[4] = {0xB23B, 0x7FFF, 0x4DC4, 0xD808};
         std::copy(kFirst, kFirst + 4, &m_[BIQUAD_COEFS]);
         std::copy(kSecond, kSecond + 4, &m_[BIQUAD_COEFS + 8]);
     }
@@ -207,8 +288,8 @@ void JaudioDsp::begin_frame(u32 left, u32 right, u16 level, Synthesis* job) {
             logf(host_,
                  "DSP: JAudio effect line %d: flags %x ring %u blocks at %08x, sends %04x:%04x %04x:%04x, "
                  "FIR %04x %04x %04x %04x %04x %04x %04x %04x",
-                 line, p[0], p[1], (u32(p[2]) << 16) | p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11],
-                 p[12], p[13], p[14], p[15]);
+                 line, p[0], p[1], (u32(p[2]) << 16) | p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12],
+                 p[13], p[14], p[15]);
         }
 }
 
@@ -458,10 +539,9 @@ void JaudioDsp::add_scaled(u16 src, u16 dst, int count, s16 gain) {
 }
 // Gain steps the microcode takes before each sample of a mix.
 static constexpr u8 kRampSteps[kBlock] = {
-    0,  0,  0,  1,  1,  2,  2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,  8,  9,
-    9,  10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19,
-    19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 28, 28, 29,
-    29, 30, 30, 31, 31, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    0,  0,  0,  1,  1,  2,  2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,  8,  9,  9,  10, 10, 11, 11, 12, 12,
+    13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26,
+    26, 27, 27, 28, 28, 29, 29, 30, 30, 31, 31, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
 };
 // Each sample's gain in k. The accumulator cannot leave 40 bits in 32 steps.
 static s64 ramp(s16 gain, s32 delta, s16* k) {
@@ -723,13 +803,13 @@ void JaudioDsp::render_voice(u32 address, bool whole) {
     if (pending_ && !writes_voice_out()) materialize();
     if (verbosity_ > 2 && m_[V_RESET])
         logf(host_,
-            "DSP: JAudio voice %08x start: type %02x pitch %04x base %08x end %08x loop %d/%08x filter %02x "
-            "dist %04x mixer %s sends %04x:%04x %04x:%04x %04x:%04x delays %u: %04x %04x %04x iir %04x %04x %04x %04x",
-            address, m_[V_TYPE], m_[V_PITCH], r32(V_BASE), r32(V_END), m_[V_LOOP], r32(V_LOOP_START), m_[V_FILTER],
-            m_[V_DIST_COEF], (!early() && m_[V_AUTO_MIXER]) ? "auto" : "sends", m_[V_SENDS], m_[V_SENDS + 1],
-            m_[V_SENDS + 4], m_[V_SENDS + 5], m_[V_SENDS + 8], m_[V_SENDS + 9], m_[V_DELAY_COUNT], m_[V_SENDS + 3],
-            m_[V_SENDS + 7], m_[V_SENDS + 11], m_[V_IIR_COEFS], m_[V_IIR_COEFS + 1], m_[V_IIR_COEFS + 2],
-            m_[V_IIR_COEFS + 3]);
+             "DSP: JAudio voice %08x start: type %02x pitch %04x base %08x end %08x loop %d/%08x filter %02x "
+             "dist %04x mixer %s sends %04x:%04x %04x:%04x %04x:%04x delays %u: %04x %04x %04x iir %04x %04x %04x %04x",
+             address, m_[V_TYPE], m_[V_PITCH], r32(V_BASE), r32(V_END), m_[V_LOOP], r32(V_LOOP_START), m_[V_FILTER],
+             m_[V_DIST_COEF], (!early() && m_[V_AUTO_MIXER]) ? "auto" : "sends", m_[V_SENDS], m_[V_SENDS + 1],
+             m_[V_SENDS + 4], m_[V_SENDS + 5], m_[V_SENDS + 8], m_[V_SENDS + 9], m_[V_DELAY_COUNT], m_[V_SENDS + 3],
+             m_[V_SENDS + 7], m_[V_SENDS + 11], m_[V_IIR_COEFS], m_[V_IIR_COEFS + 1], m_[V_IIR_COEFS + 2],
+             m_[V_IIR_COEFS + 3]);
     m_[SAVED_HELD_SAMPLE] = m_[V_HELD];
     if (m_[V_PAUSED]) {
         for (int n = 0; n < kBlock; ++n) m_[VOICE_OUT + n] = m_[V_HELD];
@@ -745,8 +825,7 @@ void JaudioDsp::render_voice(u32 address, bool whole) {
         } else if (afc) {
             if (type == SOURCE_AFC_LQ || (m_[V_LOOP] && ((m_[V_LOOP_START + 1] | m_[V_END + 1]) & 0xF)))
                 afc_buffered(needed);
-            else
-                afc_aligned(needed);
+            else afc_aligned(needed);
             resample_voice();
         } else if (pcm) {
             pcm_aram(needed, type == SOURCE_PCM16_ARAM);
@@ -852,7 +931,7 @@ void JaudioDsp::afc_block_boundary() {
         m_[V_AFC_INDEX] = 0;
         return;
     }
-    if (s64(r32(V_POSITION)) - s32(end) < 0) {   // last, partial block
+    if (s64(r32(V_POSITION)) - s32(end) < 0) { // last, partial block
         decode_afc_buffered();
         m_[V_AFC_COUNT] = m_[V_REMAINING + 1];
         m_[V_AFC_INDEX] = 0;
@@ -1237,11 +1316,14 @@ void JaudioDsp::generate(u16 type) {
     case GENERATOR_PATTERN_0_MODULATED: phase = pattern(PATTERN_0, phase, pitch, true); break;
     case GENERATOR_PATTERN_2: phase = pattern(PATTERN_2, phase, pitch, false); break;
     case GENERATOR_PATTERN_3: phase = pattern(PATTERN_3, phase, pitch, false); break;
-    case 0x05: case 0x08: case 0x09: case 0x0D: case 0x0E: case 0x0F: case 0x10:
-        break;
-    default:
-        report("source type %04x not modelled", type);
-        break;
+    case 0x05:
+    case 0x08:
+    case 0x09:
+    case 0x0D:
+    case 0x0E:
+    case 0x0F:
+    case 0x10: break;
+    default: report("source type %04x not modelled", type); break;
     }
     m_[V_PHASE] = phase;
 }
@@ -1265,9 +1347,9 @@ JaudioDsp::u16 JaudioDsp::pattern(u16 table, u16 phase, u16 pitch, bool modulate
 void JaudioDsp::resample() {
     copy_words(V_RESAMPLE_HISTORY, RAW - 4, 4);
     const u16 phase = m_[V_PHASE], pitch = m_[V_PITCH];
-    const s16 last = interpolate(reinterpret_cast<const s16*>(&m_[RESAMPLE_COEFS]),
-                                 reinterpret_cast<const s16*>(&m_[RAW - 4]), phase, pitch, 0, kBlock,
-                                 reinterpret_cast<s16*>(&m_[VOICE_OUT]));
+    const s16 last =
+        interpolate(reinterpret_cast<const s16*>(&m_[RESAMPLE_COEFS]), reinterpret_cast<const s16*>(&m_[RAW - 4]),
+                    phase, pitch, 0, kBlock, reinterpret_cast<s16*>(&m_[VOICE_OUT]));
     end_resample(phase, pitch, last);
 }
 // 64-phase 4-tap interpolation; from a step of 4.0 the microcode takes the oldest tap unfiltered. raw starts with
@@ -1372,12 +1454,17 @@ bool JaudioDsp::writes_voice_out() const {
         type == SOURCE_PCM16_MRAM_DIRECT || type == SOURCE_PCM16_MRAM_RESAMPLED)
         return true;
     switch (type & 0x3F) {
-    case GENERATOR_SQUARE: case GENERATOR_SAW: case GENERATOR_SQUARE_MODULATED: case GENERATOR_PULSE:
-    case GENERATOR_PATTERN_1: case GENERATOR_CONSTANT: case GENERATOR_PATTERN_0:
-    case GENERATOR_PATTERN_0_MODULATED: case GENERATOR_PATTERN_2: case GENERATOR_PATTERN_3:
-        return true;
-    default:
-        return false;
+    case GENERATOR_SQUARE:
+    case GENERATOR_SAW:
+    case GENERATOR_SQUARE_MODULATED:
+    case GENERATOR_PULSE:
+    case GENERATOR_PATTERN_1:
+    case GENERATOR_CONSTANT:
+    case GENERATOR_PATTERN_0:
+    case GENERATOR_PATTERN_0_MODULATED:
+    case GENERATOR_PATTERN_2:
+    case GENERATOR_PATTERN_3: return true;
+    default: return false;
     }
 }
 
@@ -1411,8 +1498,8 @@ void JaudioDsp::filter_voice() {
         fir(V_FIR_COEFS, filtered_, taps, !job_);
         copy_words(filtered_ + kBlock, V_FIR_HISTORY, taps);
     }
-    if ((m_[V_FILTER] & 0x20) && !(m_[V_IIR_COEFS + 3] == 0 && m_[V_IIR_COEFS + 2] == 0 &&
-                                   m_[V_IIR_COEFS + 1] == 0 && m_[V_IIR_COEFS] == 0x7FFF)) {
+    if ((m_[V_FILTER] & 0x20) && !(m_[V_IIR_COEFS + 3] == 0 && m_[V_IIR_COEFS + 2] == 0 && m_[V_IIR_COEFS + 1] == 0 &&
+                                   m_[V_IIR_COEFS] == 0x7FFF)) {
         // y[n] = 2 * (c0 x[n-1] + c1 x[n-2] + c2 y[n-1] + c3 y[n-2]) / 65536, saturated.
         s16 c[4];
         for (int i = 0; i < 4; ++i) c[i] = rs(V_IIR_COEFS + i);

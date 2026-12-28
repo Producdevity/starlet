@@ -20,9 +20,7 @@ void OSSetCurrentContext(OSContext* context) { (void)context; }
 void OSClearContext(OSContext* context) { std::memset(context, 0, sizeof *context); }
 void OSFillFPUContext(OSContext*) {}
 
-u32 OSGetStackPointer() {
-    return static_cast<u32>(reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)));
-}
+u32 OSGetStackPointer() { return static_cast<u32>(reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0))); }
 
 static OSErrorHandler error_handlers[OS_ERROR_MAX];
 OSErrorHandler OSSetErrorHandler(OSError error, OSErrorHandler handler) {
@@ -40,7 +38,7 @@ u32 OSGetConsoleSimulatedMemSize() { return 24u << 20; }
 // Reset values.
 u32 PPCMfhid2() { return 0; }
 void PPCMthid2(u32) {}
-u32 PPCMfmsr() { return 0x8000; }  // MSR[EE]
+u32 PPCMfmsr() { return 0x8000; } // MSR[EE]
 void PPCMtmsr(u32) {}
 u32 PPCMfwpar() { return 0; }
 void PPCMtwpar(u32) {}
@@ -77,7 +75,7 @@ BOOL OSInitFont(OSFontHeader* font) {
     font->leading = 2;
     font->cellWidth = 24;
     font->cellHeight = 24;
-    font->sheetFormat = 0;  // GX_TF_I4
+    font->sheetFormat = 0; // GX_TF_I4
     font->sheetColumn = 21;
     font->sheetRow = 21;
     font->sheetWidth = 512;
@@ -112,5 +110,4 @@ char* OSGetFontWidth(const char* string, s32* width) {
     if (width) *width = 12;
     return const_cast<char*>(string);
 }
-
 }

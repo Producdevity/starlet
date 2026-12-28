@@ -22,34 +22,44 @@ constexpr std::uint32_t gamecube_magic = 0xc2339f3d, wii_magic = 0x5d1c9ea3;
 constexpr std::uint64_t boot_size = 0x440, bi2_size = 0x2000, apploader_at = 0x2440, spare_space = 64u << 20;
 
 std::string lower(std::string text) {
-    for (auto& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    for (auto& c : text)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return text;
 }
 bool ends_with(const std::string& text, const char* suffix) {
     const auto n = std::strlen(suffix);
     return text.size() >= n && text.compare(text.size() - n, n, suffix) == 0;
 }
-bool exists(const std::string& path) { struct stat info {}; return ::lstat(path.c_str(), &info) == 0; }
+bool exists(const std::string& path) {
+    struct stat info{};
+    return ::lstat(path.c_str(), &info) == 0;
+}
 void make_directory(const std::string& path) {
     if (::mkdir(path.c_str(), 0755)) throw DiscError("cannot create " + path + ": " + std::strerror(errno));
 }
 void remove_tree(const std::string& path) {
     if (!exists(path)) return;
-    const auto removed = ::nftw(path.c_str(), [](const char* name, const struct stat*, int, struct FTW*) {
-        return ::remove(name);
-    }, 16, FTW_DEPTH | FTW_PHYS);
+    const auto removed = ::nftw(
+        path.c_str(), [](const char* name, const struct stat*, int, struct FTW*) { return ::remove(name); }, 16,
+        FTW_DEPTH | FTW_PHYS);
     if (removed) throw DiscError("cannot remove " + path);
 }
 void discard(const std::string& path) noexcept {
-    try { remove_tree(path); } catch (const DiscError&) {}
+    try {
+        remove_tree(path);
+    } catch (const DiscError&) {
+    }
 }
 
 class Output {
 public:
-    explicit Output(const std::string& path) : path_(path), fd_(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644)) {
+    explicit Output(const std::string& path)
+        : path_(path), fd_(::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644)) {
         if (fd_ < 0) throw DiscError("cannot create " + path + ": " + std::strerror(errno));
     }
-    ~Output() { if (fd_ >= 0) ::close(fd_); }
+    ~Output() {
+        if (fd_ >= 0) ::close(fd_);
+    }
     Output(const Output&) = delete;
     Output& operator=(const Output&) = delete;
     void write(const void* data, std::size_t size) {
@@ -79,14 +89,18 @@ private:
 std::string describe(const std::uint8_t* header) {
     std::string id;
     for (unsigned i = 0; i < 6; ++i) id += header[i] >= 0x20 && header[i] < 0x7f ? static_cast<char>(header[i]) : '?';
-    return id + (header[6] ? " disc " + std::to_string(header[6] + 1) : std::string()) + " revision " + std::to_string(header[7]);
+    return id + (header[6] ? " disc " + std::to_string(header[6] + 1) : std::string()) + " revision " +
+           std::to_string(header[7]);
 }
 
 std::string format_list(unsigned accepted) {
     std::vector<std::string> names;
     if (accepted & formats::rvz) names.emplace_back("RVZ");
     if (accepted & formats::wia) names.emplace_back("WIA");
-    if (accepted & formats::iso) { names.emplace_back("ISO"); names.emplace_back("GCM"); }
+    if (accepted & formats::iso) {
+        names.emplace_back("ISO");
+        names.emplace_back("GCM");
+    }
     std::string text;
     for (std::size_t i = 0; i < names.size(); ++i)
         text += (i == 0 ? "" : i + 1 == names.size() ? " or " : ", ") + names[i];
@@ -99,10 +113,11 @@ struct Span {
     bool directory = false;
 };
 
-bool same_as_reference(GameVolume& volume, const Span& span, const std::string& reference, std::vector<std::uint8_t>& block) {
+bool same_as_reference(GameVolume& volume, const Span& span, const std::string& reference,
+                       std::vector<std::uint8_t>& block) {
     const int fd = ::open(reference.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    struct stat info {};
+    struct stat info{};
     bool same = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && std::uint64_t(info.st_size) == span.size;
     std::vector<std::uint8_t> other(block.size());
     for (std::uint64_t at = 0; same && at < span.size;) {
@@ -122,7 +137,6 @@ bool same_as_reference(GameVolume& volume, const Span& span, const std::string& 
     return same;
 }
 
-
 SupportedDisc check_disc(DiscImage& image, const Game& game, std::uint64_t& dol_size) {
     std::uint8_t header[0x20];
     if (image.size() < sizeof header) throw DiscError("not a GameCube or Wii disc image");
@@ -131,13 +145,15 @@ SupportedDisc check_disc(DiscImage& image, const Game& game, std::uint64_t& dol_
         throw DiscError("not a GameCube or Wii disc image");
     const auto found = describe(header);
     const auto disc = std::find_if(game.discs.begin(), game.discs.end(), [&](const SupportedDisc& d) {
-        return d.id.size() == 6 && !std::memcmp(header, d.id.data(), 6) && header[6] == d.disc && header[7] == d.revision;
+        return d.id.size() == 6 && !std::memcmp(header, d.id.data(), 6) && header[6] == d.disc &&
+               header[7] == d.revision;
     });
     if (disc == game.discs.end()) throw DiscError("this is not " + game.title + ": found " + found);
     GameVolume volume(image);
     const auto dol = volume.main_dol();
     const auto digest = sha1_hex(dol.data(), dol.size());
-    if (digest != disc->dol_sha1) throw DiscError("main.dol of " + found + " is not a supported release (SHA-1 " + digest + ")");
+    if (digest != disc->dol_sha1)
+        throw DiscError("main.dol of " + found + " is not a supported release (SHA-1 " + digest + ")");
     dol_size = dol.size();
     return *disc;
 }
@@ -150,9 +166,11 @@ Manifest parse_manifest(const std::string& text) {
     while (std::getline(lines, line)) {
         if (line.empty()) continue;
         if (line.size() < 43 || line[40] != ' ' || line[41] != ' ' ||
-            !std::all_of(line.begin(), line.begin() + 40, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
+            !std::all_of(line.begin(), line.begin() + 40,
+                         [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
             throw DiscError("damaged file manifest");
-        if (!manifest.emplace(line.substr(42), line.substr(0, 40)).second) throw DiscError("duplicate file manifest entry");
+        if (!manifest.emplace(line.substr(42), line.substr(0, 40)).second)
+            throw DiscError("duplicate file manifest entry");
     }
     return manifest;
 }
@@ -167,15 +185,18 @@ std::vector<std::string> find_disc_images(const std::string& directory, unsigned
         const std::string name = entry->d_name;
         if (name.empty() || name[0] == '.' || name == "README.txt") continue;
         const auto path = directory + "/" + name;
-        struct stat info {};
+        struct stat info{};
         if (::stat(path.c_str(), &info)) continue;
         const auto key = lower(name);
-        const bool rvz = ends_with(key, ".rvz"), wia = ends_with(key, ".wia"), iso = ends_with(key, ".iso") || ends_with(key, ".gcm");
+        const bool rvz = ends_with(key, ".rvz"), wia = ends_with(key, ".wia"),
+                   iso = ends_with(key, ".iso") || ends_with(key, ".gcm");
         if (S_ISDIR(info.st_mode)) unknown.push_back(name + "/");
         else if (!S_ISREG(info.st_mode)) continue;
-        else if (std::any_of(std::begin(unsupported), std::end(unsupported), [&](const char* s) { return ends_with(key, s); }))
+        else if (std::any_of(std::begin(unsupported), std::end(unsupported),
+                             [&](const char* s) { return ends_with(key, s); }))
             other.push_back(name);
-        else if ((rvz && accepted & formats::rvz) || (wia && accepted & formats::wia) || (iso && accepted & formats::iso))
+        else if ((rvz && accepted & formats::rvz) || (wia && accepted & formats::wia) ||
+                 (iso && accepted & formats::iso))
             supported.push_back(path);
         else if (rvz || wia || iso) other.push_back(name);
         else unknown.push_back(name);
@@ -184,10 +205,12 @@ std::vector<std::string> find_disc_images(const std::string& directory, unsigned
     std::sort(other.begin(), other.end());
     std::sort(unknown.begin(), unknown.end());
     const auto list = format_list(accepted);
-    if (supported.empty() && !other.empty()) throw DiscError(other.front() + ": only " + list + " disc images are supported");
+    if (supported.empty() && !other.empty())
+        throw DiscError(other.front() + ": only " + list + " disc images are supported");
     if (supported.empty())
         throw DiscError("copy your " + title + " disc image (" + list + ") to " + directory +
-                        (unknown.empty() ? std::string(", then launch the game again") : "; " + unknown.front() + " is not a disc image"));
+                        (unknown.empty() ? std::string(", then launch the game again")
+                                         : "; " + unknown.front() + " is not a disc image"));
     std::sort(supported.begin(), supported.end());
     return supported;
 }
@@ -224,8 +247,10 @@ Extracted extract(DiscImage& image, const std::string& work, const Game& game, c
         if (size > 4u << 20) throw DiscError("damaged apploader");
         spans.push_back({"sys/apploader.img", apploader_at, size});
     }
-    if (system & sys_files::fst) spans.push_back({"sys/fst.bin", std::uint64_t{be32(boot.data() + 0x424)} << shift, fst.size()});
-    if (system & sys_files::dol) spans.push_back({"sys/main.dol", std::uint64_t{be32(boot.data() + 0x420)} << shift, dol_size});
+    if (system & sys_files::fst)
+        spans.push_back({"sys/fst.bin", std::uint64_t{be32(boot.data() + 0x424)} << shift, fst.size()});
+    if (system & sys_files::dol)
+        spans.push_back({"sys/main.dol", std::uint64_t{be32(boot.data() + 0x420)} << shift, dol_size});
     for (std::uint32_t i = 1; i < table.size(); ++i) {
         const auto& entry = table.entry(i);
         spans.push_back({"files" + table.host_path(i), entry.offset, entry.length, entry.directory});
@@ -238,8 +263,11 @@ Extracted extract(DiscImage& image, const std::string& work, const Game& game, c
         total += span.size;
     }
     const auto slash = work.find_last_of('/');
-    struct statvfs space {};
-    if (::statvfs(slash == std::string::npos ? "." : slash == 0 ? "/" : work.substr(0, slash).c_str(), &space) == 0 &&
+    struct statvfs space{};
+    if (::statvfs(slash == std::string::npos ? "."
+                  : slash == 0               ? "/"
+                                             : work.substr(0, slash).c_str(),
+                  &space) == 0 &&
         std::uint64_t{space.f_bavail} * space.f_frsize < total + spare_space)
         throw DiscError("not enough free space: " + std::to_string((total + spare_space) >> 20) + " MiB needed");
 
@@ -305,8 +333,9 @@ bool is_prepared(const std::string& port, const Game& game) {
     text << in.rdbuf();
     std::string all;
     for (const auto& disc : game.discs) all += prepared_marker(game, disc);
-    return text.str() == all || std::any_of(game.discs.begin(), game.discs.end(),
-                                            [&](const SupportedDisc& disc) { return text.str() == prepared_marker(game, disc); });
+    return text.str() == all || std::any_of(game.discs.begin(), game.discs.end(), [&](const SupportedDisc& disc) {
+               return text.str() == prepared_marker(game, disc);
+           });
 }
 
 Extracted install(DiscImage& image, const std::string& port, const Game& game, const SetupOptions& options) {
@@ -353,7 +382,8 @@ std::vector<Extracted> install_discs(const std::vector<DiscImage*>& images, cons
     for (auto* image : images) {
         const auto disc = identify_disc(*image, game);
         for (const auto& other : found)
-            if (other.first.disc == disc.disc) throw DiscError("two images of disc " + std::to_string(disc.disc + 1) + " of " + game.title);
+            if (other.first.disc == disc.disc)
+                throw DiscError("two images of disc " + std::to_string(disc.disc + 1) + " of " + game.title);
         found.emplace_back(disc, image);
     }
     for (const auto& disc : game.discs) {
@@ -386,7 +416,8 @@ std::vector<Extracted> install_discs(const std::vector<DiscImage*>& images, cons
         const auto target = port + "/gamedata", old = port + "/.setup-old-gamedata";
         remove_tree(old);
         const bool replacing = exists(target);
-        if (replacing && ::rename(target.c_str(), old.c_str())) throw DiscError("cannot replace " + target + ": " + std::strerror(errno));
+        if (replacing && ::rename(target.c_str(), old.c_str()))
+            throw DiscError("cannot replace " + target + ": " + std::strerror(errno));
         if (::rename((work + "/gamedata").c_str(), target.c_str())) {
             const auto error = errno;
             if (replacing) ::rename(old.c_str(), target.c_str());

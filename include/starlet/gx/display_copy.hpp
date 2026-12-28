@@ -21,15 +21,15 @@ struct FramebufferView {
     unsigned width = 0, height = 0;
     std::size_t stride = 0;
 };
-DisplayCopy plan_display_copy(const State &, DisplayCopyRegisters, bool clear);
-std::size_t display_copy_bytes(const DisplayCopy &);
-void validate_framebuffer(const FramebufferView &);
+DisplayCopy plan_display_copy(const State&, DisplayCopyRegisters, bool clear);
+std::size_t display_copy_bytes(const DisplayCopy&);
+void validate_framebuffer(const FramebufferView&);
 // rgba: EFB rows, bottom row first. The returned XFB starts at the top row.
-std::vector<std::uint8_t> copy_display_reference(const DisplayCopy &, ByteView rgba);
-std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView &);
+std::vector<std::uint8_t> copy_display_reference(const DisplayCopy&, ByteView rgba);
+std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView&);
 class DisplayCopyBackend {
-  public:
+public:
     virtual ~DisplayCopyBackend() = default;
-    virtual void copy_display(const DisplayCopy &, std::uint8_t *destination, std::size_t capacity) = 0;
+    virtual void copy_display(const DisplayCopy&, std::uint8_t* destination, std::size_t capacity) = 0;
 };
 } // namespace starlet::gx

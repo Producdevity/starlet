@@ -202,7 +202,7 @@ int guest_main() {
     GXDrawDone();
     live = renderer.live_peeks;
     renderer.hold = true;
-    token(1);  // the GPU thread waits in this token until released
+    token(1); // the GPU thread waits in this token until released
     GXFlush();
     const u32 late0 = peek_z(105, 205);
     const u32 late0b = peek_z(100, 200);
@@ -213,7 +213,8 @@ int guest_main() {
     require(renderer.live_peeks == live, "late answers do not read the live EFB");
     GXDrawDone();
     const gx::EfbRegion r = renderer.last_region();
-    require(!r.empty() && r.contains(300, 50) && !r.contains(300 + 40, 50), "a repeated group's snapshot covers its pixels with a margin");
+    require(!r.empty() && r.contains(300, 50) && !r.contains(300 + 40, 50),
+            "a repeated group's snapshot covers its pixels with a margin");
     require(renderer.exact == 4, "every group occurrence takes a snapshot for the next frame");
     VIFlush();
 
@@ -247,7 +248,8 @@ int guest_main() {
     const u32 after_poke = peek_z(100, 200);
     require(renderer.live_peeks == live + 1 && after_poke != before_poke, "peeks after a CPU write read the live EFB");
     token(1);
-    require(peek_z(100, 200) == after_poke + 1 && renderer.live_peeks == live + 2, "the whole frame after the write is exact");
+    require(peek_z(100, 200) == after_poke + 1 && renderer.live_peeks == live + 2,
+            "the whole frame after the write is exact");
     VIFlush();
 
     token(1);
@@ -272,7 +274,8 @@ int guest_main() {
     token(0x10);
     GXDrawDone();
     const u32 frame1 = peeked.back();
-    require(renderer.taken > taken && frame1 == current_efb() - 2, "a token seen for the first time reads its own snapshot");
+    require(renderer.taken > taken && frame1 == current_efb() - 2,
+            "a token seen for the first time reads its own snapshot");
     display_copy();
     renderer.ready_at_once = false;
     const int forced = renderer.forced_waits;
@@ -280,7 +283,8 @@ int guest_main() {
     token(0x10);
     token(1);
     GXDrawDone();
-    require(peeked.back() == frame1 && renderer.forced_waits == forced, "the next frame's token reads the previous frame's snapshot");
+    require(peeked.back() == frame1 && renderer.forced_waits == forced,
+            "the next frame's token reads the previous frame's snapshot");
     renderer.ready_at_once = true;
     display_copy();
     gx_fifo::note_efb_poke();
@@ -313,7 +317,8 @@ int guest_main() {
     const u32 first = picture(2);
     gx_fifo::end_picture();
     live = renderer.live_peeks;
-    require(picture(3) == first && renderer.live_peeks == live, "with end_picture the number of flushes does not matter");
+    require(picture(3) == first && renderer.live_peeks == live,
+            "with end_picture the number of flushes does not matter");
     gx_fifo::end_picture();
     gx_fifo::end_picture();
     GXDrawDone();

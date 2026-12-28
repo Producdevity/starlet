@@ -69,7 +69,8 @@ void ring_wrap() {
         fill(in, size, written);
         if (ring.write(in.data(), size)) written += std::uint32_t(size);
         const std::size_t got = ring.read(out.data(), 1 + round * 53 % 47);
-        require(follows(out.data(), got, read), "frames keep their order and values across the store's end and the counters' wrap");
+        require(follows(out.data(), got, read),
+                "frames keep their order and values across the store's end and the counters' wrap");
         read += std::uint32_t(got);
         require(ring.level() == written - read && ring.level() <= 100, "the level after the wrap");
     }
@@ -146,7 +147,8 @@ void push(bool with_device) {
     require(full.peak == peak && full.nonzero_samples == nonzero, "peak and audible samples of the kept frames");
     require(full.underruns == 0, "no underrun while the producer keeps up: " + std::to_string(full.underruns));
     const double played = double(kept - output.queued()) / rate;
-    require(std::abs(played - 0.8) < 0.012, "the device consumes at its rate: " + std::to_string(played) + " s in 0.8 s");
+    require(std::abs(played - 0.8) < 0.012,
+            "the device consumes at its rate: " + std::to_string(played) + " s in 0.8 s");
 
     fake::advance(milliseconds(300), threads);
     const AudioStats dry = output.stats();
@@ -185,7 +187,7 @@ void pull(bool with_device, unsigned pull_ms) {
     constexpr unsigned rate = 32028;
     output.open_pull(rate, pull_slices, &counter, pull_ms);
     require(output.stats().device == with_device, "pull opens with the expected device");
-    fake::advance(milliseconds(0), threads);  // The queued start.
+    fake::advance(milliseconds(0), threads); // The queued start.
     counter.most_together = 0;
     fake::advance(milliseconds(1000), threads);
     require(counter.most_together == 1, "one pull at a time");
@@ -240,12 +242,14 @@ void push_level() {
     std::vector<std::int16_t> block;
     fill(block, 240, 0);
     require(output.queued() == 0, "an empty queue");
-    require(output.write(block.data(), 240) && output.write(block.data(), 240) && output.queued() == 480, "the frames written so far");
+    require(output.write(block.data(), 240) && output.write(block.data(), 240) && output.queued() == 480,
+            "the frames written so far");
 }
 
 std::string temporary(const char* name) {
     const char* const directory = std::getenv("TMPDIR");
-    return std::string(directory ? directory : "/tmp") + "/starlet-audio-" + name + "-" + std::to_string(getpid()) + ".wav";
+    return std::string(directory ? directory : "/tmp") + "/starlet-audio-" + name + "-" + std::to_string(getpid()) +
+           ".wav";
 }
 
 void probe_dump() {
@@ -274,7 +278,8 @@ void probe_dump() {
     const std::size_t size = std::fread(bytes.data(), 1, bytes.size(), file);
     std::fclose(file);
     std::remove(path.c_str());
-    require(size > 44 && std::memcmp(bytes.data(), "RIFF", 4) == 0 && std::memcmp(bytes.data() + 36, "data", 4) == 0, "a WAV header");
+    require(size > 44 && std::memcmp(bytes.data(), "RIFF", 4) == 0 && std::memcmp(bytes.data() + 36, "data", 4) == 0,
+            "a WAV header");
     std::uint32_t data = 0, sample_rate = 0;
     std::memcpy(&data, bytes.data() + 40, 4);
     std::memcpy(&sample_rate, bytes.data() + 24, 4);

@@ -44,7 +44,7 @@ u64 byte_address(u32 address, u16 format) {
 }
 
 struct Record {
-    std::uint64_t clock = 0;  // in 32 kHz frames
+    std::uint64_t clock = 0; // in 32 kHz frames
     double seconds = 0;
     int index = 0;
     std::uint32_t flags = 0;
@@ -57,7 +57,7 @@ struct State {
     std::vector<Record> records = std::vector<Record>(record_count);
     std::size_t record_next = 0;
     std::uint64_t record_total = 0;
-    std::uint64_t frame = 0;  // 5 ms frames
+    std::uint64_t frame = 0; // 5 ms frames
     std::uint32_t last_flags[AX_MAX_VOICES] = {};
     RateLimiter severe{8, frames_per_second};
     RateLimiter info{3, frames_per_second};
@@ -91,10 +91,8 @@ std::string clip_path(const char* reason) {
     std::string base = s->directory;
     if (!base.empty() && base.back() != '/') base += '/';
     char name[64];
-    if (reason && !std::strcmp(reason, "exit"))
-        std::snprintf(name, sizeof name, "audio-clip-exit");
-    else
-        std::snprintf(name, sizeof name, "audio-clip-%08.3f", diagnostics_seconds());
+    if (reason && !std::strcmp(reason, "exit")) std::snprintf(name, sizeof name, "audio-clip-exit");
+    else std::snprintf(name, sizeof name, "audio-clip-%08.3f", diagnostics_seconds());
     return base + name;
 }
 
@@ -114,10 +112,12 @@ std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes) {
     if (byte_address(loop, format) >= memory_bytes || byte_address(end, format) >= memory_bytes ||
         byte_address(current, format) >= memory_bytes)
         flags |= address_range;
-    if (((format >> 2) & 3) == 0) {  // ADPCM
-        if (pb.adpcm.pred_scale > 0x7F || (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale > 0x7F)) flags |= adpcm_predictor;
+    if (((format >> 2) & 3) == 0) { // ADPCM
+        if (pb.adpcm.pred_scale > 0x7F || (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale > 0x7F))
+            flags |= adpcm_predictor;
         if ((pb.adpcm.pred_scale & 0xF) > 12) flags |= adpcm_scale;
-        if (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale == 0 && pb.adpcmLoop.loop_yn1 == 0 && pb.adpcmLoop.loop_yn2 == 0)
+        if (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale == 0 && pb.adpcmLoop.loop_yn1 == 0 &&
+            pb.adpcmLoop.loop_yn2 == 0)
             flags |= loop_context;
     }
     if (pb.lpf.on) flags |= lpf_on;
@@ -129,10 +129,16 @@ std::string flag_names(std::uint32_t flags) {
     static const struct {
         Anomaly flag;
         const char* name;
-    } names[] = {{ratio_zero, "ratio-zero"},        {ratio_high, "ratio-above-2"}, {src_polyphase, "polyphase-src"},
-                 {src_invalid, "src-invalid"},      {address_range, "address-outside-memory"},
-                 {adpcm_predictor, "adpcm-predictor"}, {adpcm_scale, "adpcm-scale"}, {loop_context, "loop-context-zero"},
-                 {lpf_on, "lpf-on"},                {itd_on, "itd-on"}};
+    } names[] = {{ratio_zero, "ratio-zero"},
+                 {ratio_high, "ratio-above-2"},
+                 {src_polyphase, "polyphase-src"},
+                 {src_invalid, "src-invalid"},
+                 {address_range, "address-outside-memory"},
+                 {adpcm_predictor, "adpcm-predictor"},
+                 {adpcm_scale, "adpcm-scale"},
+                 {loop_context, "loop-context-zero"},
+                 {lpf_on, "lpf-on"},
+                 {itd_on, "itd-on"}};
     std::string text;
     for (const auto& n : names)
         if (flags & n.flag) text += (text.empty() ? "" : " ") + std::string(n.name);
@@ -200,7 +206,8 @@ bool write_wav(const std::string& path, const s16* interleaved, std::size_t fram
     const std::uint64_t data_bytes = std::uint64_t(frames) * channels * 2;
     bool ok = data_bytes < 0xFFFFFFF0u - 36;
     const auto put32 = [&](std::uint32_t v) {
-        const unsigned char b[4] = {(unsigned char)v, (unsigned char)(v >> 8), (unsigned char)(v >> 16), (unsigned char)(v >> 24)};
+        const unsigned char b[4] = {(unsigned char)v, (unsigned char)(v >> 8), (unsigned char)(v >> 16),
+                                    (unsigned char)(v >> 24)};
         ok = ok && std::fwrite(b, 1, 4, file) == 4;
     };
     const auto put16 = [&](std::uint16_t v) {
@@ -277,10 +284,13 @@ void running_voice(int index, const AXPB& pb, bool started, std::size_t memory_b
     unsigned& lines = severe ? s->severe_lines : s->info_lines;
     unsigned dropped = 0;
     const bool allowed = lines < (severe ? max_severe_lines : max_info_lines) && limiter.allow(s->frame, &dropped);
-    if (dropped) log_line("", diagnostics_seconds(), "(" + std::to_string(dropped) + (severe ? " voice anomaly" : " voice note") + " lines suppressed)");
+    if (dropped)
+        log_line("", diagnostics_seconds(),
+                 "(" + std::to_string(dropped) + (severe ? " voice anomaly" : " voice note") + " lines suppressed)");
     if (!allowed) return;
     ++lines;
-    log_line(started ? "start " : "change ", diagnostics_seconds(), describe_voice(index, pb) + " [" + flag_names(flags) + "]");
+    log_line(started ? "start " : "change ", diagnostics_seconds(),
+             describe_voice(index, pb) + " [" + flag_names(flags) + "]");
     if (lines == (severe ? max_severe_lines : max_info_lines))
         log_line("", diagnostics_seconds(), "(voice lines stop here for this run)");
 }
@@ -320,8 +330,9 @@ void end_frame(const s16* main_rl, const s32* aux_a, const s32* aux_b, unsigned 
         if (s->sat_main || s->sat_a || s->sat_b || s->past_end || gaps || replays) {
             char text[240];
             std::snprintf(text, sizeof text,
-                          "1 s: saturated samples main %" PRIu64 " aux-A %" PRIu64 " aux-B %" PRIu64 ", reads past end %" PRIu64
-                          ", output gaps %" PRIu64 " (%" PRIu64 " frames), replayed blocks %" PRIu64,
+                          "1 s: saturated samples main %" PRIu64 " aux-A %" PRIu64 " aux-B %" PRIu64
+                          ", reads past end %" PRIu64 ", output gaps %" PRIu64 " (%" PRIu64
+                          " frames), replayed blocks %" PRIu64,
                           s->sat_main, s->sat_a, s->sat_b, s->past_end, gaps, gap_frames, replays);
             log_line("", diagnostics_seconds(), text);
         }
@@ -386,20 +397,28 @@ bool save_audio_clip(const char* reason) {
     std::FILE* text = std::fopen((path + ".txt").c_str(), "w");
     if (text) {
         std::fprintf(text, "audio clip, reason %s, saved at t=%.3f s\n", reason ? reason : "-", now);
-        std::fprintf(text, "wav: %zu frames at %u Hz, channels main L, main R, aux A return, aux B return (mean of L and R)\n",
-                     frames, clip_rate);
+        std::fprintf(
+            text, "wav: %zu frames at %u Hz, channels main L, main R, aux A return, aux B return (mean of L and R)\n",
+            frames, clip_rate);
         const double start = double(first_frame) / clip_rate;
-        std::fprintf(text, "window: t=%.3f to %.3f s (the wav's first sample is at t=%.3f)\n", now - double(frames) / clip_rate, now, start);
-        std::fprintf(text, "totals this run: saturated main %" PRIu64 " aux-A %" PRIu64 " aux-B %" PRIu64 ", reads past end %" PRIu64 ", voice starts %" PRIu64 "\n",
+        std::fprintf(text, "window: t=%.3f to %.3f s (the wav's first sample is at t=%.3f)\n",
+                     now - double(frames) / clip_rate, now, start);
+        std::fprintf(text,
+                     "totals this run: saturated main %" PRIu64 " aux-A %" PRIu64 " aux-B %" PRIu64
+                     ", reads past end %" PRIu64 ", voice starts %" PRIu64 "\n",
                      totals[0], totals[1], totals[2], totals[3], totals[4]);
-        std::fprintf(text, "output this run: gaps %" PRIu64 " (%" PRIu64 " frames of silence), replayed blocks %" PRIu64 "\n",
+        std::fprintf(text,
+                     "output this run: gaps %" PRIu64 " (%" PRIu64 " frames of silence), replayed blocks %" PRIu64 "\n",
                      output.gaps, output.gap_frames, output.replays);
-        std::fprintf(text, "voices started in the window: %zu (wav time = (clock - %" PRIu64 ") / %u s)\n", window.size(), first_frame, clip_rate);
+        std::fprintf(text, "voices started in the window: %zu (wav time = (clock - %" PRIu64 ") / %u s)\n",
+                     window.size(), first_frame, clip_rate);
         for (const Record& r : window) {
-            std::fprintf(text, "\nt=%.3f wav+%.3f s: %s [%s]\nAXPB words:", r.seconds, double(r.clock - std::min(r.clock, first_frame)) / clip_rate,
+            std::fprintf(text, "\nt=%.3f wav+%.3f s: %s [%s]\nAXPB words:", r.seconds,
+                         double(r.clock - std::min(r.clock, first_frame)) / clip_rate,
                          describe_voice(r.index, r.pb).c_str(), flag_names(r.flags).c_str());
             const auto* words = reinterpret_cast<const u16*>(&r.pb);
-            for (std::size_t i = 0; i < sizeof(AXPB) / 2; ++i) std::fprintf(text, "%s%04x", i % 16 ? " " : "\n  ", words[i]);
+            for (std::size_t i = 0; i < sizeof(AXPB) / 2; ++i)
+                std::fprintf(text, "%s%04x", i % 16 ? " " : "\n  ", words[i]);
             std::fputc('\n', text);
         }
         std::fclose(text);

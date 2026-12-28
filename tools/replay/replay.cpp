@@ -93,18 +93,21 @@ struct Failure {
 class Generations {
 public:
     void write(std::uint64_t address, std::uint64_t size, std::uint64_t generation) {
-        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page) pages_[page] = generation;
+        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page)
+            pages_[page] = generation;
     }
     std::uint64_t latest(std::uint64_t address, std::uint64_t size) const {
         std::uint64_t result = 1;
-        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page) result = std::max(result, pages_[page]);
+        for (auto page = address >> bits; size && page <= (address + size - 1) >> bits; ++page)
+            result = std::max(result, pages_[page]);
         return result;
     }
 
 private:
     static constexpr unsigned bits = 12;
     // Unlike a vector, uses no memory until written.
-    std::unique_ptr<std::uint64_t, decltype(&std::free)> storage_{static_cast<std::uint64_t*>(std::calloc(std::size_t{1} << (33 - bits), 8)), std::free};
+    std::unique_ptr<std::uint64_t, decltype(&std::free)> storage_{
+        static_cast<std::uint64_t*>(std::calloc(std::size_t{1} << (33 - bits), 8)), std::free};
     std::uint64_t* pages_ = storage_.get();
 };
 
@@ -129,7 +132,9 @@ public:
 
     bool failed(Space space, std::uint32_t address, std::size_t size) const {
         for (const auto& f : failures)
-            if (f.space == space && address < std::uint64_t{f.address} + f.size && f.address < std::uint64_t{address} + size) return true;
+            if (f.space == space && address < std::uint64_t{f.address} + f.size &&
+                f.address < std::uint64_t{address} + size)
+                return true;
         return false;
     }
     std::uint8_t* canonical(std::uint32_t address, std::size_t size) { return spaces[0].at(address, size); }
@@ -158,7 +163,8 @@ public:
     std::uint64_t write_epoch() override { return generations ? clock_ : 0; }
     std::uint64_t source_generation(const void*) override { return 0; }
     SourceIdentity source_identity(const void* bytes, std::size_t size) override {
-        const auto offset = reinterpret_cast<std::uintptr_t>(bytes) - reinterpret_cast<std::uintptr_t>(spaces[0].at(0, 0));
+        const auto offset =
+            reinterpret_cast<std::uintptr_t>(bytes) - reinterpret_cast<std::uintptr_t>(spaces[0].at(0, 0));
         if (!generations || offset >> 32) return {bytes, 0};
         return {bytes, written_[0].latest(offset, size)};
     }
@@ -247,7 +253,8 @@ private:
 class Replay {
 public:
     // cache: an earlier replay's program cache directory, or empty for a new one.
-    Replay(const Header& header, const Options& options, std::string cache = {}) : header_(header), options_(options), sink_(*this) {
+    Replay(const Header& header, const Options& options, std::string cache = {})
+        : header_(header), options_(options), sink_(*this) {
         memory_.generations = options_.bench != 0;
         auto limits = header_.renderer;
         limits.direct.background_programs = false;
@@ -272,15 +279,27 @@ public:
             if (options_.cold) start_builder();
             decoder_ = std::make_unique<Decoder>(memory_, sink_, header_.decoder, header_.efb);
         } catch (...) {
-            gl_.post([this] { if (renderer_) renderer_->adopt_thread(); renderer_.reset(); destroy_gl(); });
+            gl_.post([this] {
+                if (renderer_) renderer_->adopt_thread();
+                renderer_.reset();
+                destroy_gl();
+            });
             gl_.post({});
             thread_.join();
             throw;
         }
     }
     ~Replay() {
-        try { renderer_->stop_submission(); } catch (...) {}
-        gl_.call([this] { if (renderer_) renderer_->adopt_thread(); renderer_.reset(); destroy_gl(); return 0; });
+        try {
+            renderer_->stop_submission();
+        } catch (...) {
+        }
+        gl_.call([this] {
+            if (renderer_) renderer_->adopt_thread();
+            renderer_.reset();
+            destroy_gl();
+            return 0;
+        });
         gl_.post({});
         thread_.join();
     }
@@ -301,17 +320,20 @@ public:
             if (op == Op::end) break;
             dispatch(op);
         }
-        if (options_.cold) settle(); else gl_.call([] { return 0; });
+        if (options_.cold) settle();
+        else gl_.call([] { return 0; });
         const auto stats = renderer_->stats();
         rejected_programs_ = stats.direct.rejected_programs;
         if (std::getenv("STARLET_REPLAY_STATS"))
-            std::fprintf(stderr, "replay: renderer draws %llu, zero-area %llu, culled %llu, unready %llu, texture uploads %llu, resident copies %llu hits %llu composed %llu fallbacks %llu materialized %llu; passes %llu, switches avoided %llu\n",
-                         (unsigned long long)stats.direct.draws, (unsigned long long)stats.direct.zero_area,
-                         (unsigned long long)stats.direct.culled_draws, (unsigned long long)stats.direct.unready_draws,
-                         (unsigned long long)stats.direct.texture_uploads, (unsigned long long)stats.direct.resident_copies,
-                         (unsigned long long)stats.direct.resident_hits, (unsigned long long)stats.direct.resident_composed,
-                         (unsigned long long)stats.direct.resident_fallbacks, (unsigned long long)stats.direct.materialized,
-                         (unsigned long long)stats.render_passes, (unsigned long long)stats.pass_switches_avoided);
+            std::fprintf(
+                stderr,
+                "replay: renderer draws %llu, zero-area %llu, culled %llu, unready %llu, texture uploads %llu, resident copies %llu hits %llu composed %llu fallbacks %llu materialized %llu; passes %llu, switches avoided %llu\n",
+                (unsigned long long)stats.direct.draws, (unsigned long long)stats.direct.zero_area,
+                (unsigned long long)stats.direct.culled_draws, (unsigned long long)stats.direct.unready_draws,
+                (unsigned long long)stats.direct.texture_uploads, (unsigned long long)stats.direct.resident_copies,
+                (unsigned long long)stats.direct.resident_hits, (unsigned long long)stats.direct.resident_composed,
+                (unsigned long long)stats.direct.resident_fallbacks, (unsigned long long)stats.direct.materialized,
+                (unsigned long long)stats.render_passes, (unsigned long long)stats.pass_switches_avoided);
     }
     std::uint64_t rejected_programs() const { return rejected_programs_; }
     Stopwatch& stopwatch() { return stopwatch_; }
@@ -357,12 +379,14 @@ public:
             if (name.size() == 20 && name.compare(16, 4, ".bin") == 0) ++files;
         }
         if (!b.running) add("the program builder stopped running");
-        if (b.queued || b.pending) add("the builder never drained its requests: %llu queued, %llu pending", n(b.queued), n(b.pending));
+        if (b.queued || b.pending)
+            add("the builder never drained its requests: %llu queued, %llu pending", n(b.queued), n(b.pending));
         if (queue_violations_)
-            add("the request queue held requests that were not pending (%llu of %llu samples, first: %s)", n(queue_violations_), n(samples_),
-                first_violation_.c_str());
+            add("the request queue held requests that were not pending (%llu of %llu samples, first: %s)",
+                n(queue_violations_), n(samples_), first_violation_.c_str());
         if (b.failed) add("%llu builds failed", n(b.failed));
-        if (d.program_cache.rejected) add("the cache held %llu binaries the driver rejected", n(d.program_cache.rejected));
+        if (d.program_cache.rejected)
+            add("the cache held %llu binaries the driver rejected", n(d.program_cache.rejected));
         if (d.program_cache.store_failures) add("%llu binaries could not be stored", n(d.program_cache.store_failures));
         if (options_.list.empty()) {
             if (delivered && !waited) add("no draw waited for the builder, so nothing was checked");
@@ -373,29 +397,34 @@ public:
                     n(d.program_cache.stored), n(b.requested), n(d.fallback_links));
         } else {
             if (!b.planned || !b.lists_done || b.finished != b.to_build)
-                add("the program list was not finished: planned %d, %llu of %llu built", int(b.planned), n(b.finished), n(b.to_build));
+                add("the program list was not finished: planned %d, %llu of %llu built", int(b.planned), n(b.finished),
+                    n(b.to_build));
             if (b.rejected) add("%llu listed programs are unusable", n(b.rejected));
             if (b.to_build + b.rejected > b.listed || b.built > b.to_build)
-                add("list books differ: %llu listed, %llu to build, %llu rejected, %llu built", n(b.listed), n(b.to_build), n(b.rejected), n(b.built));
+                add("list books differ: %llu listed, %llu to build, %llu rejected, %llu built", n(b.listed),
+                    n(b.to_build), n(b.rejected), n(b.built));
             if (delivered && files > b.built + b.requested + d.fallback_links)
-                add("%llu cache entries, builder %llu listed and %llu requested builds, GL thread %llu links", n(files), n(b.built), n(b.requested),
-                    n(d.fallback_links));
+                add("%llu cache entries, builder %llu listed and %llu requested builds, GL thread %llu links", n(files),
+                    n(b.built), n(b.requested), n(d.fallback_links));
         }
         if (d.rejected_programs) add("the driver rejected %llu generated programs", n(d.rejected_programs));
-        info_ = "programs waited " + std::to_string(waited) + ", worker builds " + std::to_string(b.requested) + ", listed builds " +
-                std::to_string(b.built) + ", GL thread links " + std::to_string(d.fallback_links) + ", cache entries " + std::to_string(files) +
-                ", queue samples " + std::to_string(samples_);
+        info_ = "programs waited " + std::to_string(waited) + ", worker builds " + std::to_string(b.requested) +
+                ", listed builds " + std::to_string(b.built) + ", GL thread links " + std::to_string(d.fallback_links) +
+                ", cache entries " + std::to_string(files) + ", queue samples " + std::to_string(samples_);
         return problems;
     }
     const std::string& info() const { return info_; }
     std::string summary() const {
         auto n = [&](Op op) { return ops_[std::size_t(op)]; };
         char text[256];
-        std::snprintf(text, sizeof text, "%llu draws, %llu texture copies, %llu display copies, %llu clears, %llu peeks and snapshots, %llu blooms, %llu offscreen passes",
-                      (unsigned long long)(n(Op::draw_direct) + n(Op::draw)), (unsigned long long)(n(Op::copy_known) + n(Op::copy_texture)),
-                      (unsigned long long)n(Op::copy_display), (unsigned long long)(n(Op::clear_efb) + n(Op::clear)),
-                      (unsigned long long)(n(Op::peek_depth) + n(Op::peek_color) + n(Op::snapshot) + n(Op::request_depth)),
-                      (unsigned long long)n(Op::end_bloom), (unsigned long long)n(Op::begin_offscreen));
+        std::snprintf(
+            text, sizeof text,
+            "%llu draws, %llu texture copies, %llu display copies, %llu clears, %llu peeks and snapshots, %llu blooms, %llu offscreen passes",
+            (unsigned long long)(n(Op::draw_direct) + n(Op::draw)),
+            (unsigned long long)(n(Op::copy_known) + n(Op::copy_texture)), (unsigned long long)n(Op::copy_display),
+            (unsigned long long)(n(Op::clear_efb) + n(Op::clear)),
+            (unsigned long long)(n(Op::peek_depth) + n(Op::peek_color) + n(Op::snapshot) + n(Op::request_depth)),
+            (unsigned long long)n(Op::end_bloom), (unsigned long long)n(Op::begin_offscreen));
         return text;
     }
 
@@ -421,7 +450,9 @@ private:
     // The ports start the builder with the renderer, finish its program list, then call background().
     void start_builder() {
         auto b = renderer_->program_builder();
-        if (!b.running) throw ColdFailure("the program builder is not running (exact shading, no binary cache, or no shared EGL context)");
+        if (!b.running)
+            throw ColdFailure(
+                "the program builder is not running (exact shading, no binary cache, or no shared EGL context)");
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         while (!options_.list.empty() && !(b.planned && b.lists_done) && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -459,7 +490,8 @@ private:
             const auto primitive = r_.in_->u8();
             const auto count = r_.in_->u16();
             if (primitive != command.primitive || count != command.vertex_count)
-                r_.diverge("draw differs: recorded primitive " + std::to_string(primitive) + " x" + std::to_string(count));
+                r_.diverge("draw differs: recorded primitive " + std::to_string(primitive) + " x" +
+                           std::to_string(count));
             return r_.nested({&state, &command});
         }
         bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
@@ -499,7 +531,8 @@ private:
     };
 
     [[noreturn]] void diverge(const std::string& what) {
-        throw Divergence("diverged at event " + std::to_string(events_) + " (frame " + std::to_string(frames_) + "): " + what);
+        throw Divergence("diverged at event " + std::to_string(events_) + " (frame " + std::to_string(frames_) +
+                         "): " + what);
     }
     void expect(Op op) {
         const auto got = in_->op();
@@ -509,8 +542,12 @@ private:
     }
     class Timed {
     public:
-        Timed(Replay& r, Stopwatch::Phase phase) : r_(r), timed_(r.options_.bench) { if (timed_) before_ = r_.stopwatch_.enter(phase); }
-        ~Timed() { if (timed_) r_.stopwatch_.enter(before_); }
+        Timed(Replay& r, Stopwatch::Phase phase) : r_(r), timed_(r.options_.bench) {
+            if (timed_) before_ = r_.stopwatch_.enter(phase);
+        }
+        ~Timed() {
+            if (timed_) r_.stopwatch_.enter(before_);
+        }
         Timed(const Timed&) = delete;
         Timed& operator=(const Timed&) = delete;
 
@@ -540,7 +577,12 @@ private:
     void decoder_call(Op op) {
         Status status;
         switch (op) {
-        case Op::feed: { const auto b = in_->bytes(); Timed timed(*this, Stopwatch::decode); status = decoder_->feed({b.data(), b.size()}); break; }
+        case Op::feed: {
+            const auto b = in_->bytes();
+            Timed timed(*this, Stopwatch::decode);
+            status = decoder_->feed({b.data(), b.size()});
+            break;
+        }
         case Op::extend: {
             const auto b = in_->bytes();
             bool extended;
@@ -554,7 +596,10 @@ private:
             return;
         }
         case Op::finish: status = decoder_->finish(); break;
-        case Op::recover: decoder_->recover(); status = decoder_->status(); break;
+        case Op::recover:
+            decoder_->recover();
+            status = decoder_->status();
+            break;
         case Op::call_list: {
             const bool owned = in_->u8();
             const auto b = in_->bytes();
@@ -562,10 +607,16 @@ private:
             status = decoder_->call_display_list({b.data(), b.size()}, owned);
             break;
         }
-        case Op::inject: { const auto b = in_->bytes(); Timed timed(*this, Stopwatch::decode); status = decoder_->inject({b.data(), b.size()}); break; }
+        case Op::inject: {
+            const auto b = in_->bytes();
+            Timed timed(*this, Stopwatch::decode);
+            status = decoder_->inject({b.data(), b.size()});
+            break;
+        }
         case Op::texture_extent: {
             const auto a = in_->u32();
-            decoder_->set_texture_extent(std::uint8_t(a & 15), {std::uint16_t(a >> 4 & 0x3fff), std::uint16_t(a >> 18 & 0x3fff)});
+            decoder_->set_texture_extent(std::uint8_t(a & 15),
+                                         {std::uint16_t(a >> 4 & 0x3fff), std::uint16_t(a >> 18 & 0x3fff)});
             status = decoder_->status();
             break;
         }
@@ -606,14 +657,18 @@ private:
         } catch (const std::exception& e) {
             if (renderer_->failed()) throw std::runtime_error(std::string("renderer failed: ") + e.what());
             ++rejected_;
-            if (!options_.quiet && rejected_ <= 8) std::fprintf(stderr, "replay: rejected at frame %zu: %s\n", frames_, e.what());
+            if (!options_.quiet && rejected_ <= 8)
+                std::fprintf(stderr, "replay: rejected at frame %zu: %s\n", frames_, e.what());
         }
     }
 
     void dispatch(Op op) {
         auto& r = *renderer_;
         ++ops_[std::size_t(op)];
-        if (options_.cold) { ++progress.ticks; sample(); }
+        if (options_.cold) {
+            ++progress.ticks;
+            sample();
+        }
         switch (op) {
         case Op::mem: {
             const auto space = in_->u8();
@@ -647,29 +702,57 @@ private:
             break;
         }
         case Op::state: TraceAccess::load(*decoder_, *in_); break;
-        case Op::feed: case Op::extend: case Op::finish: case Op::call_list: case Op::inject: case Op::texture_extent: case Op::load_tlut:
-        case Op::recover:
-            decoder_call(op);
-            break;
-        case Op::draw_direct: case Op::draw: {
+        case Op::feed:
+        case Op::extend:
+        case Op::finish:
+        case Op::call_list:
+        case Op::inject:
+        case Op::texture_extent:
+        case Op::load_tlut:
+        case Op::recover: decoder_call(op); break;
+        case Op::draw_direct:
+        case Op::draw: {
             const auto cmpr = TextureCmprModel(in_->u8());
             if (callbacks_.empty() || !callbacks_.back().draw) diverge("draw outside a draw callback");
             const auto& c = callbacks_.back();
-            renderer_call([&] {
-                if (op == Op::draw_direct) r.draw_direct(*c.state, *c.draw, memory_, cmpr);
-                else r.draw(*c.state, *c.draw, memory_, cmpr);
-            }, Stopwatch::draw);
+            renderer_call(
+                [&] {
+                    if (op == Op::draw_direct) r.draw_direct(*c.state, *c.draw, memory_, cmpr);
+                    else r.draw(*c.state, *c.draw, memory_, cmpr);
+                },
+                Stopwatch::draw);
             break;
         }
-        case Op::clear: { std::array<std::uint8_t, 3> color; in_->raw(color.data(), 3); renderer_call([&] { r.clear(color); }); break; }
-        case Op::clear_efb: { EfbClear c; get(*in_, c); renderer_call([&] { r.clear_efb(c); }); break; }
+        case Op::clear: {
+            std::array<std::uint8_t, 3> color;
+            in_->raw(color.data(), 3);
+            renderer_call([&] { r.clear(color); });
+            break;
+        }
+        case Op::clear_efb: {
+            EfbClear c;
+            get(*in_, c);
+            renderer_call([&] { r.clear_efb(c); });
+            break;
+        }
         case Op::begin_offscreen: renderer_call([&] { r.begin_offscreen(); }); break;
         case Op::end_offscreen: renderer_call([&] { r.end_offscreen(); }); break;
         case Op::begin_bloom: renderer_call([&] { r.begin_bloom(); }); break;
-        case Op::end_bloom: { EfbBloom b; get(*in_, b); renderer_call([&] { r.end_bloom(b); }); break; }
-        case Op::fill_by_alpha: { EfbAlphaFill f; get(*in_, f); renderer_call([&] { r.fill_by_alpha(f); }); break; }
+        case Op::end_bloom: {
+            EfbBloom b;
+            get(*in_, b);
+            renderer_call([&] { r.end_bloom(b); });
+            break;
+        }
+        case Op::fill_by_alpha: {
+            EfbAlphaFill f;
+            get(*in_, f);
+            renderer_call([&] { r.fill_by_alpha(f); });
+            break;
+        }
         case Op::copy_display: {
-            DisplayCopy c; get(*in_, c);
+            DisplayCopy c;
+            get(*in_, c);
             auto* destination = pointer();
             const auto capacity = in_->u64();
             renderer_call([&] { r.copy_display(c, destination, capacity); });
@@ -677,7 +760,8 @@ private:
             break;
         }
         case Op::copy_texture: {
-            TextureCopy c; get(*in_, c);
+            TextureCopy c;
+            get(*in_, c);
             auto* destination = pointer();
             const auto capacity = in_->u64();
             renderer_call([&] { r.copy_texture(c, destination, capacity); });
@@ -685,14 +769,16 @@ private:
             break;
         }
         case Op::copy_known: {
-            TextureCopy c; get(*in_, c);
+            TextureCopy c;
+            get(*in_, c);
             auto* destination = pointer();
             const auto capacity = in_->u64();
             const auto token = in_->u32();
             std::vector<std::uint8_t> contents;
             const bool known = in_->u8();
             if (known) contents = in_->bytes();
-            renderer_call([&] { r.copy_texture_known(c, destination, capacity, token, known ? contents.data() : nullptr); });
+            renderer_call(
+                [&] { r.copy_texture_known(c, destination, capacity, token, known ? contents.data() : nullptr); });
             copied(destination, capacity);
             break;
         }
@@ -718,29 +804,41 @@ private:
             renderer_call([&] { r.release_resident(token, bytes); });
             break;
         }
-        case Op::dma_read: case Op::dma_write: {
+        case Op::dma_read:
+        case Op::dma_write: {
             auto* data = pointer();
             const auto bytes = in_->u64();
-            renderer_call([&] { if (op == Op::dma_read) r.before_dma_read(data, bytes); else r.before_dma_write(data, bytes); });
+            renderer_call([&] {
+                if (op == Op::dma_read) r.before_dma_read(data, bytes);
+                else r.before_dma_write(data, bytes);
+            });
             break;
         }
         case Op::wait_until_idle: renderer_call([&] { r.wait_until_idle(); }); break;
-        case Op::peek_depth: case Op::peek_color: {
+        case Op::peek_depth:
+        case Op::peek_color: {
             const auto x = in_->i32();
             const auto y = in_->i32();
-            renderer_call([&] { if (op == Op::peek_depth) r.peek_depth(x, y); else r.peek_color(x, y); });
+            renderer_call([&] {
+                if (op == Op::peek_depth) r.peek_depth(x, y);
+                else r.peek_color(x, y);
+            });
             break;
         }
         case Op::snapshot: {
             const bool exact = in_->u8();
-            EfbRegion region; get(*in_, region);
+            EfbRegion region;
+            get(*in_, region);
             const auto recorded = in_->i32();
             int index = -1;
             renderer_call([&] { index = exact ? r.snapshot_efb_exact(region) : r.snapshot_efb(region); });
             snapshots_[recorded] = index;
             break;
         }
-        case Op::wait_snapshot: case Op::select_snapshot: case Op::release_snapshot: case Op::retain_snapshot: {
+        case Op::wait_snapshot:
+        case Op::select_snapshot:
+        case Op::release_snapshot:
+        case Op::retain_snapshot: {
             const auto recorded = in_->i32();
             const int index = recorded < 0 ? recorded : handle(snapshots_, recorded);
             if (recorded >= 0 && index < 0) break; // A snapshot taken before the trace started.
@@ -760,15 +858,27 @@ private:
             depths_[recorded] = h;
             break;
         }
-        case Op::wait_depth: case Op::release_depth: {
+        case Op::wait_depth:
+        case Op::release_depth: {
             const int h = handle(depths_, in_->i32());
             if (h < 0) break; // A readback requested before the trace started.
-            renderer_call([&] { if (op == Op::wait_depth) r.wait_depth_readback(h); else r.release_depth_readback(h); });
+            renderer_call([&] {
+                if (op == Op::wait_depth) r.wait_depth_readback(h);
+                else r.release_depth_readback(h);
+            });
             break;
         }
-        case Op::frames_in_flight: { const auto n = in_->u32(); renderer_call([&] { r.set_frames_in_flight(n); }); break; }
-        case Op::present_into: for (int i = 0; i < 6; ++i) in_->i32(); break;
-        case Op::packet_draw: throw std::runtime_error("the trace draws captured packets (draw_batch), which a replay cannot rebuild; record the direct path");
+        case Op::frames_in_flight: {
+            const auto n = in_->u32();
+            renderer_call([&] { r.set_frames_in_flight(n); });
+            break;
+        }
+        case Op::present_into:
+            for (int i = 0; i < 6; ++i) in_->i32();
+            break;
+        case Op::packet_draw:
+            throw std::runtime_error(
+                "the trace draws captured packets (draw_batch), which a replay cannot rebuild; record the direct path");
         case Op::present_framebuffer: {
             auto* data = pointer();
             FramebufferView view;
@@ -803,7 +913,8 @@ private:
             }
             break;
         default:
-            throw std::runtime_error("trace: unknown or misplaced op " + std::to_string(int(op)) + " at event " + std::to_string(events_));
+            throw std::runtime_error("trace: unknown or misplaced op " + std::to_string(int(op)) + " at event " +
+                                     std::to_string(events_));
         }
     }
 
@@ -991,7 +1102,8 @@ void start_watchdog(unsigned stall) {
                 last = now;
                 since = std::chrono::steady_clock::now();
             } else if (std::chrono::steady_clock::now() - since > std::chrono::seconds(stall)) {
-                std::printf("HUNG: no progress for %u s during %s (pass %u)\n", stall, progress.phase.load(), progress.pass.load());
+                std::printf("HUNG: no progress for %u s during %s (pass %u)\n", stall, progress.phase.load(),
+                            progress.pass.load());
                 std::fflush(stdout);
                 std::_Exit(5);
             }
@@ -1009,7 +1121,9 @@ int run_cold(const Options& options) {
     Header header;
     std::unique_ptr<Replay> replay;
     const auto start = std::chrono::steady_clock::now();
-    const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+    const auto seconds = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
     std::vector<std::string> problems;
     std::vector<std::uint64_t> hashes;
     std::string info, cache;
@@ -1026,7 +1140,9 @@ int run_cold(const Options& options) {
             char m[sizeof magic];
             in.raw(m, sizeof m);
             if (std::memcmp(m, magic, sizeof m)) throw std::runtime_error("not a Starlet GX trace");
-            if (const auto v = in.u32(); v != version) throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " + std::to_string(version));
+            if (const auto v = in.u32(); v != version)
+                throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " +
+                                         std::to_string(version));
             Header read;
             get(in, read);
             if (!replay) {
@@ -1048,15 +1164,19 @@ int run_cold(const Options& options) {
             unready = stats.direct.unready_draws;
             if (passes == 1) first_skipped = skipped;
             if (!options.quiet)
-                std::fprintf(stderr, "replay: pass %u skipped %llu draws; builder %llu queued, %llu worker builds; GL thread links %llu (%.1f s)\n", passes,
-                             (unsigned long long)skipped, (unsigned long long)stats.builder.queued, (unsigned long long)stats.builder.requested,
-                             (unsigned long long)stats.direct.fallback_links, seconds());
+                std::fprintf(
+                    stderr,
+                    "replay: pass %u skipped %llu draws; builder %llu queued, %llu worker builds; GL thread links %llu (%.1f s)\n",
+                    passes, (unsigned long long)skipped, (unsigned long long)stats.builder.queued,
+                    (unsigned long long)stats.builder.requested, (unsigned long long)stats.direct.fallback_links,
+                    seconds());
             delivered = skipped == 0;
             if (!delivered && seconds() > options.limit) {
-                problems.push_back("draws still waited for their programs after " + std::to_string(passes) + " passes and " +
-                                   std::to_string(int(seconds())) + " s (draws skipped: " + std::to_string(first_skipped) + " in the first pass, " +
-                                   std::to_string(skipped) + " in the last); " +
-                                   std::to_string(stats.builder.pending) + " requests pending, " + std::to_string(stats.direct.fallback_links) +
+                problems.push_back("draws still waited for their programs after " + std::to_string(passes) +
+                                   " passes and " + std::to_string(int(seconds())) +
+                                   " s (draws skipped: " + std::to_string(first_skipped) + " in the first pass, " +
+                                   std::to_string(skipped) + " in the last); " + std::to_string(stats.builder.pending) +
+                                   " requests pending, " + std::to_string(stats.direct.fallback_links) +
                                    " GL thread links, " + std::to_string(stats.builder.requested) + " worker builds");
                 break;
             }
@@ -1090,11 +1210,14 @@ int run_cold(const Options& options) {
             std::fclose(file);
             const auto stats = replay->cold_stats();
             if (stats.direct.unready_draws)
-                problems.push_back(std::to_string(stats.direct.unready_draws) + " draws skipped their programs on the warmed cache (" +
-                                   std::to_string(stats.builder.requested) + " worker builds, " + std::to_string(stats.direct.fallback_links) + " GL thread links)");
+                problems.push_back(std::to_string(stats.direct.unready_draws) +
+                                   " draws skipped their programs on the warmed cache (" +
+                                   std::to_string(stats.builder.requested) + " worker builds, " +
+                                   std::to_string(stats.direct.fallback_links) + " GL thread links)");
             if (stats.direct.program_cache.rejected || stats.direct.rejected_programs)
-                problems.push_back("the warmed cache's binaries were rejected: " + std::to_string(stats.direct.program_cache.rejected) +
-                                   " by the cache, " + std::to_string(stats.direct.rejected_programs) + " by the driver");
+                problems.push_back("the warmed cache's binaries were rejected: " +
+                                   std::to_string(stats.direct.program_cache.rejected) + " by the cache, " +
+                                   std::to_string(stats.direct.rejected_programs) + " by the driver");
             if (!stats.direct.program_cache.hits) problems.push_back("no program was loaded from the warmed cache");
             hashes = replay->hashes();
             progress.phase = "stopping the renderer";
@@ -1109,7 +1232,8 @@ int run_cold(const Options& options) {
         for (const auto& p : problems) std::printf("FAILED: %s\n", p.c_str());
         return 6;
     }
-    for (std::size_t i = 0; i < hashes.size(); ++i) std::printf("frame %zu %016llx\n", i, (unsigned long long)hashes[i]);
+    for (std::size_t i = 0; i < hashes.size(); ++i)
+        std::printf("frame %zu %016llx\n", i, (unsigned long long)hashes[i]);
     std::printf("cold %s: %u passes, %.1f s; %s\n", options.profile.c_str(), passes, seconds(), info.c_str());
     return 0;
 }
@@ -1122,13 +1246,16 @@ int run_bench(const Options& options) {
     Header header;
     std::vector<double> decode, draw;
     for (unsigned pass = 0; pass < warmup + options.bench; ++pass) {
-        const std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(fmemopen(const_cast<std::uint8_t*>(bytes.data()), bytes.size(), "rb"), std::fclose);
+        const std::unique_ptr<std::FILE, int (*)(std::FILE*)> file(
+            fmemopen(const_cast<std::uint8_t*>(bytes.data()), bytes.size(), "rb"), std::fclose);
         if (!file) throw std::runtime_error("cannot read the trace");
         Reader in(file.get());
         char m[sizeof magic];
         in.raw(m, sizeof m);
         if (std::memcmp(m, magic, sizeof m)) throw std::runtime_error("not a Starlet GX trace");
-        if (const auto v = in.u32(); v != version) throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " + std::to_string(version));
+        if (const auto v = in.u32(); v != version)
+            throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " +
+                                     std::to_string(version));
         Header read;
         get(in, read);
         if (!replay) {
@@ -1138,7 +1265,8 @@ int run_bench(const Options& options) {
         replay->run(in);
         auto& watch = replay->stopwatch();
         const double frames = double(std::max<std::size_t>(replay->frames(), 1));
-        const double pass_decode = watch.take_ms(Stopwatch::decode) / frames, pass_draw = watch.take_ms(Stopwatch::draw) / frames;
+        const double pass_decode = watch.take_ms(Stopwatch::decode) / frames,
+                     pass_draw = watch.take_ms(Stopwatch::draw) / frames;
         if (pass < warmup) continue;
         decode.push_back(pass_decode);
         draw.push_back(pass_draw);
@@ -1151,8 +1279,8 @@ int run_bench(const Options& options) {
         std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
         return v[v.size() / 2];
     };
-    std::printf("bench %s: decode %.3f ms, draw %.3f ms, total %.3f ms per frame (%u passes)\n", header.source.c_str(), median(decode), median(draw),
-                median(decode) + median(draw), options.bench);
+    std::printf("bench %s: decode %.3f ms, draw %.3f ms, total %.3f ms per frame (%u passes)\n", header.source.c_str(),
+                median(decode), median(draw), median(decode) + median(draw), options.bench);
     return 0;
 }
 
@@ -1161,7 +1289,8 @@ int run_bench(const Options& options) {
 // Covers the renderer's links on the GL thread and the builder's workers.
 extern "C" GL_APICALL void GL_APIENTRY glLinkProgram(GLuint program) {
     static const auto real = reinterpret_cast<void (*)(GLuint)>(dlsym(RTLD_NEXT, "glLinkProgram"));
-    if (const auto ms = link_delay_ms.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    if (const auto ms = link_delay_ms.load(std::memory_order_relaxed))
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     real(program);
 }
 
@@ -1180,21 +1309,28 @@ int main(int argc, char** argv) {
         if (a == "--dump" && i + 1 < argc) options.dump = argv[++i];
         else if (a == "--quiet") options.quiet = true;
         else if (a == "--half") options.half = true;
-        else if (a == "--cold" && i + 1 < argc) { options.cold = true; options.profile = argv[++i]; }
-        else if (a == "--list" && i + 1 < argc) options.list = argv[++i];
+        else if (a == "--cold" && i + 1 < argc) {
+            options.cold = true;
+            options.profile = argv[++i];
+        } else if (a == "--list" && i + 1 < argc) options.list = argv[++i];
         else if (a == "--limit" && i + 1 < argc) options.limit = std::atof(argv[++i]);
         else if (a == "--pace" && i + 1 < argc) options.pace = unsigned(std::atoi(argv[++i]));
         else if (a == "--bench" && i + 1 < argc) options.bench = unsigned(std::max(1, std::atoi(argv[++i])));
         else if (a == "--link-delay" && i + 1 < argc) options.link_delay = unsigned(std::atoi(argv[++i]));
         else if (options.trace.empty()) options.trace = a;
-        else { std::fprintf(stderr, "replay: unexpected argument %s\n", a.c_str()); return 2; }
+        else {
+            std::fprintf(stderr, "replay: unexpected argument %s\n", a.c_str());
+            return 2;
+        }
     }
     if (options.trace.empty()) {
-        std::fprintf(stderr, "usage: starlet-replay TRACE|- [--dump DIR] [--quiet] [--half]\n"
-                             "       starlet-replay TRACE|- --cold default|waker|eager [--list PROGRAM_LIST] [--limit SECONDS] [--pace MS] [--link-delay MS] [--dump DIR]\n"
-                             "       starlet-replay TRACE|- --bench PASSES\n"
-                             "       starlet-replay --shaders [PROGRAM_LIST...]\n"
-                             "       starlet-replay --compare REFERENCE.png ACTUAL.png DIFF.png\n");
+        std::fprintf(
+            stderr,
+            "usage: starlet-replay TRACE|- [--dump DIR] [--quiet] [--half]\n"
+            "       starlet-replay TRACE|- --cold default|waker|eager [--list PROGRAM_LIST] [--limit SECONDS] [--pace MS] [--link-delay MS] [--dump DIR]\n"
+            "       starlet-replay TRACE|- --bench PASSES\n"
+            "       starlet-replay --shaders [PROGRAM_LIST...]\n"
+            "       starlet-replay --compare REFERENCE.png ACTUAL.png DIFF.png\n");
         return 2;
     }
     if (options.cold || options.bench) {
@@ -1215,7 +1351,9 @@ int main(int argc, char** argv) {
         char m[sizeof magic];
         in.raw(m, sizeof m);
         if (std::memcmp(m, magic, sizeof m)) throw std::runtime_error("not a Starlet GX trace");
-        if (const auto v = in.u32(); v != version) throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " + std::to_string(version));
+        if (const auto v = in.u32(); v != version)
+            throw std::runtime_error("trace version " + std::to_string(v) + ", replayer reads " +
+                                     std::to_string(version));
         Header header;
         get(in, header);
         std::vector<std::uint64_t> hashes;
@@ -1240,9 +1378,10 @@ int main(int argc, char** argv) {
             std::filesystem::copy_file(cache + "/programs.list", options.dump + "/programs.list",
                                        std::filesystem::copy_options::overwrite_existing, ignored);
         if (cache.rfind("/tmp/starlet-replay-", 0) == 0) std::filesystem::remove_all(cache, ignored);
-        for (std::size_t i = 0; i < hashes.size(); ++i) std::printf("frame %zu %016llx\n", i, (unsigned long long)hashes[i]);
-        std::fprintf(stderr, "replay: %zu frames, %llu rejected calls (%s)\nreplay: %s\n", hashes.size(), (unsigned long long)rejected,
-                     header.source.c_str(), summary.c_str());
+        for (std::size_t i = 0; i < hashes.size(); ++i)
+            std::printf("frame %zu %016llx\n", i, (unsigned long long)hashes[i]);
+        std::fprintf(stderr, "replay: %zu frames, %llu rejected calls (%s)\nreplay: %s\n", hashes.size(),
+                     (unsigned long long)rejected, header.source.c_str(), summary.c_str());
         if (rejected_programs) {
             std::printf("FAILED: the driver rejected %llu generated programs\n", (unsigned long long)rejected_programs);
             return 4;

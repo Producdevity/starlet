@@ -6,18 +6,18 @@
 
 namespace starlet::gx {
 namespace {
-constexpr unsigned bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
-unsigned factor(unsigned selection, bool source_term, unsigned component,
-                const std::array<unsigned,4>& source, const std::array<unsigned,4>& destination) {
+constexpr unsigned bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+unsigned factor(unsigned selection, bool source_term, unsigned component, const std::array<unsigned, 4>& source,
+                const std::array<unsigned, 4>& destination) {
     switch (selection) {
     case 0: return 0;
     case 1: return 255;
     case 2: return source_term ? destination[component] : source[component];
     case 3: return 255 - (source_term ? destination[component] : source[component]);
     case 4: return source[3];
-    case 5: return 255-source[3];
+    case 5: return 255 - source[3];
     case 6: return destination[3];
-    case 7: return 255-destination[3];
+    case 7: return 255 - destination[3];
     }
     return 0;
 }
@@ -48,85 +48,94 @@ unsigned logic(unsigned operation, unsigned source, unsigned destination) {
 }
 
 PixelCapture capture_pixel(const State& state, PixelPolicy policy) {
-    auto reject=[](PixelError code,const char* message) { return PixelCapture{{code,message},{}}; };
-    if (policy!=PixelPolicy::documented_only && policy!=PixelPolicy::candidate_v1)
-        return reject(PixelError::invalid_input,"invalid pixel arithmetic policy");
-    auto snapshot=std::shared_ptr<PixelSnapshot>(new PixelSnapshot);
-    snapshot->words_={{state.bp(0),state.bp(0x41),state.bp(0x42),state.bp(0x43)}};
-    snapshot->revision_=state.revision();
-    snapshot->efb_=state.efb();
-    snapshot->policy_=policy;
-    const auto color=snapshot->words_[1], alpha=snapshot->words_[2], pixel=snapshot->words_[3];
-    if ((snapshot->words_[0] & (1u<<9)) || (pixel&7)>1)
-        return reject(PixelError::unsupported_state,"pixel arithmetic supports only non-AA RGB8/RGBA6");
-    if ((color&~0xffffu) || (alpha&~0x1ffu) || (pixel&~0x7fu))
-        return reject(PixelError::unsupported_state,"reserved pixel bits or YUV state");
-    const bool blend=color&1, logical=color&2, subtract=color&(1u<<11);
+    auto reject = [](PixelError code, const char* message) { return PixelCapture{{code, message}, {}}; };
+    if (policy != PixelPolicy::documented_only && policy != PixelPolicy::candidate_v1)
+        return reject(PixelError::invalid_input, "invalid pixel arithmetic policy");
+    auto snapshot = std::shared_ptr<PixelSnapshot>(new PixelSnapshot);
+    snapshot->words_ = {{state.bp(0), state.bp(0x41), state.bp(0x42), state.bp(0x43)}};
+    snapshot->revision_ = state.revision();
+    snapshot->efb_ = state.efb();
+    snapshot->policy_ = policy;
+    const auto color = snapshot->words_[1], alpha = snapshot->words_[2], pixel = snapshot->words_[3];
+    if ((snapshot->words_[0] & (1u << 9)) || (pixel & 7) > 1)
+        return reject(PixelError::unsupported_state, "pixel arithmetic supports only non-AA RGB8/RGBA6");
+    if ((color & ~0xffffu) || (alpha & ~0x1ffu) || (pixel & ~0x7fu))
+        return reject(PixelError::unsupported_state, "reserved pixel bits or YUV state");
+    const bool blend = color & 1, logical = color & 2, subtract = color & (1u << 11);
     if ((logical && (blend || subtract)) || (subtract && !blend))
-        return reject(PixelError::unsupported_state,"ambiguous blend/logic/subtract combination");
-    auto& p=snapshot->plan_;
-    p.format=(pixel&7)==1 ? PixelFormat::rgba6 : PixelFormat::rgb8;
-    p.operation=logical ? PixelOperation::logic : subtract ? PixelOperation::subtract : blend ? PixelOperation::blend : PixelOperation::copy;
-    p.source_factor=(color>>8)&7;
-    p.destination_factor=(color>>5)&7;
-    p.logic_operation=(color>>12)&15;
-    p.color_write=color&8;
-    p.alpha_write=p.format==PixelFormat::rgba6 && (color&16);
-    p.dither=p.format==PixelFormat::rgba6 && (color&4);
-    p.force_alpha=alpha&256;
-    p.forced_alpha=alpha&255;
-    if (p.format==PixelFormat::rgb8 && (p.alpha_write || p.force_alpha || p.dither ||
-        (p.operation==PixelOperation::blend && (p.source_factor>=6 || p.destination_factor>=6))))
-        return reject(PixelError::unsupported_state,"RGB8 alpha-plane effects or dithering are not admitted");
-    if (p.format==PixelFormat::rgba6 && p.operation==PixelOperation::logic)
-        return reject(PixelError::unsupported_state,"RGBA6 logic width and quantization order remain unproven");
-    auto& assumptions=snapshot->assumptions_;
+        return reject(PixelError::unsupported_state, "ambiguous blend/logic/subtract combination");
+    auto& p = snapshot->plan_;
+    p.format = (pixel & 7) == 1 ? PixelFormat::rgba6 : PixelFormat::rgb8;
+    p.operation = logical    ? PixelOperation::logic
+                  : subtract ? PixelOperation::subtract
+                  : blend    ? PixelOperation::blend
+                             : PixelOperation::copy;
+    p.source_factor = (color >> 8) & 7;
+    p.destination_factor = (color >> 5) & 7;
+    p.logic_operation = (color >> 12) & 15;
+    p.color_write = color & 8;
+    p.alpha_write = p.format == PixelFormat::rgba6 && (color & 16);
+    p.dither = p.format == PixelFormat::rgba6 && (color & 4);
+    p.force_alpha = alpha & 256;
+    p.forced_alpha = alpha & 255;
+    if (p.format == PixelFormat::rgb8 &&
+        (p.alpha_write || p.force_alpha || p.dither ||
+         (p.operation == PixelOperation::blend && (p.source_factor >= 6 || p.destination_factor >= 6))))
+        return reject(PixelError::unsupported_state, "RGB8 alpha-plane effects or dithering are not admitted");
+    if (p.format == PixelFormat::rgba6 && p.operation == PixelOperation::logic)
+        return reject(PixelError::unsupported_state, "RGBA6 logic width and quantization order remain unproven");
+    auto& assumptions = snapshot->assumptions_;
     if (p.color_write || p.alpha_write) {
-        if (p.operation==PixelOperation::blend && (p.source_factor>1 || p.destination_factor>1)) assumptions|=product_ties_up;
-        if (p.operation==PixelOperation::subtract) assumptions|=subtract_saturation;
-        if (p.format==PixelFormat::rgba6) {
-            if (p.operation==PixelOperation::blend || p.operation==PixelOperation::subtract) assumptions|=destination_msb_expansion;
-            if (p.color_write && !p.dither) assumptions|=nondither_rgb_truncation;
-            if (p.alpha_write) assumptions|=alpha_truncation;
+        if (p.operation == PixelOperation::blend && (p.source_factor > 1 || p.destination_factor > 1))
+            assumptions |= product_ties_up;
+        if (p.operation == PixelOperation::subtract) assumptions |= subtract_saturation;
+        if (p.format == PixelFormat::rgba6) {
+            if (p.operation == PixelOperation::blend || p.operation == PixelOperation::subtract)
+                assumptions |= destination_msb_expansion;
+            if (p.color_write && !p.dither) assumptions |= nondither_rgb_truncation;
+            if (p.alpha_write) assumptions |= alpha_truncation;
         }
     }
-    if (assumptions && policy==PixelPolicy::documented_only)
-        return reject(PixelError::unproven_arithmetic,"pixel operation requires explicit candidate_v1 arithmetic");
-    return {{},std::move(snapshot)};
+    if (assumptions && policy == PixelPolicy::documented_only)
+        return reject(PixelError::unproven_arithmetic, "pixel operation requires explicit candidate_v1 arithmetic");
+    return {{}, std::move(snapshot)};
 }
 
-PixelResult evaluate_pixel(const PixelSnapshot& snapshot, PixelColor source, PixelColor destination,
-                           int x, int y, bool accepted) {
-    const auto& p=snapshot.plan();
-    if (x<0 || x>=EfbLayout::width || y<0 || y>=snapshot.efb().height)
-        return {{PixelError::invalid_input,"pixel coordinate outside the EFB frame"},{}};
-    if ((p.format==PixelFormat::rgba6 && std::any_of(destination.begin(),destination.end(),[](unsigned v){return v>63;})) ||
-        (p.format==PixelFormat::rgb8 && destination[3]!=255))
-        return {{PixelError::invalid_input,"destination does not use canonical EFB codes"},{}};
-    PixelResult result{{},destination};
+PixelResult evaluate_pixel(const PixelSnapshot& snapshot, PixelColor source, PixelColor destination, int x, int y,
+                           bool accepted) {
+    const auto& p = snapshot.plan();
+    if (x < 0 || x >= EfbLayout::width || y < 0 || y >= snapshot.efb().height)
+        return {{PixelError::invalid_input, "pixel coordinate outside the EFB frame"}, {}};
+    if ((p.format == PixelFormat::rgba6 &&
+         std::any_of(destination.begin(), destination.end(), [](unsigned v) { return v > 63; })) ||
+        (p.format == PixelFormat::rgb8 && destination[3] != 255))
+        return {{PixelError::invalid_input, "destination does not use canonical EFB codes"}, {}};
+    PixelResult result{{}, destination};
     if (!accepted) return result;
-    std::array<unsigned,4> s{},d{},out{};
-    for (unsigned c=0;c<4;++c) {
-        s[c]=source[c];
-        d[c]=p.format==PixelFormat::rgba6 ? (unsigned(destination[c])<<2)|(destination[c]>>4) : destination[c];
+    std::array<unsigned, 4> s{}, d{}, out{};
+    for (unsigned c = 0; c < 4; ++c) {
+        s[c] = source[c];
+        d[c] =
+            p.format == PixelFormat::rgba6 ? (unsigned(destination[c]) << 2) | (destination[c] >> 4) : destination[c];
     }
-    for (unsigned c=0;c<4;++c) {
+    for (unsigned c = 0; c < 4; ++c) {
         switch (p.operation) {
-        case PixelOperation::copy: out[c]=s[c]; break;
+        case PixelOperation::copy: out[c] = s[c]; break;
         case PixelOperation::blend:
-            out[c]=std::min(255u,product(s[c],factor(p.source_factor,true,c,s,d))+product(d[c],factor(p.destination_factor,false,c,s,d)));
+            out[c] = std::min(255u, product(s[c], factor(p.source_factor, true, c, s, d)) +
+                                        product(d[c], factor(p.destination_factor, false, c, s, d)));
             break;
-        case PixelOperation::subtract: out[c]=d[c]>s[c] ? d[c]-s[c] : 0; break;
-        case PixelOperation::logic: out[c]=logic(p.logic_operation,s[c],d[c])&255; break;
+        case PixelOperation::subtract: out[c] = d[c] > s[c] ? d[c] - s[c] : 0; break;
+        case PixelOperation::logic: out[c] = logic(p.logic_operation, s[c], d[c]) & 255; break;
         }
     }
-    if (p.force_alpha) out[3]=p.forced_alpha;
-    for (unsigned c=0;c<4;++c) {
-        if (c==3 ? !p.alpha_write : !p.color_write) continue;
-        unsigned code=out[c];
-        if (p.format==PixelFormat::rgba6)
-            code=c<3 && p.dither ? (((code-(code>>6))<<2)+bayer[y&3][x&3])>>4 : code>>2;
-        result.codes[c]=std::uint8_t(code);
+    if (p.force_alpha) out[3] = p.forced_alpha;
+    for (unsigned c = 0; c < 4; ++c) {
+        if (c == 3 ? !p.alpha_write : !p.color_write) continue;
+        unsigned code = out[c];
+        if (p.format == PixelFormat::rgba6)
+            code = c < 3 && p.dither ? (((code - (code >> 6)) << 2) + bayer[y & 3][x & 3]) >> 4 : code >> 2;
+        result.codes[c] = std::uint8_t(code);
     }
     return result;
 }

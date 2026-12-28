@@ -15,8 +15,7 @@ struct EfbClear {
     std::uint32_t depth = 0xffffff;
 };
 // tile: the 4x4 dither pattern as RGBA8 storage values, top row first.
-EfbClear plan_efb_clear(const State&, int x, int y, int width, int height,
-                       std::array<std::uint8_t, 4> color);
+EfbClear plan_efb_clear(const State&, int x, int y, int width, int height, std::array<std::uint8_t, 4> color);
 EfbClear plan_copy_clear(const State&, RasterRect);
 class EfbClearBackend {
 public:

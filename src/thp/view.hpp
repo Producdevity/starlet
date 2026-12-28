@@ -28,7 +28,8 @@ public:
     }
     std::uint32_t be32(std::size_t at) const {
         check(at, 4);
-        return std::uint32_t(data_[at]) << 24 | std::uint32_t(data_[at + 1]) << 16 | std::uint32_t(data_[at + 2]) << 8 | data_[at + 3];
+        return std::uint32_t(data_[at]) << 24 | std::uint32_t(data_[at + 1]) << 16 | std::uint32_t(data_[at + 2]) << 8 |
+               data_[at + 3];
     }
     float be_float(std::size_t at) const {
         const auto bits = be32(at);
@@ -36,6 +37,7 @@ public:
         std::memcpy(&value, &bits, sizeof value);
         return value;
     }
+
 private:
     const std::uint8_t* data_ = nullptr;
     std::size_t size_ = 0;

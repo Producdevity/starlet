@@ -8,15 +8,14 @@ namespace starlet::dsp::ax_detail {
 
 // A bus sample is signed 24-bit, its upper word first.
 template <bool Ramp>
-inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input,
-                             const std::uint16_t* volumes, std::uint16_t scalar_volume) {
+inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input, const std::uint16_t* volumes,
+                             std::uint16_t scalar_volume) {
     int32x4_t last;
     for (int i = 0; i < 32; i += 8) {
         const auto samples = vreinterpretq_s16_u16(vld1q_u16(input + i));
         const auto vols = Ramp ? vld1q_u16(volumes + i) : vdupq_n_u16(scalar_volume);
         const auto before = vld2q_u16(bus + 2 * i);
-        const auto mix_four = [](int16x4_t x, uint16x4_t v, uint16x4_t hi, uint16x4_t lo,
-                                 int32x4_t& product) {
+        const auto mix_four = [](int16x4_t x, uint16x4_t v, uint16x4_t hi, uint16x4_t lo, int32x4_t& product) {
             product = vshrq_n_s32(vmulq_s32(vmovl_s16(x), vreinterpretq_s32_u32(vmovl_u16(v))), 15);
             const auto b = vorrq_u32(vshll_n_u16(hi, 16), vmovl_u16(lo));
             const auto sum = vaddq_u32(b, vreinterpretq_u32_s32(product));
@@ -24,10 +23,10 @@ inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input,
             return uint16x4x2_t{{vreinterpret_u16_s16(vmovn_s32(high)), vmovn_u32(sum)}};
         };
         int32x4_t unused;
-        const auto l = mix_four(vget_low_s16(samples), vget_low_u16(vols),
-                                vget_low_u16(before.val[0]), vget_low_u16(before.val[1]), unused);
-        const auto h = mix_four(vget_high_s16(samples), vget_high_u16(vols),
-                                vget_high_u16(before.val[0]), vget_high_u16(before.val[1]), last);
+        const auto l = mix_four(vget_low_s16(samples), vget_low_u16(vols), vget_low_u16(before.val[0]),
+                                vget_low_u16(before.val[1]), unused);
+        const auto h = mix_four(vget_high_s16(samples), vget_high_u16(vols), vget_high_u16(before.val[0]),
+                                vget_high_u16(before.val[1]), last);
         const uint16x8x2_t after{{vcombine_u16(l.val[0], h.val[0]), vcombine_u16(l.val[1], h.val[1])}};
         vst2q_u16(bus + 2 * i, after);
     }
@@ -35,8 +34,7 @@ inline std::uint16_t mix_arm(std::uint16_t* bus, const std::uint16_t* input,
 }
 
 // vqdmulh saturates -32768 * -32768 like the accumulator's middle word read in 40-bit mode.
-inline void volume_arm(std::uint16_t* samples, std::uint16_t* scratch,
-                       std::uint16_t start, std::uint16_t step) {
+inline void volume_arm(std::uint16_t* samples, std::uint16_t* scratch, std::uint16_t start, std::uint16_t step) {
     constexpr std::uint16_t indices[] = {0, 1, 2, 3, 4, 5, 6, 7};
     auto ramp = vaddq_u16(vdupq_n_u16(start), vmulq_n_u16(vld1q_u16(indices), step));
     const auto advance = vdupq_n_u16(static_cast<std::uint16_t>(step * 8u));

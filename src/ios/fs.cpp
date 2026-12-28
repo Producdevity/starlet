@@ -52,7 +52,8 @@ std::string host_path(const std::string& nand, bool changes = false) {
     }
     std::string out = root;
     std::size_t first = 0;
-    if (parts.size() >= 4 && parts[0] == "title" && parts[1] == title_hi && parts[2] == title_lo && parts[3] == "data") {
+    if (parts.size() >= 4 && parts[0] == "title" && parts[1] == title_hi && parts[2] == title_lo &&
+        parts[3] == "data") {
         out += "/data";
         first = 4;
     } else if (!parts.empty() && parts[0] == "tmp") {
@@ -95,9 +96,13 @@ bool make_dirs(const std::string& path) {
 
 std::int32_t fs_error() {
     switch (errno) {
-    case ENOENT: case ENOTDIR: return kFsENoent;
-    case EEXIST: case ENOTEMPTY: return kFsEExist;
-    case EACCES: case EPERM: case EROFS: return kFsEAccess;
+    case ENOENT:
+    case ENOTDIR: return kFsENoent;
+    case EEXIST:
+    case ENOTEMPTY: return kFsEExist;
+    case EACCES:
+    case EPERM:
+    case EROFS: return kFsEAccess;
     default: return kFsEInval;
     }
 }
@@ -130,7 +135,7 @@ public:
         return done(static_cast<std::int32_t>(n), kFileNs);
     }
     Result seek(const Request& r) override {
-        struct stat st {};
+        struct stat st{};
         fstat(fd_, &st);
         const std::int64_t base = r.arg[1] == 0 ? 0 : r.arg[1] == 1 ? position_ : r.arg[1] == 2 ? st.st_size : -1;
         const std::int64_t to = base + static_cast<std::int32_t>(r.arg[0]);
@@ -140,7 +145,7 @@ public:
     }
     Result ioctl(const Request& r) override {
         if (r.arg[0] != kFsGetFileStats) return done(kFsEInval);
-        struct stat st {};
+        struct stat st{};
         fstat(fd_, &st);
         std::uint8_t out[8];
         const std::uint32_t v[2] = {static_cast<std::uint32_t>(st.st_size), position_};
@@ -175,7 +180,7 @@ Attr read_attr(std::uint32_t at) {
 }
 
 std::uint64_t usage(const std::string& path, std::uint32_t& inodes) {
-    struct stat st {};
+    struct stat st{};
     if (stat(path.c_str(), &st) != 0) return 0;
     ++inodes;
     if (!S_ISDIR(st.st_mode)) return (static_cast<std::uint64_t>(st.st_size) + kCluster - 1) / kCluster;
@@ -211,23 +216,30 @@ public:
         case kFsSetAttr: return done(kOk);
         case kFsGetAttr: {
             const std::string nand = nand_at(in), path = host_path(nand);
-            struct stat st {};
+            struct stat st{};
             if (path.empty()) return done(kFsEInval);
             if (stat(path.c_str(), &st) != 0) return done(kFsENoent);
             std::uint8_t b[0x4C] = {};
             const std::uint32_t owner = 0x1000;
             const std::uint16_t group = title().group;
-            b[0] = owner >> 24; b[1] = owner >> 16 & 0xFF; b[2] = owner >> 8 & 0xFF; b[3] = owner & 0xFF;
-            b[4] = group >> 8; b[5] = group & 0xFF;
+            b[0] = owner >> 24;
+            b[1] = owner >> 16 & 0xFF;
+            b[2] = owner >> 8 & 0xFF;
+            b[3] = owner & 0xFF;
+            b[4] = group >> 8;
+            b[5] = group & 0xFF;
             std::memcpy(b + 6, nand.data(), std::min<std::size_t>(nand.size(), 63));
-            b[0x46] = 3; b[0x47] = 3; b[0x48] = 3;
-            if (out_size < 0x4A || !write_guest(out, b, std::min<std::uint32_t>(out_size, sizeof b))) return done(kFsEInval);
+            b[0x46] = 3;
+            b[0x47] = 3;
+            b[0x48] = 3;
+            if (out_size < 0x4A || !write_guest(out, b, std::min<std::uint32_t>(out_size, sizeof b)))
+                return done(kFsEInval);
             return done(kOk);
         }
         case kFsDelete: {
             const std::string path = host_path(nand_at(in), true);
             if (path.empty()) return done(kFsEInval);
-            struct stat st {};
+            struct stat st{};
             if (stat(path.c_str(), &st) != 0) return done(kFsENoent, kFileNs);
             const int rc = S_ISDIR(st.st_mode) ? remove_tree(path) : unlink(path.c_str());
             return done(rc == 0 ? kOk : fs_error(), kFileNs);
@@ -247,9 +259,7 @@ public:
         }
         case kFsSetFileVerCtrl: return done(kOk);
         case kFsShutdown: return done(kOk);
-        default:
-            log("IOS: /dev/fs ioctl %x unknown\n", r.arg[0]);
-            return done(kFsEInval);
+        default: log("IOS: /dev/fs ioctl %x unknown\n", r.arg[0]); return done(kFsEInval);
         }
     }
     Result ioctlv(const Request& r) override {
@@ -281,7 +291,7 @@ public:
         case kFsGetUsage: {
             if (r.in.empty() || r.io.size() < 2) return done(kFsEInval);
             const std::string path = host_path(nand_at(r.in[0].address));
-            struct stat st {};
+            struct stat st{};
             if (path.empty()) return done(kFsEInval);
             if (stat(path.c_str(), &st) != 0) return done(kFsENoent);
             std::uint32_t inodes = 0;
@@ -290,9 +300,7 @@ public:
             put32(r.io[1], inodes);
             return done(kOk);
         }
-        default:
-            log("IOS: /dev/fs ioctlv %x unknown\n", r.arg[0]);
-            return done(kFsEInval);
+        default: log("IOS: /dev/fs ioctlv %x unknown\n", r.arg[0]); return done(kFsEInval);
         }
     }
 
@@ -302,7 +310,7 @@ private:
             while (dirent* e = readdir(d)) {
                 if (!std::strcmp(e->d_name, ".") || !std::strcmp(e->d_name, "..")) continue;
                 const std::string child = path + "/" + e->d_name;
-                struct stat st {};
+                struct stat st{};
                 if (lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(child);
                 else unlink(child.c_str());
             }
@@ -325,7 +333,7 @@ struct FileService final : Service {
             error = kFsEInval;
             return nullptr;
         }
-        struct stat st {};
+        struct stat st{};
         if (stat(path.c_str(), &st) != 0 || S_ISDIR(st.st_mode)) {
             error = S_ISDIR(st.st_mode) ? kFsEAccess : kFsENoent;
             return nullptr;
@@ -364,12 +372,12 @@ std::vector<std::uint8_t> paired_remotes() {
 
 std::vector<std::uint8_t> sysconf() {
     const std::vector<ConfItem> items = {
-        {"IPL.AR", kByte, {0}},    // 4:3
-        {"IPL.LNG", kByte, {1}},   // English
+        {"IPL.AR", kByte, {0}},  // 4:3
+        {"IPL.LNG", kByte, {1}}, // English
         {"IPL.SADR", kBigArray, std::vector<std::uint8_t>(0x1007)},
         {"IPL.PGS", kByte, {0}},
         {"IPL.E60", kByte, {1}},
-        {"IPL.SND", kByte, {1}},   // stereo
+        {"IPL.SND", kByte, {1}}, // stereo
         {"IPL.SSV", kByte, {1}},
         {"IPL.IDL", kSmallArray, {0, 0}},
         {"IPL.CD", kBool, {1}},
@@ -437,7 +445,7 @@ std::vector<std::uint8_t> setting_txt() {
 
 void ensure_file(const std::string& nand, const std::vector<std::uint8_t>& contents) {
     const std::string path = host_path(nand);
-    struct stat st {};
+    struct stat st{};
     if (stat(path.c_str(), &st) == 0) return;
     make_dirs(path.substr(0, path.rfind('/')));
     if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
@@ -455,7 +463,7 @@ void add_fs(const std::string& nand) {
     title_hi = id;
     std::snprintf(id, sizeof id, "%08x", static_cast<unsigned>(title().id));
     title_lo = id;
-    struct stat st {};
+    struct stat st{};
     if (root.empty() || stat(root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
         throw std::runtime_error("the NAND folder " + root + " does not exist");
     if (!make_dirs(root + "/data") || !make_dirs(root + "/tmp") || !make_dirs(root + "/sys"))

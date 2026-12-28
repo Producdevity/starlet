@@ -19,7 +19,8 @@ void sha1_vectors() {
     require(sha1_hex("abc", 3) == "a9993e364706816aba3e25717850c26c9cd0d89d", "SHA-1 of abc");
     Sha1 million;
     const std::string chunk(1000, 'a');
-    for (unsigned i = 0; i < 1000; ++i) million.update(chunk.data(), 7), million.update(chunk.data() + 7, chunk.size() - 7);
+    for (unsigned i = 0; i < 1000; ++i)
+        million.update(chunk.data(), 7), million.update(chunk.data() + 7, chunk.size() - 7);
     require(million.hex() == "34aa973cd4c4daa4f61eeb2bdbad27316534016f", "SHA-1 of a million a across splits");
 }
 
@@ -36,8 +37,12 @@ Bytes reference_junk(const std::uint8_t* seed, std::size_t size) {
     for (unsigned i = 0; i < 4; ++i) forward();
     Bytes out;
     for (std::size_t word = 0; out.size() < size; ++word) {
-        if (word == 521) { forward(); word = 0; }
-        for (unsigned b = 0; b < 4 && out.size() < size; ++b) out.push_back(static_cast<std::uint8_t>(buffer[word] >> (24 - 8 * b)));
+        if (word == 521) {
+            forward();
+            word = 0;
+        }
+        for (unsigned b = 0; b < 4 && out.size() < size; ++b)
+            out.push_back(static_cast<std::uint8_t>(buffer[word] >> (24 - 8 * b)));
     }
     return out;
 }
@@ -49,8 +54,10 @@ void junk_generator() {
     Bytes stream(0x8000);
     full.generate(stream.data(), 1000);
     full.generate(stream.data() + 1000, stream.size() - 1000);
-    require(stream == reference_junk(seed, stream.size()), "padding matches the spec's other formulation over a 32 KiB block");
-    for (const std::size_t at : {std::size_t{1}, std::size_t{2083}, std::size_t{2084}, std::size_t{2085}, std::size_t{0x7c01}}) {
+    require(stream == reference_junk(seed, stream.size()),
+            "padding matches the spec's other formulation over a 32 KiB block");
+    for (const std::size_t at :
+         {std::size_t{1}, std::size_t{2083}, std::size_t{2084}, std::size_t{2085}, std::size_t{0x7c01}}) {
         JunkGenerator skipped(seed);
         skipped.skip(at);
         Bytes tail(stream.size() - at);
@@ -75,13 +82,15 @@ void same_bytes(DiscImage& image, const Bytes& expected, const std::string& what
         x = x * 1103515245u + 12345u;
         const std::uint64_t offset = (x >> 4) % expected.size();
         x = x * 1103515245u + 12345u;
-        const std::size_t size = std::min<std::size_t>((x >> 8) % (i % 8 == 0 ? 0x30000 : 0x900) + 1, expected.size() - offset);
+        const std::size_t size =
+            std::min<std::size_t>((x >> 8) % (i % 8 == 0 ? 0x30000 : 0x900) + 1, expected.size() - offset);
         piece.resize(size);
         image.read(offset, piece.data(), size);
         require(std::equal(piece.begin(), piece.end(), expected.begin() + static_cast<std::ptrdiff_t>(offset)),
                 what + ": random read at " + std::to_string(offset) + "+" + std::to_string(size));
     }
-    require(failure([&] { image.read(expected.size() - 4, got.data(), 8); }) != "", what + ": a read past the end throws");
+    require(failure([&] { image.read(expected.size() - 4, got.data(), 8); }) != "",
+            what + ": a read past the end throws");
 }
 
 void gamecube_formats(const Scratch& dir) {
@@ -113,27 +122,38 @@ void gamecube_formats(const Scratch& dir) {
         image->read(0x3ff80, cross.data(), cross.size());
         require(cross == disc.span(0x3ff80, 0x100), what + ": a read across raw data entries");
         GameVolume volume(*image);
-        require(!volume.wii() && volume.shift() == 0 && volume.size() == GameCubeDisc::size, what + ": GameCube volume");
+        require(!volume.wii() && volume.shift() == 0 && volume.size() == GameCubeDisc::size,
+                what + ": GameCube volume");
         require(volume.main_dol() == disc.dol(), what + ": main.dol ends at its furthest section");
         require(volume.fst() == disc.span(GameCubeDisc::fst_at, disc.fst_size), what + ": FST");
     }
     const auto rvz = open_disc_image(dir / "small.rvz");
     auto* wia_image = dynamic_cast<WiaImage*>(rvz.get());
-    require(wia_image && wia_image->rvz() && !wia_image->wii() && wia_image->partitions().empty(), "RVZ opened by signature");
-    require(failure([&] { wia_image->data_partition(); }) == "a GameCube disc has no partitions", "GameCube has no partitions");
-    require(dynamic_cast<IsoImage*>(open_disc_image(dir / "game.iso").get()) != nullptr, "ISO opened by its magic word");
+    require(wia_image && wia_image->rvz() && !wia_image->wii() && wia_image->partitions().empty(),
+            "RVZ opened by signature");
+    require(failure([&] { wia_image->data_partition(); }) == "a GameCube disc has no partitions",
+            "GameCube has no partitions");
+    require(dynamic_cast<IsoImage*>(open_disc_image(dir / "game.iso").get()) != nullptr,
+            "ISO opened by its magic word");
 
     write_file(dir / "renamed.bin", read_file(dir / "zstd.rvz"));
-    require(dynamic_cast<WiaImage*>(open_disc_image(dir / "renamed.bin").get()) != nullptr, "signature wins over the extension");
+    require(dynamic_cast<WiaImage*>(open_disc_image(dir / "renamed.bin").get()) != nullptr,
+            "signature wins over the extension");
     write_file(dir / "notes.txt", Bytes(0x40, 'x'));
-    require(failure([&] { open_disc_image(dir / "notes.txt"); }) == "notes.txt is not a GameCube or Wii disc image", "other files named");
+    require(failure([&] { open_disc_image(dir / "notes.txt"); }) == "notes.txt is not a GameCube or Wii disc image",
+            "other files named");
     write_file(dir / "empty.rvz", {});
-    require(failure([&] { open_disc_image(dir / "empty.rvz"); }) == "not a WIA or RVZ disc image", "an empty .rvz is named");
+    require(failure([&] { open_disc_image(dir / "empty.rvz"); }) == "not a WIA or RVZ disc image",
+            "an empty .rvz is named");
     write_file(dir / "zeros.gcm", Bytes(0x100));
-    require(dynamic_cast<IsoImage*>(open_disc_image(dir / "zeros.gcm").get()) != nullptr, "an unrecognised .gcm opens as a copy");
-    require(failure([&] { GameVolume volume(*open_disc_image(dir / "zeros.gcm")); }) == "not a GameCube or Wii disc image",
+    require(dynamic_cast<IsoImage*>(open_disc_image(dir / "zeros.gcm").get()) != nullptr,
+            "an unrecognised .gcm opens as a copy");
+    require(failure([&] { GameVolume volume(*open_disc_image(dir / "zeros.gcm")); }) ==
+                "not a GameCube or Wii disc image",
             "a volume needs a disc magic word");
-    require(failure([&] { open_disc_image(dir / "missing.iso"); }).rfind("cannot open " + (dir / "missing.iso") + ": ", 0) == 0,
+    require(failure([&] {
+                open_disc_image(dir / "missing.iso");
+            }).rfind("cannot open " + (dir / "missing.iso") + ": ", 0) == 0,
             "a missing image is named");
 
     IsoImage trimmed(disc.iso(dir / "trimmed.iso", 0x2000));
@@ -187,7 +207,8 @@ void wii_formats(const Scratch& dir) {
         }
         Bytes raw(WiiDisc::data);
         image.read(0, raw.data(), raw.size());
-        require(std::equal(raw.begin(), raw.end(), disc.disc.begin()), what + ": raw disc bytes before the partition data");
+        require(std::equal(raw.begin(), raw.end(), disc.disc.begin()),
+                what + ": raw disc bytes before the partition data");
         require(failure([&] { image.read(WiiDisc::data + 0x10, raw.data(), 4); }) ==
                     "disc offset 0x70010 holds Wii partition data; read it by partition",
                 what + ": partition data is not plain disc bytes");
@@ -198,7 +219,8 @@ void wii_formats(const Scratch& dir) {
                 what + ": partition index checked");
         GameVolume volume(image);
         require(volume.wii() && volume.shift() == 2 && volume.size() == disc.part.size(), what + ": Wii volume");
-        require(volume.main_dol() == disc.dol() && volume.fst() == disc.fst(), what + ": main.dol and FST from the partition");
+        require(volume.main_dol() == disc.dol() && volume.fst() == disc.fst(),
+                what + ": main.dol and FST from the partition");
         require(open_disc_image(path)->size() == disc.disc.size(), what + ": opened by signature");
     }
     write_file(dir / "wii.iso", disc.disc);
@@ -219,7 +241,8 @@ void rejected(const Scratch& dir) {
     require(failure([&] { WiaImage(disc.wia(dir / "short.rvz", options)); }) ==
                 "disc image size fields are inconsistent (incomplete copy?)",
             "an incomplete copy is rejected");
-    const std::pair<std::uint32_t, const char*> methods[] = {{1, "PURGE"}, {2, "bzip2"}, {3, "LZMA"}, {4, "LZMA2"}, {9, "unknown (9)"}};
+    const std::pair<std::uint32_t, const char*> methods[] = {
+        {1, "PURGE"}, {2, "bzip2"}, {3, "LZMA"}, {4, "LZMA2"}, {9, "unknown (9)"}};
     for (const auto& [method, name] : methods) {
         for (const bool rvz : {false, true}) {
             options = {};
@@ -228,18 +251,20 @@ void rejected(const Scratch& dir) {
             options.compression = method;
             const auto path = disc.wia(dir / "method.img", options);
             require(failure([&] { WiaImage image(path); }) == std::string("the disc image uses ") + name +
-                                                                 " compression; convert it with Dolphin to RVZ with "
-                                                                 "Zstandard or no compression",
+                                                                  " compression; convert it with Dolphin to RVZ with "
+                                                                  "Zstandard or no compression",
                     std::string("compression ") + name + " is named with a way forward");
         }
     }
     options = {};
     options.chunk = 0x18000;
-    require(failure([&] { WiaImage(disc.wia(dir / "chunk.rvz", options)); }) == "disc image chunk size 0x18000 is not supported",
+    require(failure([&] { WiaImage(disc.wia(dir / "chunk.rvz", options)); }) ==
+                "disc image chunk size 0x18000 is not supported",
             "a chunk size that is not a power of two is rejected");
     options.rvz = false;
     options.chunk = 0x8000;
-    require(failure([&] { WiaImage(disc.wia(dir / "chunk.wia", options)); }) == "disc image chunk size 0x8000 is not supported",
+    require(failure([&] { WiaImage(disc.wia(dir / "chunk.wia", options)); }) ==
+                "disc image chunk size 0x8000 is not supported",
             "WIA needs 2 MiB chunks");
 
     options = {};
@@ -254,7 +279,8 @@ void rejected(const Scratch& dir) {
     require(failure([&] { damaged.read(0x100, out.data(), out.size()); }) == "disc image data is damaged (Zstandard)",
             "a damaged Zstandard group is reported");
     write_file(dir / "text.wia", Bytes(0x100, 'w'));
-    require(failure([&] { WiaImage image(dir / "text.wia"); }) == "not a WIA or RVZ disc image", "other data is not WIA");
+    require(failure([&] { WiaImage image(dir / "text.wia"); }) == "not a WIA or RVZ disc image",
+            "other data is not WIA");
 }
 
 void concurrent_reads(const Scratch& dir) {
@@ -275,7 +301,8 @@ void concurrent_reads(const Scratch& dir) {
                 const std::size_t size = std::min<std::size_t>(0x1000, disc.bytes.size() - offset);
                 piece.resize(size);
                 image.read(offset, piece.data(), size);
-                if (!std::equal(piece.begin(), piece.end(), disc.bytes.begin() + static_cast<std::ptrdiff_t>(offset))) ++mismatches;
+                if (!std::equal(piece.begin(), piece.end(), disc.bytes.begin() + static_cast<std::ptrdiff_t>(offset)))
+                    ++mismatches;
             }
         });
     for (auto& thread : threads) thread.join();

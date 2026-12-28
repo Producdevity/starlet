@@ -10,24 +10,24 @@ namespace starlet::dsp {
 constexpr std::uint32_t kAramBytes = 0x1000000;
 
 // By microcode_hash.
-constexpr std::uint32_t kJaudioEarlyHash = 0x64d75375;        // Luigi's Mansion (GLME01)
-constexpr std::uint32_t kAnimalCrossingHash = 0xc94d7207;     // Animal Crossing (GAFE01)
-constexpr std::uint32_t kJasystemHash = 0x9a483303;           // Super Mario Sunshine (GMSE01)
-constexpr std::uint32_t kWindWakerHash = 0xb7f560f5;          // The Wind Waker (GZLE01)
-constexpr std::uint32_t kPikmin2Hash = 0x7d3da25c;            // Pikmin 2 (GPVE01)
-constexpr std::uint32_t kTwilightPrincessHash = 0x395266e1;   // Twilight Princess (GZ2E01)
-constexpr std::uint32_t kGalaxyHash = 0x3591f8b3;             // Super Mario Galaxy (RMGE01)
-constexpr std::uint32_t kAxHash = 0x3ea5d488;                 // the SDK's AX library (Resident Evil 4, GRBE08)
-constexpr std::uint32_t kAxEarlyHash = 0x64bc6168;            // its early version, from MusyX (Mario Party 4, GMPE01)
-constexpr std::uint32_t kAxWiiHash = 0x656c0732;              // the Wii SDK's AX (New Super Mario Bros. Wii, SMNE01)
+constexpr std::uint32_t kJaudioEarlyHash = 0x64d75375;      // Luigi's Mansion (GLME01)
+constexpr std::uint32_t kAnimalCrossingHash = 0xc94d7207;   // Animal Crossing (GAFE01)
+constexpr std::uint32_t kJasystemHash = 0x9a483303;         // Super Mario Sunshine (GMSE01)
+constexpr std::uint32_t kWindWakerHash = 0xb7f560f5;        // The Wind Waker (GZLE01)
+constexpr std::uint32_t kPikmin2Hash = 0x7d3da25c;          // Pikmin 2 (GPVE01)
+constexpr std::uint32_t kTwilightPrincessHash = 0x395266e1; // Twilight Princess (GZ2E01)
+constexpr std::uint32_t kGalaxyHash = 0x3591f8b3;           // Super Mario Galaxy (RMGE01)
+constexpr std::uint32_t kAxHash = 0x3ea5d488;               // the SDK's AX library (Resident Evil 4, GRBE08)
+constexpr std::uint32_t kAxEarlyHash = 0x64bc6168;          // its early version, from MusyX (Mario Party 4, GMPE01)
+constexpr std::uint32_t kAxWiiHash = 0x656c0732;            // the Wii SDK's AX (New Super Mario Bros. Wii, SMNE01)
 
 // For a host whose main memory holds the data in another byte order.
 enum class DmaData {
-    samples,   // 16-bit
-    voice,     // a voice block or its first words
-    effects,   // the effect-line table
-    table,     // 32-bit values
-    output,    // 16-bit
+    samples, // 16-bit
+    voice,   // a voice block or its first words
+    effects, // the effect-line table
+    table,   // 32-bit values
+    output,  // 16-bit
 };
 
 // Called on the mail thread unless noted.

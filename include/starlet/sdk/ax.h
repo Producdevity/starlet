@@ -256,7 +256,8 @@ void AXInitEx(starlet::sdk::u32 outputBufferMode);
 void AXQuit();
 
 void AXFreeVoice(starlet::sdk::AXVPB* p);
-starlet::sdk::AXVPB* AXAcquireVoice(starlet::sdk::u32 priority, starlet::sdk::AXVoiceCallback callback, starlet::sdk::u32 userContext);
+starlet::sdk::AXVPB* AXAcquireVoice(starlet::sdk::u32 priority, starlet::sdk::AXVoiceCallback callback,
+                                    starlet::sdk::u32 userContext);
 void AXSetVoicePriority(starlet::sdk::AXVPB* p, starlet::sdk::u32 priority);
 
 void AXRegisterAuxACallback(starlet::sdk::AXAuxCallback callback, void* context);

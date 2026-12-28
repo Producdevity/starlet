@@ -41,10 +41,8 @@ namespace starlet::ai::platform {
 starlet::sdk::BOOL disable_interrupts() { return 1; }
 void restore_interrupts(starlet::sdk::BOOL) {}
 void raise_interrupt(void (*handler)()) {
-    if (fake_ai::immediate)
-        handler();
-    else
-        fake_ai::queued.push_back(handler);
+    if (fake_ai::immediate) handler();
+    else fake_ai::queued.push_back(handler);
 }
 void* hardware_to_native(starlet::sdk::u32 address, starlet::sdk::u32 bytes) {
     const std::uint64_t offset = std::uint64_t(address) - 0x80000000u;

@@ -12,7 +12,9 @@
 using aurora::starlet_backend::MemoryMirror;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 std::uint64_t hash(const void* data, std::size_t size) {
     std::uint64_t h = size;
@@ -100,7 +102,10 @@ void a_range_outside_the_uses_is_not_found() {
 
 void hashed_ranges_follow_every_write() {
     Memory m;
-    const auto drain = [&](std::size_t size) { m.mirror.use_array(0, &m.bytes[0], size); m.drain(); };
+    const auto drain = [&](std::size_t size) {
+        m.mirror.use_array(0, &m.bytes[0], size);
+        m.drain();
+    };
     drain(256);
     drain(256);
     drain(256);
@@ -114,7 +119,8 @@ void hashed_ranges_follow_every_write() {
     check(m.read(0, 256) && m.read(0, 256)[100] == 2, "a draw before a shorter use may read the longer one");
     m.bytes[100] = 4;
     drain(128);
-    check(m.read(0, 128)[100] == 4 && !m.read(0, 256), "a shorter use of a hashed range is compared, the rest not found");
+    check(m.read(0, 128)[100] == 4 && !m.read(0, 256),
+          "a shorter use of a hashed range is compared, the rest not found");
     m.bytes[100] = 3;
     drain(256);
     check(m.read(0, 256)[100] == 3 && m.read(0, 256)[200] == 1, "and the whole range after it");
@@ -154,7 +160,10 @@ void textures_follow_reported_writes() {
     check(m.read(0, 4096)[5] == 9, "a reported write is seen at the next drain");
     check(m.unreported() == 0, "and not counted as unreported");
     m.bytes[6] = 9;
-    for (unsigned i = 0; i < 16; ++i) { m.mirror.use_texture(0, &m.bytes[0], 4096); m.drain(); }
+    for (unsigned i = 0; i < 16; ++i) {
+        m.mirror.use_texture(0, &m.bytes[0], 4096);
+        m.drain();
+    }
     check(m.read(0, 4096)[6] == 9, "an unreported write is found within a period");
     check(m.unreported() == 1, "and counted");
     m.bytes[7] = 9;
@@ -188,7 +197,10 @@ void a_texture_used_again_is_compared() {
     Memory m;
     m.mirror.use_texture(0, &m.bytes[0], 64);
     m.drain();
-    for (unsigned i = 0; i < 16; ++i) { m.mirror.use_texture(0, &m.bytes[4096], 64); m.drain(); }
+    for (unsigned i = 0; i < 16; ++i) {
+        m.mirror.use_texture(0, &m.bytes[4096], 64);
+        m.drain();
+    }
     m.bytes[8] = 1;
     m.mirror.use_texture(0, &m.bytes[0], 64);
     m.drain();
@@ -212,7 +224,10 @@ void a_binding_outlives_its_frame() {
 
 void a_short_use_does_not_hide_a_write_to_the_rest() {
     Memory m;
-    for (unsigned i = 0; i < 3; ++i) { m.texture(0, 4096); m.drain(); }
+    for (unsigned i = 0; i < 3; ++i) {
+        m.texture(0, 4096);
+        m.drain();
+    }
     m.use_once(4096);
     m.write(3000, 1);
     m.write(10, 1);
@@ -248,7 +263,10 @@ void short_uses_alone_are_rarely_compared() {
     m.use_once(8192);
     m.write(10, 1);
     const auto compared = m.mirror.compared_bytes;
-    for (unsigned i = 0; i < 64; ++i) { m.texture(0, 1024); m.drain(); }
+    for (unsigned i = 0; i < 64; ++i) {
+        m.texture(0, 1024);
+        m.drain();
+    }
     check(m.read(0, 1024)[10] == 1, "the write is found");
     check(m.mirror.compared_bytes - compared <= 6 * 1024, "and later uses follow the reports again");
 }
@@ -322,7 +340,10 @@ void the_decoder_overlaps_the_next_comparison() {
             std::size_t offset = 0;
             auto* range = m.mirror.find(&m.bytes[0], 256, offset);
             for (unsigned i = 0; !range || i < 256; ++i)
-                if (!range || range->data[i] != static_cast<std::uint8_t>(frame)) { failed = true; break; }
+                if (!range || range->data[i] != static_cast<std::uint8_t>(frame)) {
+                    failed = true;
+                    break;
+                }
             if (range) m.mirror.set_version(*range, frame / 8);
             decoded.store(frame, std::memory_order_release);
         }

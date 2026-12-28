@@ -22,7 +22,7 @@
 namespace starlet::host {
 namespace {
 
-std::atomic<int> requester{0};  // A signal, -1 for code, 0 for none.
+std::atomic<int> requester{0}; // A signal, -1 for code, 0 for none.
 std::atomic<int> wake_fd{-1};
 static_assert(std::atomic<int>::is_always_lock_free, "the signal handler needs a lock-free flag");
 
@@ -72,12 +72,13 @@ void wait_on_pipe(int timeout_ms) {
 
 void install_quit_signals() {
     wake_read_fd();
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_handler = handle_signal;
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_RESTART;
     for (int signal : {SIGTERM, SIGINT})
-        if (sigaction(signal, &action, nullptr) != 0) throw std::runtime_error("quit: cannot install its signal handlers");
+        if (sigaction(signal, &action, nullptr) != 0)
+            throw std::runtime_error("quit: cannot install its signal handlers");
 }
 
 void request_quit() noexcept { request(-1); }

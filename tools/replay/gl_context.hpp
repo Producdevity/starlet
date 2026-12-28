@@ -10,16 +10,31 @@ class GlContext {
 public:
     bool make(int width, int height) {
         // Vendor drivers without the platform extension offer pbuffers on their default display.
-        const auto platform_display = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+        const auto platform_display =
+            reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
         if (platform_display) display_ = platform_display(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
         if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) {
             display_ = eglGetDisplay(EGL_DEFAULT_DISPLAY);
             if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) return fail("no EGL display");
         }
         eglBindAPI(EGL_OPENGL_ES_API);
-        const EGLint config_attributes[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                                            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-                                            EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE};
+        const EGLint config_attributes[] = {EGL_SURFACE_TYPE,
+                                            EGL_PBUFFER_BIT,
+                                            EGL_RENDERABLE_TYPE,
+                                            EGL_OPENGL_ES3_BIT,
+                                            EGL_RED_SIZE,
+                                            8,
+                                            EGL_GREEN_SIZE,
+                                            8,
+                                            EGL_BLUE_SIZE,
+                                            8,
+                                            EGL_ALPHA_SIZE,
+                                            8,
+                                            EGL_DEPTH_SIZE,
+                                            24,
+                                            EGL_STENCIL_SIZE,
+                                            8,
+                                            EGL_NONE};
         EGLConfig config;
         EGLint count = 0;
         if (!eglChooseConfig(display_, config_attributes, &config, 1, &count) || !count) return fail("no EGL config");
@@ -27,7 +42,8 @@ public:
         surface_ = eglCreatePbufferSurface(display_, config, surface_attributes);
         const EGLint context_attributes[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE};
         context_ = eglCreateContext(display_, config, EGL_NO_CONTEXT, context_attributes);
-        if (surface_ == EGL_NO_SURFACE || context_ == EGL_NO_CONTEXT || !eglMakeCurrent(display_, surface_, surface_, context_))
+        if (surface_ == EGL_NO_SURFACE || context_ == EGL_NO_CONTEXT ||
+            !eglMakeCurrent(display_, surface_, surface_, context_))
             return fail("cannot make a GLES 3.1 context current");
         return true;
     }

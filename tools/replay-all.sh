@@ -17,28 +17,40 @@ image=starlet-replay:bookworm
 
 update=0 twice=0 shaders=0 cold=also profiles=() only=()
 while [ $# -gt 0 ]; do
-  case "$1" in
-    --update) update=1 ;;
-    --twice) twice=1 ;;
-    --shaders) shaders=1 ;;
-    --cold) cold=only ;;
-    --no-cold) cold=off ;;
-    --profile) profiles+=("${2:?--profile needs a name}"); shift ;;
-    --only) only+=("${2:?--only needs a trace name}"); shift ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
-  esac
-  shift
+    case "$1" in
+        --update) update=1 ;;
+        --twice) twice=1 ;;
+        --shaders) shaders=1 ;;
+        --cold) cold=only ;;
+        --no-cold) cold=off ;;
+        --profile)
+            profiles+=("${2:?--profile needs a name}")
+            shift
+            ;;
+        --only)
+            only+=("${2:?--only needs a trace name}")
+            shift
+            ;;
+        *)
+            echo "unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
 done
 
-[ -d "$traces" ] || { echo "no trace directory: $traces" >&2; exit 2; }
+[ -d "$traces" ] || {
+    echo "no trace directory: $traces" >&2
+    exit 2
+}
 mkdir -p "$build" "$out"
-docker image inspect "$image" >/dev/null 2>&1 || docker build -q -t "$image" "$root/tools/replay" >/dev/null
-commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo unknown)
-git -C "$root" diff --quiet HEAD 2>/dev/null || commit="$commit-dirty"
+docker image inspect "$image" > /dev/null 2>&1 || docker build -q -t "$image" "$root/tools/replay" > /dev/null
+commit=$(git -C "$root" rev-parse --short HEAD 2> /dev/null || echo unknown)
+git -C "$root" diff --quiet HEAD 2> /dev/null || commit="$commit-dirty"
 traces_mode=ro
 [ "$update" = 1 ] && traces_mode=rw
 
 exec docker run --rm \
-  -v "$root:/starlet:ro" -v "$traces:/traces:$traces_mode" -v "$out:/out" -v "$build:/build" \
-  -e COLD_LIMIT="${STARLET_REPLAY_COLD_LIMIT:-30}" -e COLD="$cold" -e COLD_PROFILES="${profiles[*]:-}" -e UPDATE="$update" -e TWICE="$twice" -e SHADERS_ONLY="$shaders" -e COMMIT="$commit" -e ONLY="${only[*]:-}" -e OUT_HOST="$out" -e CMAKE_ARGS="${STARLET_REPLAY_CMAKE_ARGS:-}" \
-  "$image" bash /starlet/tools/replay/run-all.sh
+    -v "$root:/starlet:ro" -v "$traces:/traces:$traces_mode" -v "$out:/out" -v "$build:/build" \
+    -e COLD_LIMIT="${STARLET_REPLAY_COLD_LIMIT:-30}" -e COLD="$cold" -e COLD_PROFILES="${profiles[*]:-}" -e UPDATE="$update" -e TWICE="$twice" -e SHADERS_ONLY="$shaders" -e COMMIT="$commit" -e ONLY="${only[*]:-}" -e OUT_HOST="$out" -e CMAKE_ARGS="${STARLET_REPLAY_CMAKE_ARGS:-}" \
+    "$image" bash /starlet/tools/replay/run-all.sh

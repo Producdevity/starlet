@@ -19,8 +19,8 @@ std::string resolve() {
         const char* reason = dlerror();
         return reason ? reason : "libSDL2-2.0.so.0 does not load";
     }
-#define STARLET_SDL2_RESOLVE(name) \
-    sdl2::name = reinterpret_cast<decltype(sdl2::name)>(dlsym(library, "SDL_" #name)); \
+#define STARLET_SDL2_RESOLVE(name)                                                                                     \
+    sdl2::name = reinterpret_cast<decltype(sdl2::name)>(dlsym(library, "SDL_" #name));                                 \
     if (!sdl2::name) return "libSDL2-2.0.so.0 has no SDL_" #name;
     STARLET_SDL2_FUNCTIONS(STARLET_SDL2_RESOLVE)
 #undef STARLET_SDL2_RESOLVE

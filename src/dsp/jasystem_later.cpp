@@ -97,7 +97,7 @@ private:
             queue_.pop_front();
         }
         apply(unit);
-        return state_ != State::Voices;   // no block waits for a release
+        return state_ != State::Voices; // no block waits for a release
     }
 
     void apply(Unit& unit) {
@@ -148,9 +148,7 @@ private:
         auto arg = [&](std::size_t i) { return i < w.size() ? w[i] : 0u; };
         if (verbosity_ > 1) logf(host_, "DSP: JASystem command %08x (%zu words)", w[0], w.size());
         switch ((high >> 8) & 0x3F) {
-        case kJasystemSetup:
-            dsp_.setup(extra, arg(1), arg(2), arg(3), arg(4));
-            break;
+        case kJasystemSetup: dsp_.setup(extra, arg(1), arg(2), arg(3), arg(4)); break;
         case kJasystemRender:
             ++frames_;
             blocks_left_ = high & 0xFF;
@@ -169,8 +167,11 @@ private:
         case kCmdSampleBase:
             if (galaxy()) dsp_.set_sample_base(arg(1));
             break;
-        case 0: case 10: case 11: case 12: case 15:
-            break;
+        case 0:
+        case 10:
+        case 11:
+        case 12:
+        case 15: break;
         default:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
@@ -205,8 +206,9 @@ private:
         const auto now = std::chrono::steady_clock::now();
         if (!cost_started_) cost_since_ = now, cost_started_ = true;
         if (now - cost_since_ < std::chrono::seconds(10)) return;
-        if (frames_) logf(host_, "DSP: JASystem %.3f ms CPU per audio frame; %u frames in 10 s", cost_ns_ / 1e6 / frames_,
-                          frames_);
+        if (frames_)
+            logf(host_, "DSP: JASystem %.3f ms CPU per audio frame; %u frames in 10 s", cost_ns_ / 1e6 / frames_,
+                 frames_);
         cost_ns_ = 0;
         frames_ = 0;
         cost_since_ = now;
@@ -219,10 +221,10 @@ private:
     JaudioDsp dsp_;
     State state_ = State::Idle;
     std::deque<std::vector<std::uint32_t>> commands_;
-    std::vector<std::uint32_t> words_;   // the unit being received
+    std::vector<std::uint32_t> words_; // the unit being received
     std::uint32_t left_ = 0;
     bool release_ = false;
-    std::uint32_t voices_ = 0;   // the voice count of the last setup, on the mail thread
+    std::uint32_t voices_ = 0; // the voice count of the last setup, on the mail thread
     std::uint32_t released_ = 0, voice_ = 0, blocks_left_ = 0, block_index_ = 0;
     std::uint64_t cost_ns_ = 0;
     std::chrono::steady_clock::time_point cost_since_;

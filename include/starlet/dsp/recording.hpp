@@ -25,7 +25,15 @@ namespace starlet::dsp {
 // A step is the model's work between two CPU events (MailIn, Control, Aram). Main precedes the first CPU event
 // of its step; Check and Result close the step.
 enum class Event : std::uint8_t {
-    MailIn = 1, Control, MailOut, Interrupt, Main, Check, Result, Aram, Microcode,
+    MailIn = 1,
+    Control,
+    MailOut,
+    Interrupt,
+    Main,
+    Check,
+    Result,
+    Aram,
+    Microcode,
 };
 
 class Recorder {

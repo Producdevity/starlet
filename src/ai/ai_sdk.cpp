@@ -32,7 +32,8 @@ void AIInitDMA(u32 start_addr, u32 length) {
     void* samples = starlet::ai::platform::hardware_to_native(start_addr, length);
     if (!samples) {
         char message[128];
-        std::snprintf(message, sizeof message, "AI DMA from 0x%08x (0x%x bytes) outside the game's memory", start_addr, length);
+        std::snprintf(message, sizeof message, "AI DMA from 0x%08x (0x%x bytes) outside the game's memory", start_addr,
+                      length);
         starlet::ai::platform::panic(message);
     }
     starlet::ai::init_dma(samples, length, start_addr);
@@ -58,5 +59,4 @@ void AISetStreamVolLeft(u8 vol) { stream_volume_left = vol; }
 void AISetStreamVolRight(u8 vol) { stream_volume_right = vol; }
 u8 AIGetStreamVolLeft() { return stream_volume_left; }
 u8 AIGetStreamVolRight() { return stream_volume_right; }
-
 }

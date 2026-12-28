@@ -28,8 +28,7 @@ typedef struct StarletGxStateCache {
 extern StarletGxStateCache starlet_gx_state_cache;
 
 /* Lists and FIFO switches change registers without the SDK's setters. */
-static inline void starlet_gx_state_forget(StarletGxStateCache* cache)
-{
+static inline void starlet_gx_state_forget(StarletGxStateCache* cache) {
     if (++cache->generation == 0) {
         memset(cache->generations, 0, sizeof cache->generations);
         memset(cache->xf_generations, 0, sizeof cache->xf_generations);
@@ -41,8 +40,7 @@ static inline void starlet_gx_state_forget(StarletGxStateCache* cache)
     cache->cp_known = 0;
 }
 
-static inline int starlet_gx_bp_keep(StarletGxStateCache* cache, uint32_t word, int recording)
-{
+static inline int starlet_gx_bp_keep(StarletGxStateCache* cache, uint32_t word, int recording) {
     unsigned address = word >> 24, slot = address;
     int full, same_tev = 1;
     if (recording) return 1;
@@ -54,8 +52,9 @@ static inline int starlet_gx_bp_keep(StarletGxStateCache* cache, uint32_t word, 
     full = cache->full_mask;
     cache->full_mask = 1;
     /* Texture loads, cache operations and sync always emit. */
-    if (!(address == 0 || (address >= 6 && address <= 0x44 && address != 0x0f) || address == 0x59 ||
-          address == 0x68 || (address >= 0xc0 && address < 0xfe))) return 1;
+    if (!(address == 0 || (address >= 6 && address <= 0x44 && address != 0x0f) || address == 0x59 || address == 0x68 ||
+          (address >= 0xc0 && address < 0xfe)))
+        return 1;
     if (address >= 0xe0 && address <= 0xe7) {
         if (!full) {
             cache->generations[address] = cache->generations[256 + address - 0xe0] = 0;
@@ -75,11 +74,11 @@ static inline int starlet_gx_bp_keep(StarletGxStateCache* cache, uint32_t word, 
     return 1;
 }
 
-static inline int starlet_gx_xf_keep(StarletGxStateCache* cache, unsigned address, uint32_t word, int recording)
-{
+static inline int starlet_gx_xf_keep(StarletGxStateCache* cache, unsigned address, uint32_t word, int recording) {
     /* Matrix-index writes restore per-vertex latches even when their words repeat. */
     if (recording || !(address == 9 || (address >= 0x0e && address <= 0x12) || address == 0x3f ||
-                       (address >= 0x40 && address < 0x48) || (address >= 0x50 && address < 0x58))) return 1;
+                       (address >= 0x40 && address < 0x48) || (address >= 0x50 && address < 0x58)))
+        return 1;
     if (!cache->generation) starlet_gx_state_forget(cache);
     if (cache->xf_generations[address] == cache->generation && cache->xf_words[address] == word) return 0;
     cache->xf_words[address] = word;
@@ -87,8 +86,8 @@ static inline int starlet_gx_xf_keep(StarletGxStateCache* cache, unsigned addres
     return 1;
 }
 
-static inline void starlet_gx_cp_note(StarletGxStateCache* cache, unsigned opcode, unsigned address, uint32_t word, int recording)
-{
+static inline void starlet_gx_cp_note(StarletGxStateCache* cache, unsigned opcode, unsigned address, uint32_t word,
+                                      int recording) {
     unsigned slot;
     if (recording || opcode != 8) return;
     if (!cache->generation) starlet_gx_state_forget(cache);
@@ -100,11 +99,12 @@ static inline void starlet_gx_cp_note(StarletGxStateCache* cache, unsigned opcod
     cache->cp_known |= 1u << slot;
 }
 
-static inline int starlet_gx_cp_keep(StarletGxStateCache* cache, unsigned opcode, unsigned address, uint32_t word, int recording)
-{
-    if (recording || opcode != 8 || !(address == 0x50 || address == 0x60 ||
-        (address >= 0x70 && address <= 0x97 && (address & 15) < 8) ||
-        (address >= 0xa0 && address <= 0xbf))) return 1;
+static inline int starlet_gx_cp_keep(StarletGxStateCache* cache, unsigned opcode, unsigned address, uint32_t word,
+                                     int recording) {
+    if (recording || opcode != 8 ||
+        !(address == 0x50 || address == 0x60 || (address >= 0x70 && address <= 0x97 && (address & 15) < 8) ||
+          (address >= 0xa0 && address <= 0xbf)))
+        return 1;
     if (!cache->generation) starlet_gx_state_forget(cache);
     if (cache->cp_generations[address] == cache->generation && cache->cp_words[address] == word) return 0;
     cache->cp_words[address] = word;
@@ -113,30 +113,30 @@ static inline int starlet_gx_cp_keep(StarletGxStateCache* cache, unsigned opcode
     return 1;
 }
 
-static inline int starlet_gx_matrix_keep(StarletGxStateCache* cache, unsigned address, const void* data,
-                                         unsigned rows, unsigned columns, unsigned stride, int recording)
-{
+static inline int starlet_gx_matrix_keep(StarletGxStateCache* cache, unsigned address, const void* data, unsigned rows,
+                                         unsigned columns, unsigned stride, int recording) {
     const uint8_t* bytes = (const uint8_t*)data;
     unsigned row, column, count;
     int changed = 0;
-    if (recording || !rows || rows > 16 || !columns || columns > 16 || rows > 16 / columns || stride < columns) return 1;
+    if (recording || !rows || rows > 16 || !columns || columns > 16 || rows > 16 / columns || stride < columns)
+        return 1;
     count = rows * columns;
     if (address >= 1536 || count > 1536 - address) return 1;
     if (!cache->generation) starlet_gx_state_forget(cache);
-    for (row = 0; row < rows; ++row) for (column = 0; column < columns; ++column) {
-        uint32_t word;
-        const unsigned slot = address + row * columns + column;
-        memcpy(&word, bytes + (row * stride + column) * 4, 4);
-        changed |= cache->matrix_generations[slot] != cache->generation || cache->matrix_words[slot] != word;
-        cache->matrix_words[slot] = word;
-        cache->matrix_generations[slot] = cache->generation;
-    }
+    for (row = 0; row < rows; ++row)
+        for (column = 0; column < columns; ++column) {
+            uint32_t word;
+            const unsigned slot = address + row * columns + column;
+            memcpy(&word, bytes + (row * stride + column) * 4, 4);
+            changed |= cache->matrix_generations[slot] != cache->generation || cache->matrix_words[slot] != word;
+            cache->matrix_words[slot] = word;
+            cache->matrix_generations[slot] = cache->generation;
+        }
     return changed;
 }
 
 /* Index-only geometry lists leave BP and cached texgen registers unchanged. */
-static inline int starlet_gx_indexed_draw_list(const StarletGxStateCache* cache, const void* data, unsigned size)
-{
+static inline int starlet_gx_indexed_draw_list(const StarletGxStateCache* cache, const void* data, unsigned size) {
     const uint8_t* bytes = (const uint8_t*)data;
     uint32_t vcd_low = cache->cp_layout[0], vcd_high = cache->cp_layout[1];
     unsigned offset = 0, base_stride = 0, normal_mode = (vcd_low >> 11) & 3, i;
@@ -149,9 +149,13 @@ static inline int starlet_gx_indexed_draw_list(const StarletGxStateCache* cache,
     }
     while (offset < size) {
         unsigned opcode = bytes[offset], primitive = opcode & 0xf8, count, stride = base_stride;
-        if (!opcode) { ++offset; continue; }
-        if (primitive != 0x80 && primitive != 0x90 && primitive != 0x98 && primitive != 0xa0 &&
-            primitive != 0xa8 && primitive != 0xb0 && primitive != 0xb8) return 0;
+        if (!opcode) {
+            ++offset;
+            continue;
+        }
+        if (primitive != 0x80 && primitive != 0x90 && primitive != 0x98 && primitive != 0xa0 && primitive != 0xa8 &&
+            primitive != 0xb0 && primitive != 0xb8)
+            return 0;
         if (size - offset < 3 || ((vcd_low >> 9) & 3) < 2) return 0;
         if (normal_mode) {
             if (!(cache->cp_known & (4u << (opcode & 7)))) return 0;
@@ -177,22 +181,19 @@ void starlet_gx_big_endian_array(const void* base, unsigned long bytes);
 /* Submits the chunk, or flags list overflow, when bytes do not fit. */
 void starlet_gx_reserve(unsigned bytes);
 
-static inline void starlet_gx_u8(uint8_t value)
-{
+static inline void starlet_gx_u8(uint8_t value) {
     if (starlet_gx_stage.end - starlet_gx_stage.cur < 1) starlet_gx_reserve(1);
     *starlet_gx_stage.cur++ = value;
 }
 
-static inline void starlet_gx_u16(uint16_t value)
-{
+static inline void starlet_gx_u16(uint16_t value) {
     if (starlet_gx_stage.end - starlet_gx_stage.cur < 2) starlet_gx_reserve(2);
     starlet_gx_stage.cur[0] = (uint8_t)(value >> 8);
     starlet_gx_stage.cur[1] = (uint8_t)value;
     starlet_gx_stage.cur += 2;
 }
 
-static inline void starlet_gx_u32(uint32_t value)
-{
+static inline void starlet_gx_u32(uint32_t value) {
     if (starlet_gx_stage.end - starlet_gx_stage.cur < 4) starlet_gx_reserve(4);
     starlet_gx_stage.cur[0] = (uint8_t)(value >> 24);
     starlet_gx_stage.cur[1] = (uint8_t)(value >> 16);
@@ -201,8 +202,7 @@ static inline void starlet_gx_u32(uint32_t value)
     starlet_gx_stage.cur += 4;
 }
 
-static inline void starlet_gx_f32(float value)
-{
+static inline void starlet_gx_f32(float value) {
     uint32_t bits;
     memcpy(&bits, &value, sizeof bits);
     starlet_gx_u32(bits);
@@ -215,8 +215,8 @@ static inline void starlet_gx_f32(float value)
 /* The SDK's matrix writers take the pipe's address as a destination they ignore. */
 #define GXWGFifo starlet_gx_stage
 
-#define GX_WRITE_U8(val)  starlet_gx_u8((uint8_t)(val))
-#define GX_WRITE_S8(val)  starlet_gx_u8((uint8_t)(int8_t)(val))
+#define GX_WRITE_U8(val) starlet_gx_u8((uint8_t)(val))
+#define GX_WRITE_S8(val) starlet_gx_u8((uint8_t)(int8_t)(val))
 #define GX_WRITE_U16(val) starlet_gx_u16((uint16_t)(val))
 #define GX_WRITE_S16(val) starlet_gx_u16((uint16_t)(int16_t)(val))
 #define GX_WRITE_U32(val) starlet_gx_u32((uint32_t)(val))

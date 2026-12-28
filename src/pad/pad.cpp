@@ -77,5 +77,4 @@ u32 PADRead(PADStatus* status) {
 // publish() gets clamped values.
 void PADClamp(PADStatus*) {}
 void PADClampCircle(PADStatus*) {}
-
 }

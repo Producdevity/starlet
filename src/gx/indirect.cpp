@@ -12,12 +12,9 @@ std::int32_t floor_div(std::int32_t value, unsigned shift) {
 }
 }
 IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
-    auto fail = [](const char* message) {
-        return IndirectCapture{{TevError::unsupported_state, message}, {}};
-    };
+    auto fail = [](const char* message) { return IndirectCapture{{TevError::unsupported_state, message}, {}}; };
     const auto count = (state.bp(0) >> 16) & 7;
-    if (count > 4 || !tev.stage_count || tev.stage_count > 16)
-        return fail("invalid indirect or TEV stage count");
+    if (count > 4 || !tev.stage_count || tev.stage_count > 16) return fail("invalid indirect or TEV stage count");
     auto result = std::make_shared<IndirectSnapshot>();
     result->state_revision = state.revision();
     for (unsigned i = 0; i < tev.stage_count; ++i) {
@@ -30,9 +27,12 @@ IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
         // Undefined on the console.
         if (lookup >= count) matrix = 0;
         if (!tev_stage_samples(tev, i) || (!matrix && !wrap_s && !wrap_t)) continue;
-        result->stages[i] = {static_cast<std::uint8_t>(matrix ? lookup : 0), static_cast<std::uint8_t>(matrix),
-                             static_cast<std::uint8_t>(matrix ? (word >> 4) & 7 : 0), static_cast<std::uint8_t>(wrap_s),
-                             static_cast<std::uint8_t>(wrap_t), static_cast<std::uint8_t>(matrix ? (word >> 2) & 3 : 0),
+        result->stages[i] = {static_cast<std::uint8_t>(matrix ? lookup : 0),
+                             static_cast<std::uint8_t>(matrix),
+                             static_cast<std::uint8_t>(matrix ? (word >> 4) & 7 : 0),
+                             static_cast<std::uint8_t>(wrap_s),
+                             static_cast<std::uint8_t>(wrap_t),
+                             static_cast<std::uint8_t>(matrix ? (word >> 2) & 3 : 0),
                              static_cast<std::uint8_t>((word >> 19) & 1)};
         if (matrix) result->lookup_mask |= 1u << lookup;
     }
@@ -58,13 +58,14 @@ IndirectCapture capture_indirect(const State& state, const TevPipeline& tev) {
     return {{}, std::move(result)};
 }
 
-std::array<std::int32_t, 2> evaluate_indirect_offset(const IndirectMatrix& matrix, TevColor sample,
-                                                   std::uint8_t bias, std::uint8_t format) {
+std::array<std::int32_t, 2> evaluate_indirect_offset(const IndirectMatrix& matrix, TevColor sample, std::uint8_t bias,
+                                                     std::uint8_t format) {
     if (bias > 7) throw std::invalid_argument("invalid indirect bias mask");
     if (format > 3) throw std::invalid_argument("invalid indirect format");
     const int mask = format ? 0xff >> (format + 2) : 0xff, add = format ? 1 : -128;
     const std::array<int, 3> input{{(int(sample[3]) & mask) + ((bias & 1) ? add : 0),
-        (int(sample[2]) & mask) + ((bias & 2) ? add : 0), (int(sample[1]) & mask) + ((bias & 4) ? add : 0)}};
+                                    (int(sample[2]) & mask) + ((bias & 2) ? add : 0),
+                                    (int(sample[1]) & mask) + ((bias & 4) ? add : 0)}};
     std::array<std::int32_t, 2> output{};
     for (unsigned r = 0; r < 2; ++r) {
         const auto& row = matrix.rows[r];
@@ -75,8 +76,9 @@ std::array<std::int32_t, 2> evaluate_indirect_offset(const IndirectMatrix& matri
             dot += row[c] * input[c];
         }
         const auto fixed = floor_div(dot, 3);
-        const std::uint32_t scaled = row[3] < 0 ? static_cast<std::uint32_t>(floor_div(fixed, -row[3])) :
-            row[3] < 24 ? static_cast<std::uint32_t>(fixed) << row[3] : 0;
+        const std::uint32_t scaled = row[3] < 0    ? static_cast<std::uint32_t>(floor_div(fixed, -row[3]))
+                                     : row[3] < 24 ? static_cast<std::uint32_t>(fixed) << row[3]
+                                                   : 0;
         output[r] = static_cast<std::int32_t>(scaled & 0x7fffff) - static_cast<std::int32_t>(scaled & 0x800000);
     }
     return output;
@@ -98,8 +100,8 @@ std::string indirect_sample_glsl(const IndirectStage& stage, const std::string& 
 
 std::string indirect_bias_glsl(const IndirectStage& stage) {
     const int bias = stage.format ? -1 : 128;
-    return "ivec3(" + std::to_string((stage.bias & 1) ? bias : 0) + "," + std::to_string((stage.bias & 2) ? bias : 0) + "," +
-           std::to_string((stage.bias & 4) ? bias : 0) + ")";
+    return "ivec3(" + std::to_string((stage.bias & 1) ? bias : 0) + "," + std::to_string((stage.bias & 2) ? bias : 0) +
+           "," + std::to_string((stage.bias & 4) ? bias : 0) + ")";
 }
 
 const char* indirect_offset_glsl() {

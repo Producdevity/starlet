@@ -27,7 +27,18 @@ struct DrawPacket {
     std::uint8_t texture_mask = 0;
     std::size_t retained_bytes = 0;
 };
-enum class DrawError { none, vertices, transform, tev, raster, texture, missing_input, storage_limit, unsupported_state, guard_band };
+enum class DrawError {
+    none,
+    vertices,
+    transform,
+    tev,
+    raster,
+    texture,
+    missing_input,
+    storage_limit,
+    unsupported_state,
+    guard_band
+};
 struct DrawStatus {
     DrawError error = DrawError::none;
     std::string message;
@@ -41,8 +52,8 @@ struct DrawCapture {
 // max_retained_bytes bounds the packet alone, without temporary storage.
 DrawCapture capture_draw(const State&, const Draw&, MemoryReader&, DrawLimits = {},
                          TextureCmprModel = TextureCmprModel::reject_unverified, TextureCache* = nullptr);
-DrawCapture capture_draw(const State&, const Draw&, MemoryReader&, DrawLimits,
-                         TextureCmprModel, TextureCache*, VertexCache*);
+DrawCapture capture_draw(const State&, const Draw&, MemoryReader&, DrawLimits, TextureCmprModel, TextureCache*,
+                         VertexCache*);
 
 enum class FramebufferFetch { none, arm, ext };
 struct GlesDrawPipeline {
@@ -52,7 +63,7 @@ struct GlesDrawPipeline {
     std::array<std::array<float, 4>, 8> sampler_lod{};
     std::vector<std::uint8_t> key;
     std::string vertex, fragment;
-    std::array<std::uint32_t,4> pixel_controls{};
+    std::array<std::uint32_t, 4> pixel_controls{};
     bool rgba6_copy = false, full_replacement = false, alpha_write = false;
     bool discarded = false; // Wholly outside the scissored viewport.
 };

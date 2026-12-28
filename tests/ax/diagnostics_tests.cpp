@@ -55,7 +55,7 @@ void voice_checks() {
     pb.srcSelect = 7;
     check(diag::check_voice(pb, memory) == diag::src_invalid, "invalid SRC select");
     pb = good_voice();
-    pb.addr.endAddressHi = 0x40;  // 0x400000 nibbles = 2 MB
+    pb.addr.endAddressHi = 0x40; // 0x400000 nibbles = 2 MB
     check(diag::check_voice(pb, memory) == diag::address_range, "end address outside memory");
     pb = good_voice();
     pb.addr.format = AX_PB_FORMAT_PCM16;
@@ -84,7 +84,8 @@ void voice_checks() {
     pb.lpf.on = 1;
     pb.itd.flag = 1;
     check(diag::check_voice(pb, memory) == (diag::lpf_on | diag::itd_on), "LPF and ITD");
-    check(!(diag::severe_mask & (diag::lpf_on | diag::itd_on | diag::src_polyphase)), "LPF, ITD and polyphase are notes");
+    check(!(diag::severe_mask & (diag::lpf_on | diag::itd_on | diag::src_polyphase)),
+          "LPF, ITD and polyphase are notes");
     check(diag::flag_names(diag::ratio_zero | diag::lpf_on) == "ratio-zero lpf-on", "flag names");
     check(diag::flag_names(0) == "-", "no flags");
     check(diag::describe_voice(7, good_voice()).find("voice 7 fmt 0x00 ratio 1.0000") == 0, "voice description");
@@ -111,7 +112,8 @@ void ring_order() {
     ring.push(l.data(), r.data(), a.data(), b.data(), 7);
     check(ring.size() == 7 && ring.total() == 7, "ring holds what was pushed");
     auto s = ring.snapshot();
-    check(s.size() == 28 && s[0] == 0 && s[1] == 0 && s[2] == 100 && s[3] == 200 && s[24] == 6 && s[25] == -6, "snapshot interleaves");
+    check(s.size() == 28 && s[0] == 0 && s[1] == 0 && s[2] == 100 && s[3] == 200 && s[24] == 6 && s[25] == -6,
+          "snapshot interleaves");
     ring.push(l.data(), r.data(), nullptr, nullptr, 7);
     check(ring.size() == 10 && ring.total() == 14, "ring keeps its capacity");
     s = ring.snapshot();
@@ -125,8 +127,8 @@ std::string temporary_directory() {
 }
 
 unsigned le32(const std::string& s, std::size_t at) {
-    return unsigned((unsigned char)s[at]) | unsigned((unsigned char)s[at + 1]) << 8 | unsigned((unsigned char)s[at + 2]) << 16 |
-           unsigned((unsigned char)s[at + 3]) << 24;
+    return unsigned((unsigned char)s[at]) | unsigned((unsigned char)s[at + 1]) << 8 |
+           unsigned((unsigned char)s[at + 2]) << 16 | unsigned((unsigned char)s[at + 3]) << 24;
 }
 
 std::string slurp(const std::string& path) {
@@ -142,11 +144,15 @@ void wav_writer(const std::string& directory) {
     check(diag::write_wav(path, samples, 3, 2, 32000), "the WAV is written");
     const std::string data = slurp(path);
     check(data.size() == 44 + 12, "header and data size");
-    check(data.compare(0, 4, "RIFF") == 0 && data.compare(8, 8, "WAVEfmt ") == 0 && data.compare(36, 4, "data") == 0, "chunk ids");
+    check(data.compare(0, 4, "RIFF") == 0 && data.compare(8, 8, "WAVEfmt ") == 0 && data.compare(36, 4, "data") == 0,
+          "chunk ids");
     check(le32(data, 4) == 36 + 12 && le32(data, 40) == 12, "chunk sizes");
-    check(le32(data, 24) == 32000 && le32(data, 28) == 32000 * 4 && (unsigned char)data[22] == 2 && (unsigned char)data[34] == 16, "format");
-    check((unsigned char)data[44] == 1 && (unsigned char)data[45] == 0 && (unsigned char)data[46] == 0xFE && (unsigned char)data[47] == 0xFF &&
-              (unsigned char)data[50] == 0x00 && (unsigned char)data[51] == 0x80, "little-endian samples");
+    check(le32(data, 24) == 32000 && le32(data, 28) == 32000 * 4 && (unsigned char)data[22] == 2 &&
+              (unsigned char)data[34] == 16,
+          "format");
+    check((unsigned char)data[44] == 1 && (unsigned char)data[45] == 0 && (unsigned char)data[46] == 0xFE &&
+              (unsigned char)data[47] == 0xFF && (unsigned char)data[50] == 0x00 && (unsigned char)data[51] == 0x80,
+          "little-endian samples");
     check(access((path + ".tmp").c_str(), F_OK) != 0, "no temporary file stays");
     check(!diag::write_wav(directory + "/missing/t.wav", samples, 3, 2, 32000), "an unwritable path fails");
 }
@@ -163,8 +169,8 @@ void clip_from_state(const std::string& directory) {
         for (int i = 0; i < 160; ++i) out[2 * i] = s16(f), out[2 * i + 1] = s16(-f);
         if (f == 10) diag::running_voice(3, voice, true, memory);
         if (f == 20) diag::running_voice(4, bad, true, memory);
-        if (f == 21) diag::running_voice(4, bad, false, memory);  // unchanged: no second line
-        aux_a[0] = 40000;                                             // saturated aux A return
+        if (f == 21) diag::running_voice(4, bad, false, memory); // unchanged: no second line
+        aux_a[0] = 40000;                                        // saturated aux A return
         aux_a[160] = 100;
         diag::end_frame(out.data(), aux_a.data(), f < 100 ? nullptr : aux_b.data(), f == 30 ? 5 : 0, f == 40 ? 2 : 0,
                         {f < 50 ? 0u : 3u, f < 50 ? 0u : 700u, f < 60 ? 0u : 1u});
@@ -182,9 +188,11 @@ void clip_from_state(const std::string& directory) {
     check(found && le32(wav, 40) == 250 * 160 * 4 * 2, "the WAV holds the 250 frames of four channels");
     // The AI buffer has the right channel first, the WAV the left.
     const std::size_t last = 44 + (250 * 160 - 1) * 8;
-    check((unsigned char)wav[last] == (unsigned char)(-249 & 0xFF) && (unsigned char)wav[last + 2] == 249, "main L and R in order");
+    check((unsigned char)wav[last] == (unsigned char)(-249 & 0xFF) && (unsigned char)wav[last + 2] == 249,
+          "main L and R in order");
     check(text.find("voices started in the window: 2") != std::string::npos, "both voice starts are listed");
-    check(text.find("voice 4 fmt 0x00 ratio 3.0000") != std::string::npos && text.find("[ratio-above-2]") != std::string::npos,
+    check(text.find("voice 4 fmt 0x00 ratio 3.0000") != std::string::npos &&
+              text.find("[ratio-above-2]") != std::string::npos,
           "the anomalous start carries its flags and parameters");
     check(text.find("saturated main 5 aux-A 250") != std::string::npos, "totals count saturated samples");
     check(text.find("reads past end 2") != std::string::npos, "totals count reads past end");

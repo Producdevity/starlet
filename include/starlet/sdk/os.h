@@ -232,8 +232,9 @@ starlet::sdk::BOOL OSIsThreadSuspended(starlet::sdk::OSThread* thread);
 starlet::sdk::s32 OSDisableScheduler();
 starlet::sdk::s32 OSEnableScheduler();
 void OSYieldThread();
-starlet::sdk::BOOL OSCreateThread(starlet::sdk::OSThread* thread, starlet::sdk::OSThreadStartFunction func, void* param, void* stack, starlet::sdk::u32 stackSize,
-                    starlet::sdk::OSPriority priority, starlet::sdk::u16 attr);
+starlet::sdk::BOOL OSCreateThread(starlet::sdk::OSThread* thread, starlet::sdk::OSThreadStartFunction func, void* param,
+                                  void* stack, starlet::sdk::u32 stackSize, starlet::sdk::OSPriority priority,
+                                  starlet::sdk::u16 attr);
 void OSExitThread(void* val);
 void OSCancelThread(starlet::sdk::OSThread* thread);
 void OSDetachThread(starlet::sdk::OSThread* thread);
@@ -255,9 +256,12 @@ void OSInitCond(starlet::sdk::OSCond* cond);
 void OSWaitCond(starlet::sdk::OSCond* cond, starlet::sdk::OSMutex* mutex);
 void OSSignalCond(starlet::sdk::OSCond* cond);
 void OSInitMessageQueue(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage* array, starlet::sdk::s32 count);
-starlet::sdk::BOOL OSSendMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage message, starlet::sdk::s32 flags);
-starlet::sdk::BOOL OSJamMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage message, starlet::sdk::s32 flags);
-starlet::sdk::BOOL OSReceiveMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage* message, starlet::sdk::s32 flags);
+starlet::sdk::BOOL OSSendMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage message,
+                                 starlet::sdk::s32 flags);
+starlet::sdk::BOOL OSJamMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage message,
+                                starlet::sdk::s32 flags);
+starlet::sdk::BOOL OSReceiveMessage(starlet::sdk::OSMessageQueue* queue, starlet::sdk::OSMessage* message,
+                                    starlet::sdk::s32 flags);
 
 void* OSGetArenaLo();
 void* OSGetArenaHi();
@@ -271,7 +275,8 @@ void OSInitAlarm();
 void OSCreateAlarm(starlet::sdk::OSAlarm* alarm);
 void OSSetAlarm(starlet::sdk::OSAlarm* alarm, starlet::sdk::OSTime tick, starlet::sdk::OSAlarmHandler handler);
 void OSSetAbsAlarm(starlet::sdk::OSAlarm* alarm, starlet::sdk::OSTime time, starlet::sdk::OSAlarmHandler handler);
-void OSSetPeriodicAlarm(starlet::sdk::OSAlarm* alarm, starlet::sdk::OSTime start, starlet::sdk::OSTime period, starlet::sdk::OSAlarmHandler handler);
+void OSSetPeriodicAlarm(starlet::sdk::OSAlarm* alarm, starlet::sdk::OSTime start, starlet::sdk::OSTime period,
+                        starlet::sdk::OSAlarmHandler handler);
 void OSCancelAlarm(starlet::sdk::OSAlarm* alarm);
 void OSReport(const char* message, ...);
 void OSPanic(const char* file, int line, const char* message, ...);

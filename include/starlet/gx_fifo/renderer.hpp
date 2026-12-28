@@ -13,12 +13,12 @@ namespace starlet::gx_fifo {
 
 struct GpuCounters {
     unsigned retraces = 0;
-    bool presented = false;        // the last retrace showed a new image
-    const void* frame_buffer = nullptr;  // the XFB it showed
-    bool known_frame_buffer = false;     // a display copy wrote that XFB
+    bool presented = false;             // the last retrace showed a new image
+    const void* frame_buffer = nullptr; // the XFB it showed
+    bool known_frame_buffer = false;    // a display copy wrote that XFB
     std::uint64_t decoded_bytes = 0;
-    unsigned skipped_draws = 0;    // refused by the renderer
-    std::uint64_t late_reads = 0;  // peek groups and draw-sync callbacks answered one frame late
+    unsigned skipped_draws = 0;   // refused by the renderer
+    std::uint64_t late_reads = 0; // peek groups and draw-sync callbacks answered one frame late
 };
 
 // Called on the GPU thread in command order, unless noted.

@@ -147,5 +147,4 @@ u32 VIGetNextField() { return 1; }
 u32 VIGetCurrentLine() { return 0; }
 u32 VIGetTvFormat() { return VI_NTSC; }
 u32 VIGetDTVStatus() { return 0; }
-
 }

@@ -31,19 +31,24 @@ constexpr auto bp_mapping = [] {
     for (unsigned a = 0; a < result.size(); ++a) {
         auto& m = result[a];
         m = RegisterMapping{};
-        if (a == 0) { m.program = 25; m.mask = ~0xc000u; }
-        else if (a >= 0x10 && a < 0x20) m.program = 26 + a - 0x10;
+        if (a == 0) {
+            m.program = 25;
+            m.mask = ~0xc000u;
+        } else if (a >= 0x10 && a < 0x20) m.program = 26 + a - 0x10;
         else if (a >= 0x25 && a < 0x30) m.program = 42 + a - 0x25;
         else if (a >= 0xc0 && a < 0xe0) m.program = 53 + a - 0xc0;
-        else if (a == 0xf3) { m.program = 85; m.mask = 0xff0000u; }
-        else if (a >= 0xf5 && a < 0xfe) m.program = 86 + a - 0xf5;
+        else if (a == 0xf3) {
+            m.program = 85;
+            m.mask = 0xff0000u;
+        } else if (a >= 0xf5 && a < 0xfe) m.program = 86 + a - 0xf5;
         else if (a == 0x43) m.program = 95;
         if (a >= 0x80 && a < 0xc0) m.draw = a;
         else if (a >= 0xe8 && a <= 0xf2) m.draw = a;
         else if (a == 0 || (a >= 0x20 && a <= 0x22) || (a >= 0x30 && a <= 0x44) || a == 0x59 || a == 0x68) {
             m.draw = a;
-        } else if ((a >= 6 && a < 0x20) || (a >= 0x25 && a < 0x30) ||
-                   (a >= 0xc0 && a < 0xe0) || (a >= 0xf3 && a < 0xfe)) m.draw = a;
+        } else if ((a >= 6 && a < 0x20) || (a >= 0x25 && a < 0x30) || (a >= 0xc0 && a < 0xe0) ||
+                   (a >= 0xf3 && a < 0xfe))
+            m.draw = a;
     }
     return result;
 }();
@@ -128,7 +133,8 @@ void weighted_lanes(const std::uint32_t* words, unsigned first, unsigned count, 
     for (; i < count && ((first + i) & 3); ++i) sums[(first + i) & 3] += words[i] * register_coefficients[first + i];
 #if defined(__ARM_NEON)
     auto acc = vld1q_u32(sums);
-    for (; i + 4 <= count; i += 4) acc = vmlaq_u32(acc, vld1q_u32(words + i), vld1q_u32(register_coefficients.data() + first + i));
+    for (; i + 4 <= count; i += 4)
+        acc = vmlaq_u32(acc, vld1q_u32(words + i), vld1q_u32(register_coefficients.data() + first + i));
     vst1q_u32(sums, acc);
 #else
     for (; i + 4 <= count; i += 4)
@@ -196,7 +202,8 @@ void State::sync_dirty() const {
         return;
     }
     for (unsigned w = 0; w < 4; ++w)
-        for (auto bits = bp[w]; bits; bits &= bits - 1) program_bp(static_cast<std::uint8_t>(w * 64 + __builtin_ctzll(bits)));
+        for (auto bits = bp[w]; bits; bits &= bits - 1)
+            program_bp(static_cast<std::uint8_t>(w * 64 + __builtin_ctzll(bits)));
     for (unsigned w = 0; w < 2; ++w) {
         auto bits = xf_dirty_[w];
         xf_dirty_[w] = 0;
@@ -206,7 +213,8 @@ void State::sync_dirty() const {
 
 std::uint64_t State::DrawRegisters::hash(bool batched, bool indirect) const {
     auto sums = lanes;
-    if (!indirect) for (unsigned i = 6; i < 15; ++i) sums[i & 3] -= words[i] * register_coefficients[i];
+    if (!indirect)
+        for (unsigned i = 6; i < 15; ++i) sums[i & 3] -= words[i] * register_coefficients[i];
     return fold_lanes(sums.data()) ^ (batched ? 0 : fold_lanes(lanes.data() + 4) * 0xd6e8feb86659fd93ull);
 }
 bool State::DrawRegisters::matches(const DrawRegisters& other, bool batched, bool indirect) const {
@@ -246,9 +254,12 @@ TexGen State::texgen(std::uint8_t index) const {
         throw std::out_of_range("GX texgen index");
     }
     const auto word = xf_[0x1040 + index];
-    return {bits(word, 1, 1) != 0, bits(word, 2, 1) != 0,
-            static_cast<std::uint8_t>(bits(word, 4, 3)), static_cast<std::uint8_t>(bits(word, 7, 5)),
-            static_cast<std::uint8_t>(bits(word, 12, 3)), static_cast<std::uint8_t>(bits(word, 15, 3))};
+    return {bits(word, 1, 1) != 0,
+            bits(word, 2, 1) != 0,
+            static_cast<std::uint8_t>(bits(word, 4, 3)),
+            static_cast<std::uint8_t>(bits(word, 7, 5)),
+            static_cast<std::uint8_t>(bits(word, 12, 3)),
+            static_cast<std::uint8_t>(bits(word, 15, 3))};
 }
 
 bool State::vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& error) const {
@@ -268,11 +279,18 @@ bool State::vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& e
         layout.stride += layout.matrix_indices[i] ? 1 : 0;
     }
     auto mode = [](std::uint32_t value) { return static_cast<AttributeMode>(value); };
-    layout.position = {mode(bits(low, 9, 2)), static_cast<std::uint8_t>(2 + bits(a, 0, 1)),
-                       static_cast<std::uint8_t>(bits(a, 1, 3)), static_cast<std::uint8_t>(bits(a, 4, 5)), 1, 0};
-    layout.normal = {mode(bits(low, 11, 2)), static_cast<std::uint8_t>(bits(a, 9, 1) ? 9 : 3),
-                     static_cast<std::uint8_t>(bits(a, 10, 3)), 0,
-                     static_cast<std::uint8_t>(bits(a, 9, 1) && bits(a, 31, 1) ? 3 : 1), 0};
+    layout.position = {mode(bits(low, 9, 2)),
+                       static_cast<std::uint8_t>(2 + bits(a, 0, 1)),
+                       static_cast<std::uint8_t>(bits(a, 1, 3)),
+                       static_cast<std::uint8_t>(bits(a, 4, 5)),
+                       1,
+                       0};
+    layout.normal = {mode(bits(low, 11, 2)),
+                     static_cast<std::uint8_t>(bits(a, 9, 1) ? 9 : 3),
+                     static_cast<std::uint8_t>(bits(a, 10, 3)),
+                     0,
+                     static_cast<std::uint8_t>(bits(a, 9, 1) && bits(a, 31, 1) ? 3 : 1),
+                     0};
     layout.normal.fraction_bits = layout.normal.format == 1 ? 6 : (layout.normal.format == 3 ? 14 : 0);
     layout.byte_dequant = bits(a, 30, 1) != 0;
     if (!attribute_size(layout.position, false, false, error) || !attribute_size(layout.normal, false, true, error)) {
@@ -281,8 +299,12 @@ bool State::vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& e
     layout.stride += layout.position.fifo_bytes + layout.normal.fifo_bytes;
     for (unsigned i = 0; i < 2; ++i) {
         auto& color = layout.colors[i];
-        color = {mode(bits(low, 13 + i * 2, 2)), static_cast<std::uint8_t>(3 + bits(a, 13 + i * 4, 1)),
-                 static_cast<std::uint8_t>(bits(a, 14 + i * 4, 3)), 0, 1, 0};
+        color = {mode(bits(low, 13 + i * 2, 2)),
+                 static_cast<std::uint8_t>(3 + bits(a, 13 + i * 4, 1)),
+                 static_cast<std::uint8_t>(bits(a, 14 + i * 4, 3)),
+                 0,
+                 1,
+                 0};
         if (!attribute_size(color, true, false, error)) {
             return false;
         }
@@ -293,8 +315,12 @@ bool State::vertex_layout(std::uint8_t vat, VertexLayout& layout, std::string& e
     for (unsigned i = 0; i < 8; ++i) {
         auto& tex = layout.texcoords[i];
         const auto descriptor = descriptors[i];
-        tex = {mode(bits(high, i * 2, 2)), static_cast<std::uint8_t>(1 + bits(descriptor, 0, 1)),
-               static_cast<std::uint8_t>(bits(descriptor, 1, 3)), static_cast<std::uint8_t>(bits(descriptor, 4, 5)), 1, 0};
+        tex = {mode(bits(high, i * 2, 2)),
+               static_cast<std::uint8_t>(1 + bits(descriptor, 0, 1)),
+               static_cast<std::uint8_t>(bits(descriptor, 1, 3)),
+               static_cast<std::uint8_t>(bits(descriptor, 4, 5)),
+               1,
+               0};
         if (!attribute_size(tex, false, false, error)) {
             return false;
         }

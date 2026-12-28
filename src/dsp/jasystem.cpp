@@ -79,9 +79,7 @@ private:
             dsp_.set_active_mask(words_[0] | 0x80000000u, words_[1] | 0x80000000u);
             gate_ = false;
             break;
-        case Unit::Command:
-            commands_.push_back(words_);
-            break;
+        case Unit::Command: commands_.push_back(words_); break;
         case Unit::Task:
             if (state_ != State::WaitTaskAction) {
                 if (reported_++ < 8) logf(host_, "DSP: JASystem task mail %08x outside a frame end", words_[0]);
@@ -125,9 +123,7 @@ private:
         auto arg = [&](std::size_t i) { return i < w.size() ? w[i] : 0u; };
         if (verbosity_ > 1) logf(host_, "DSP: JASystem command %08x (%zu words)", w[0], w.size());
         switch ((high >> 8) & 0x3F) {
-        case kJasystemSetup:
-            dsp_.setup(extra, arg(1), arg(2), arg(3), arg(4));
-            break;
+        case kJasystemSetup: dsp_.setup(extra, arg(1), arg(2), arg(3), arg(4)); break;
         case kJasystemRender:
             ++frames_;
             blocks_left_ = high & 0xFF;
@@ -135,8 +131,14 @@ private:
             dsp_.begin_frame(arg(1), arg(2), extra, split_ ? slot() : nullptr);
             begin_block();
             return;
-        case 0: case 3: case 10: case 11: case 12: case 13: case 14: case 15:
-            break;
+        case 0:
+        case 3:
+        case 10:
+        case 11:
+        case 12:
+        case 13:
+        case 14:
+        case 15: break;
         default:
             if (reported_++ < 8) logf(host_, "DSP: JASystem command %08x not modelled", w[0]);
             break;
@@ -206,10 +208,11 @@ private:
         if (!cost_since_) cost_since_ = now;
         if (now - cost_since_ < 10000000000ull) return;
         if (frames_)
-            logf(host_, "DSP: JASystem %.3f ms CPU per audio frame on the guest thread, %.3f ms on the DSP thread, "
-                "%.3f ms waiting; %u frames, %u of %u blocks split in 10 s",
-                cost_ns_ / 1e6 / frames_, worker_ns_.exchange(0) / 1e6 / frames_, wait_ns_ / 1e6 / frames_, frames_,
-                split_blocks_, blocks_);
+            logf(host_,
+                 "DSP: JASystem %.3f ms CPU per audio frame on the guest thread, %.3f ms on the DSP thread, "
+                 "%.3f ms waiting; %u frames, %u of %u blocks split in 10 s",
+                 cost_ns_ / 1e6 / frames_, worker_ns_.exchange(0) / 1e6 / frames_, wait_ns_ / 1e6 / frames_, frames_,
+                 split_blocks_, blocks_);
         cost_ns_ = 0;
         split_blocks_ = 0;
         blocks_ = 0;
@@ -223,15 +226,15 @@ private:
     const bool split_;
     JaudioDsp dsp_;
     JaudioDsp::Synthesis jobs_[kJobs];
-    bool frame_end_[kJobs] = {};   // the job ends its frame
-    std::uint32_t next_job_ = 0;   // render thread
+    bool frame_end_[kJobs] = {}; // the job ends its frame
+    std::uint32_t next_job_ = 0; // render thread
     std::atomic<std::uint64_t> worker_ns_{0};
     std::uint64_t cost_ns_ = 0, cost_since_ = 0, wait_ns_ = 0;
     std::uint32_t frames_ = 0, blocks_ = 0, split_blocks_ = 0;
     State state_ = State::Idle;
     bool gate_ = true;
     std::deque<std::vector<std::uint32_t>> commands_;
-    std::vector<std::uint32_t> words_;   // the unit being received
+    std::vector<std::uint32_t> words_; // the unit being received
     std::uint32_t left_ = 0;
     bool mask_ = false;
     std::uint32_t blocks_left_ = 0, block_index_ = 0;

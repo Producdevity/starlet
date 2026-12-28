@@ -45,10 +45,10 @@ void set_capture(const char* path);
 struct Stats {
     bool running = false;
     unsigned sample_rate = 0;
-    std::uint64_t frames = 0;       // while the DMA ran
+    std::uint64_t frames = 0; // while the DMA ran
     std::uint64_t completions = 0;
-    std::uint64_t waits = 0;        // blocks that found nothing newly programmed
-    std::uint64_t repeats = 0;      // of those, the ones that replayed the previous block
+    std::uint64_t waits = 0;   // blocks that found nothing newly programmed
+    std::uint64_t repeats = 0; // of those, the ones that replayed the previous block
     std::uint64_t wait_us = 0;
     starlet::host::AudioStats output;
 };

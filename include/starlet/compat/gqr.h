@@ -12,8 +12,7 @@ extern "C" {
 #endif
 
 /* ldexpf is a libm call. */
-static inline float gqr_pow2_(int n)
-{
+static inline float gqr_pow2_(int n) {
     uint32_t bits = (uint32_t)(n + 127) << 23;
     float value;
     memcpy(&value, &bits, 4);
@@ -25,8 +24,7 @@ static inline unsigned gqr_load_type(uint32_t gqr) { return (gqr >> 16) & 7; }
 static inline unsigned gqr_store_type(uint32_t gqr) { return gqr & 7; }
 static inline unsigned gqr_size(unsigned type) { return type == 0 ? 4 : (type == 4 || type == 6) ? 1 : 2; }
 
-static inline float gqr_load(uint32_t gqr, const void* address)
-{
+static inline float gqr_load(uint32_t gqr, const void* address) {
     const uint8_t* p = (const uint8_t*)address;
     unsigned type = gqr_load_type(gqr);
     float value;
@@ -44,8 +42,7 @@ static inline float gqr_load(uint32_t gqr, const void* address)
     return value * gqr_pow2_(-gqr_exponent_(gqr >> 24));
 }
 
-static inline void gqr_store(uint32_t gqr, void* address, float value)
-{
+static inline void gqr_store(uint32_t gqr, void* address, float value) {
     uint8_t* p = (uint8_t*)address;
     unsigned type = gqr_store_type(gqr);
     if (type == 0) {

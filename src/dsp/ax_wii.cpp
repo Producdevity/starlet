@@ -31,7 +31,21 @@ constexpr int kMaxVoices = 4096;
 constexpr u32 kSamples = 96;
 constexpr u32 kRemoteSamples = 18;
 
-enum Bus { main_l, main_r, main_s, aux_a_l, aux_a_r, aux_a_s, aux_b_l, aux_b_r, aux_b_s, aux_c_l, aux_c_r, aux_c_s, kBuses };
+enum Bus {
+    main_l,
+    main_r,
+    main_s,
+    aux_a_l,
+    aux_a_r,
+    aux_a_s,
+    aux_b_l,
+    aux_b_r,
+    aux_b_s,
+    aux_c_l,
+    aux_c_r,
+    aux_c_s,
+    kBuses
+};
 constexpr int kRemoteBuses = 8;
 
 // Byte offsets in the parameter block (Dolphin's AXPBWii, without the updates).
@@ -46,7 +60,7 @@ constexpr u16 kSrcPolyphase = 0, kSrcLinear = 1;
 
 struct Route {
     Bus bus;
-    u32 volume;   // parameter block offset; the ramp delta follows
+    u32 volume; // parameter block offset; the ramp delta follows
     u32 dpop;
 };
 constexpr Route kRoutes[kBuses] = {
@@ -90,8 +104,8 @@ void volume_ramp(u16 (&out)[kSamples], u16 from, u16 to) {
 class AxWii final : public Microcode {
 public:
     AxWii(Host& host, const Options& options)
-        : host_(host), verbosity_(options.verbosity), skip_voices_(options.skip_voices),
-          inline_(options.render_inline), coef_(coef_rom()) {}
+        : host_(host), verbosity_(options.verbosity), skip_voices_(options.skip_voices), inline_(options.render_inline),
+          coef_(coef_rom()) {}
     const char* name() const override { return "AX (Wii)"; }
 
     void start() override {
@@ -484,12 +498,13 @@ private:
     u16 last_main_volume_ = 0x8000;
     u16 last_aux_volume_[3] = {0x8000, 0x8000, 0x8000};
     u32 compressor_frames_ = 0;
-    u32 list_ = 0;   // the render thread's while it has a job
+    u32 list_ = 0; // the render thread's while it has a job
     RenderThread thread_{[this] {
-        run_list(list_);
-        host_.send_mail(0xDCD10002u, true);
-        return true;
-    }, true};
+                             run_list(list_);
+                             host_.send_mail(0xDCD10002u, true);
+                             return true;
+                         },
+                         true};
 };
 
 } // namespace

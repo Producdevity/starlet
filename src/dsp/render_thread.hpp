@@ -46,7 +46,7 @@ private:
     std::atomic<bool> worker_blocked_{false}, caller_blocked_{false};
     std::mutex mutex_;
     std::condition_variable wake_, done_;
-    bool unwoken_ = false;   // mail thread: a job was submitted without a wake
+    bool unwoken_ = false; // mail thread: a job was submitted without a wake
     bool stop_ = false;
     std::thread worker_;
 };

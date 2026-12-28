@@ -7,7 +7,9 @@
 using aurora::starlet_backend::TextureWrites;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 std::vector<std::uint8_t> texture(std::size_t size, std::uint8_t seed) {
     std::vector<std::uint8_t> bytes(size);
@@ -20,7 +22,8 @@ void unwritten_textures_are_read_in_place() {
     TextureWrites writes;
     auto data = texture(4096, 1);
     check(writes.load(data.data(), data.size(), false) == data.data(), "an unwritten texture is read where it is");
-    check(writes.load(data.data(), data.size(), true) == data.data(), "a texture that already is a copy is read where it is");
+    check(writes.load(data.data(), data.size(), true) == data.data(),
+          "a texture that already is a copy is read where it is");
     check(writes.copies == 0, "nothing is copied");
 }
 
@@ -67,7 +70,8 @@ void overlapping_frames_keep_their_copies_apart() {
     writes.load(filler.data(), filler.size(), false);
     writes.note(data.data(), data.size());
     const auto* first = writes.load(data.data(), data.size(), false);
-    check(first != data.data() && writes.in_pool(first) && writes.reset_pending(), "the texture is copied for one frame");
+    check(first != data.data() && writes.in_pool(first) && writes.reset_pending(),
+          "the texture is copied for one frame");
     const auto before = data;
     writes.end_frame();
     writes.note(filler.data(), filler.size());
@@ -93,7 +97,8 @@ void an_unreported_write_is_found_by_the_comparison() {
     }
     check(seen, "bytes changed without a report are read within one verification period");
     const auto found = writes.unreported.top(8);
-    check(found.size() == 1 && found[0].address == reinterpret_cast<std::uintptr_t>(data.data()) && found[0].bytes == 4096 && found[0].count == 1,
+    check(found.size() == 1 && found[0].address == reinterpret_cast<std::uintptr_t>(data.data()) &&
+              found[0].bytes == 4096 && found[0].count == 1,
           "the unreported write is counted once, with its range");
 }
 
@@ -113,7 +118,8 @@ void textures_rewritten_every_frame_stop_being_kept() {
     for (unsigned frame = 0; frame < 12; ++frame) {
         data[frame] ^= 1;
         writes.note(data.data(), data.size());
-        check(same(writes.load(data.data(), data.size(), false), data), "a texture rewritten every frame is read as written");
+        check(same(writes.load(data.data(), data.size(), false), data),
+              "a texture rewritten every frame is read as written");
         writes.end_frame();
     }
     check(writes.copies == 12, "each rewrite is copied");
@@ -162,7 +168,8 @@ void two_sizes_at_one_address_do_not_fill_the_pool() {
     writes.note(data.data(), data.size());
     for (unsigned frame = 0; frame < 300; ++frame) {
         for (const auto size : {data.size(), data.size() / 2})
-            check(!std::memcmp(writes.load(data.data(), size, false), data.data(), size), "both sizes read the texture's bytes");
+            check(!std::memcmp(writes.load(data.data(), size, false), data.data(), size),
+                  "both sizes read the texture's bytes");
         check(!writes.end_frame(), "the kept copies are not replaced for ever");
     }
     check(writes.hits >= 280, "one of them is kept");
@@ -177,11 +184,14 @@ void a_full_pool_falls_back_to_frame_copies() {
         writes.note(textures.back().data(), textures.back().size());
         const auto* copy = writes.load(textures.back().data(), textures.back().size(), false);
         check(copy == textures.back().data() || same(copy, textures.back()), "every load reads its own bytes");
-        if (i % 4 == 3) { reset |= writes.end_frame(); }
+        if (i % 4 == 3) {
+            reset |= writes.end_frame();
+        }
     }
     check(reset, "an exhausted pool drops its kept copies at a frame boundary");
     writes.end_frame();
-    for (const auto& data : textures) check(same(writes.load(data.data(), data.size(), false), data), "loads after the reset read their own bytes");
+    for (const auto& data : textures)
+        check(same(writes.load(data.data(), data.size(), false), data), "loads after the reset read their own bytes");
 }
 }
 

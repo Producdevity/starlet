@@ -196,9 +196,11 @@ int guest_main() {
     token(0x10);
     GXDrawDone();
     if (lag) {
-        require(peeked.back() == frame1 && renderer.forced_waits == forced, "peek_lag answers from the snapshot two frames back without waiting");
+        require(peeked.back() == frame1 && renderer.forced_waits == forced,
+                "peek_lag answers from the snapshot two frames back without waiting");
     } else {
-        require(peeked.back() != frame1 && renderer.forced_waits > forced, "without peek_lag the GPU thread waits for last frame's snapshot");
+        require(peeked.back() != frame1 && renderer.forced_waits > forced,
+                "without peek_lag the GPU thread waits for last frame's snapshot");
     }
     renderer.ready_at_once = true;
     display_copy();
@@ -280,7 +282,11 @@ int main(int argc, char** argv) {
     setup.peek_lag_frames = lag_frames;
     gx_fifo::start_gpu(setup);
     const int result = os::run_main_thread(guest_main);
-    std::printf("peek_lag%s: %s\n", !lag ? " (off)" : lag_frames == 2 ? " (two frames)" : " (on)", result == 0 ? "passed" : "failed");
+    std::printf("peek_lag%s: %s\n",
+                !lag              ? " (off)"
+                : lag_frames == 2 ? " (two frames)"
+                                  : " (on)",
+                result == 0 ? "passed" : "failed");
     std::fflush(nullptr);
     std::_Exit(result);
 }

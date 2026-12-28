@@ -28,7 +28,10 @@ struct Timed {
 
 std::uint64_t fnv(std::uint64_t h, const void* data, std::size_t size) {
     const auto* p = static_cast<const unsigned char*>(data);
-    for (std::size_t i = 0; i < size; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    for (std::size_t i = 0; i < size; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
     return h;
 }
 std::uint64_t entry_key(std::string_view identity, std::string_view vertex, std::string_view fragment) {
@@ -40,7 +43,10 @@ std::uint64_t entry_key(std::string_view identity, std::string_view vertex, std:
 std::uint64_t source_check(std::string_view vertex, std::string_view fragment) {
     auto h = std::uint64_t(vertex.size()) << 32 | fragment.size();
     for (const auto text : {vertex, fragment})
-        for (unsigned char ch : text) { h = (h ^ ch) * 0x9e3779b97f4a7c15ull; h ^= h >> 32; }
+        for (unsigned char ch : text) {
+            h = (h ^ ch) * 0x9e3779b97f4a7c15ull;
+            h ^= h >> 32;
+        }
     return h;
 }
 std::string gl_string(GLenum name) {
@@ -49,7 +55,8 @@ std::string gl_string(GLenum name) {
 }
 void pending_error(const char* operation) {
     const auto error = glGetError();
-    if (error != GL_NO_ERROR) throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
+    if (error != GL_NO_ERROR)
+        throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
 }
 void put32(std::vector<unsigned char>& out, std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<unsigned char>(value >> (8 * i)));
@@ -198,7 +205,8 @@ bool GlesProgramCache::contains(std::uint64_t key) const {
     return entries_.count(key) != 0;
 }
 
-std::size_t GlesProgramCache::remove_unlisted(const std::unordered_set<std::uint64_t>& listed, const std::atomic<bool>& stop) {
+std::size_t GlesProgramCache::remove_unlisted(const std::unordered_set<std::uint64_t>& listed,
+                                              const std::atomic<bool>& stop) {
     std::size_t removed = 0;
     for (const auto entry : keys()) {
         if (stop) break;
@@ -239,13 +247,13 @@ std::shared_ptr<const GlesProgramCache::Binary> GlesProgramCache::read(std::uint
     std::uint32_t size = 0;
     const unsigned char* bytes = nullptr;
     auto binary = std::make_shared<Binary>();
-    valid = valid && in.text(identity) && in.text(vertex) && in.text(fragment) && entry_key(identity, vertex, fragment) == key;
+    valid = valid && in.text(identity) && in.text(vertex) && in.text(fragment) &&
+            entry_key(identity, vertex, fragment) == key;
     if (valid && identity != identity_) {
         ++misses_;
         return nullptr;
     }
-    valid = valid && in.u32(binary->format) && in.u32(size) && size && in.span(size, bytes) &&
-            data.size() - in.at == 8;
+    valid = valid && in.u32(binary->format) && in.u32(size) && size && in.span(size, bytes) && data.size() - in.at == 8;
     if (!valid) {
         reject(key);
         return nullptr;

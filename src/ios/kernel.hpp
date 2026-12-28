@@ -11,16 +11,25 @@
 
 namespace starlet::ios {
 
-enum Command : std::uint32_t { kOpen = 1, kClose = 2, kRead = 3, kWrite = 4, kSeek = 5, kIoctl = 6, kIoctlv = 7, kReply = 8 };
+enum Command : std::uint32_t {
+    kOpen = 1,
+    kClose = 2,
+    kRead = 3,
+    kWrite = 4,
+    kSeek = 5,
+    kIoctl = 6,
+    kIoctlv = 7,
+    kReply = 8
+};
 
 constexpr std::int32_t kOk = 0, kEAccess = -1, kEExist = -2, kEInval = -4, kENoent = -6, kEMax = -5;
 
 struct Vec {
-    std::uint32_t address = 0, size = 0;   // physical
+    std::uint32_t address = 0, size = 0; // physical
 };
 
 struct Request {
-    std::uint32_t address = 0;   // physical
+    std::uint32_t address = 0; // physical
     std::uint32_t command = 0;
     std::int32_t fd = -1;
     std::uint32_t arg[5] = {};

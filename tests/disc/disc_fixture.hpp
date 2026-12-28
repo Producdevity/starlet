@@ -78,9 +78,12 @@ inline void write_file(const std::string& path, const Bytes& bytes) {
     out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     require(static_cast<bool>(out), "write " + path);
 }
-inline bool exists(const std::string& path) { struct stat info {}; return ::lstat(path.c_str(), &info) == 0; }
+inline bool exists(const std::string& path) {
+    struct stat info{};
+    return ::lstat(path.c_str(), &info) == 0;
+}
 inline bool is_directory(const std::string& path) {
-    struct stat info {};
+    struct stat info{};
     return ::stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
@@ -93,8 +96,9 @@ public:
         root_ = pattern;
     }
     ~Scratch() {
-        ::nftw(root_.c_str(), [](const char* path, const struct stat*, int, struct FTW*) { return ::remove(path); }, 16,
-               FTW_DEPTH | FTW_PHYS);
+        ::nftw(
+            root_.c_str(), [](const char* path, const struct stat*, int, struct FTW*) { return ::remove(path); }, 16,
+            FTW_DEPTH | FTW_PHYS);
     }
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
@@ -124,7 +128,8 @@ inline void add_junk(Bytes& data, std::uint64_t begin, std::uint64_t end, std::v
         JunkRun run;
         run.begin = begin;
         run.end = std::min(end, (begin | 0x7fff) + 1);
-        for (unsigned i = 0; i < run.seed.size(); ++i) run.seed[i] = static_cast<std::uint8_t>(salt * 13 + (begin >> 15) * 7 + i * 5);
+        for (unsigned i = 0; i < run.seed.size(); ++i)
+            run.seed[i] = static_cast<std::uint8_t>(salt * 13 + (begin >> 15) * 7 + i * 5);
         JunkGenerator junk(run.seed.data());
         junk.skip(run.begin % 0x8000);
         junk.generate(data.data() + run.begin, run.end - run.begin);
@@ -135,25 +140,25 @@ inline void add_junk(Bytes& data, std::uint64_t begin, std::uint64_t end, std::v
 
 struct WiaOptions {
     bool rvz = true;
-    std::uint32_t compression = 0;  // stored as given; 5 compresses with Zstandard
+    std::uint32_t compression = 0; // stored as given; 5 compresses with Zstandard
     std::uint32_t chunk = 0x8000;
-    bool mixed = false;              // RVZ with Zstandard: every other unpacked group stays stored
+    bool mixed = false; // RVZ with Zstandard: every other unpacked group stays stored
     bool damage_header = false, wrong_size = false;
-    std::uint16_t exceptions = 0;    // hash exceptions in the first list of each partition group
+    std::uint16_t exceptions = 0; // hash exceptions in the first list of each partition group
 };
 
 struct WiaPartitionSource {
-    std::uint32_t first_sector = 0, split = 0;  // sectors in wia_part_data_t 0; the rest are in 1
-    const Bytes* data = nullptr;                // decrypted data, 0x7C00 bytes per sector
-    std::vector<JunkRun> junk;                  // in partition data offsets
+    std::uint32_t first_sector = 0, split = 0; // sectors in wia_part_data_t 0; the rest are in 1
+    const Bytes* data = nullptr;               // decrypted data, 0x7C00 bytes per sector
+    std::vector<JunkRun> junk;                 // in partition data offsets
 };
 
 struct WiaSource {
     std::uint32_t disc_type = 1;
-    const Bytes* disc = nullptr;  // the disc's bytes; partition data areas are not read
+    const Bytes* disc = nullptr; // the disc's bytes; partition data areas are not read
     std::uint64_t disc_size = 0;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> raws;  // [begin, end) on the disc
-    std::vector<JunkRun> junk;                                  // in disc offsets
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> raws; // [begin, end) on the disc
+    std::vector<JunkRun> junk;                                 // in disc offsets
     std::vector<WiaPartitionSource> partitions;
 };
 
@@ -162,7 +167,8 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
     const bool zstd_groups = o.compression == 5;
     Bytes file(data_start), groups;
     std::uint32_t group_count = 0;
-    const auto group = [&](const Bytes& unpacked, std::uint64_t data_offset, const std::vector<JunkRun>& junk, std::size_t lists) {
+    const auto group = [&](const Bytes& unpacked, std::uint64_t data_offset, const std::vector<JunkRun>& junk,
+                           std::size_t lists) {
         const bool zero = std::all_of(unpacked.begin(), unpacked.end(), [](std::uint8_t b) { return b == 0; });
         while (file.size() % 4) file.push_back(0);
         const auto index = group_count++;
@@ -175,7 +181,8 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
         Bytes body = unpacked;
         std::uint32_t packed = 0;
         const auto end = data_offset + unpacked.size();
-        if (o.rvz && std::any_of(junk.begin(), junk.end(), [&](const JunkRun& r) { return r.begin < end && r.end > data_offset; })) {
+        if (o.rvz && std::any_of(junk.begin(), junk.end(),
+                                 [&](const JunkRun& r) { return r.begin < end && r.end > data_offset; })) {
             body.clear();
             std::uint64_t at = data_offset;
             const auto literal = [&](std::uint64_t to) {
@@ -247,7 +254,8 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
             const auto first = group_count;
             for (std::uint32_t s = from; s < to; s += sectors_per_group) {
                 const auto count = std::min(sectors_per_group, to - s);
-                group(slice(*p.data, std::uint64_t{s} * 0x7c00, std::uint64_t{count} * 0x7c00), std::uint64_t{s} * 0x7c00, p.junk, lists);
+                group(slice(*p.data, std::uint64_t{s} * 0x7c00, std::uint64_t{count} * 0x7c00),
+                      std::uint64_t{s} * 0x7c00, p.junk, lists);
             }
             put32(entry, 0x10 + d * 0x10, p.first_sector + from);
             put32(entry, 0x14 + d * 0x10, to - from);
@@ -303,9 +311,14 @@ inline std::string write_wia(const std::string& path, const WiaSource& source, c
 struct GameCubeDisc {
     static constexpr std::uint32_t size = 0x5c000, dol_at = 0x4000, dol_size = 0x380, fst_at = 0x5000,
                                    apploader_size = 0x1220, junk_at = 0x30100, junk_end = 0x38000;
-    struct File { const char* path; std::uint32_t offset, length; };
-    static constexpr File files[] = {{"files/Data/Sub/zero.bin", 0, 0}, {"files/Data/b.arc", 0x10000, 0x9000},
-                                     {"files/a.bin", 0x7ff0, 0x1234}, {"files/c.bin", 0x30000, 0x100},
+    struct File {
+        const char* path;
+        std::uint32_t offset, length;
+    };
+    static constexpr File files[] = {{"files/Data/Sub/zero.bin", 0, 0},
+                                     {"files/Data/b.arc", 0x10000, 0x9000},
+                                     {"files/a.bin", 0x7ff0, 0x1234},
+                                     {"files/c.bin", 0x30000, 0x100},
                                      {"files/d.bin", 0x5a000, 0x2000}};
     // Where the name "c.bin" sits in the FST.
     static constexpr std::uint32_t c_name = fst_at + 9 * 12 + 36;
@@ -367,9 +380,11 @@ struct GameCubeDisc {
     Bytes span(std::uint32_t offset, std::uint32_t length) const { return slice(bytes, offset, length); }
     Bytes dol() const { return span(dol_at, dol_size); }
     std::map<std::string, std::string> manifest() const {
-        std::map<std::string, std::string> m{{"sys/boot.bin", hex(span(0, 0x440))}, {"sys/bi2.bin", hex(span(0x440, 0x2000))},
+        std::map<std::string, std::string> m{{"sys/boot.bin", hex(span(0, 0x440))},
+                                             {"sys/bi2.bin", hex(span(0x440, 0x2000))},
                                              {"sys/apploader.img", hex(span(0x2440, apploader_size))},
-                                             {"sys/fst.bin", hex(span(fst_at, fst_size))}, {"sys/main.dol", hex(dol())}};
+                                             {"sys/fst.bin", hex(span(fst_at, fst_size))},
+                                             {"sys/main.dol", hex(dol())}};
         for (const auto& file : files) m[file.path] = hex(span(file.offset, file.length));
         return m;
     }
@@ -378,7 +393,8 @@ struct GameCubeDisc {
         return path;
     }
     std::string wia(const std::string& path, const WiaOptions& options,
-                    std::vector<std::pair<std::uint64_t, std::uint64_t>> raws = {{0x80, 0x40000}, {0x40000, size}}) const {
+                    std::vector<std::pair<std::uint64_t, std::uint64_t>> raws = {{0x80, 0x40000},
+                                                                                 {0x40000, size}}) const {
         WiaSource source;
         source.disc = &bytes;
         source.disc_size = size;
@@ -393,9 +409,14 @@ struct WiiDisc {
     static constexpr std::uint32_t partition = 0x50000, data = partition + 0x20000, sectors = 8, split = 3;
     static constexpr std::uint32_t dol_at = 0x2580, dol_size = 0x140, fst_at = 0x3000, apploader_size = 0x120;
     static constexpr std::uint32_t junk_at = 5 * 0x7c00 + 0x100, junk_end = 6 * 0x7c00;
-    struct File { const char* path; std::uint32_t offset, length; };
-    static constexpr File files[] = {{"files/Data/b.arc", 0x8000, 0x9000}, {"files/a.bin", 0x4000, 0x1234},
-                                     {"files/c.bin", 5 * 0x7c00, 0x100}, {"files/z.bin", 0x30000, 0x1000}};
+    struct File {
+        const char* path;
+        std::uint32_t offset, length;
+    };
+    static constexpr File files[] = {{"files/Data/b.arc", 0x8000, 0x9000},
+                                     {"files/a.bin", 0x4000, 0x1234},
+                                     {"files/c.bin", 5 * 0x7c00, 0x100},
+                                     {"files/z.bin", 0x30000, 0x1000}};
     Bytes disc = Bytes(data + std::uint64_t{sectors} * 0x8000), part = Bytes(sectors * 0x7c00);
     std::uint32_t fst_size = 0;
     std::vector<JunkRun> junk;

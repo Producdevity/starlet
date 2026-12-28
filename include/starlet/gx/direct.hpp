@@ -23,8 +23,8 @@ DirectProgramKey direct_program_key(const State&, const VertexLayout&, Framebuff
 
 // Equal words always plan the same program. latched_normal: 0, or latched_components of
 // capture_transform_pipeline.
-void direct_program_words(const State&, const VertexLayout&, FramebufferFetch, DirectShading, std::vector<std::uint32_t>&,
-                          std::uint8_t latched_normal = 0);
+void direct_program_words(const State&, const VertexLayout&, FramebufferFetch, DirectShading,
+                          std::vector<std::uint32_t>&, std::uint8_t latched_normal = 0);
 // The program word that depends on the TEV color registers, which State::bp_state_revision does not track.
 std::uint32_t direct_program_register_word(const State&, DirectShading);
 // How many words direct_program_words writes for fast shading.
@@ -50,10 +50,10 @@ struct DirectProgram {
     bool batched = false; // Fast only.
     std::uint32_t batched_options = 0;
     std::uint8_t vertex_materials = 0; // Batched only: the result of transform_vertex_materials.
-    bool instanced = false; // Fast only.
-    std::uint8_t affine = 0; // Fast coordinates with q == 1.
-    std::uint8_t biased_maps = 0; // Fast only: maps sampled with uGxSamplerBias.
-    std::uint8_t fog = 0; // Fast only: fog type | orthographic << 3 | range adjustment << 4.
+    bool instanced = false;            // Fast only.
+    std::uint8_t affine = 0;           // Fast coordinates with q == 1.
+    std::uint8_t biased_maps = 0;      // Fast only: maps sampled with uGxSamplerBias.
+    std::uint8_t fog = 0;              // Fast only: fog type | orthographic << 3 | range adjustment << 4.
     ZTextureProgram z_texture;
     PixelPlan pixel; // RGBA6 only.
     std::string vertex, fragment;
@@ -64,8 +64,9 @@ struct DirectProgramResult {
     explicit operator bool() const { return static_cast<bool>(status); }
 };
 bool same_direct_program(const DirectProgram&, const DirectProgram&);
-DirectProgramResult plan_direct_program(const State&, const VertexLayout&, FramebufferFetch, DirectShading = DirectShading::exact,
-                                        bool batched = false, std::uint8_t latched_normal = 0, bool instanced = false,
+DirectProgramResult plan_direct_program(const State&, const VertexLayout&, FramebufferFetch,
+                                        DirectShading = DirectShading::exact, bool batched = false,
+                                        std::uint8_t latched_normal = 0, bool instanced = false,
                                         std::uint32_t batched_options = 0);
 
 struct DirectRasterState {
@@ -86,14 +87,15 @@ struct DirectTextureState {
     std::array<TextureDescriptor, 8> textures{}; // Valid for program.maps.
 };
 inline bool operator==(const DirectTextureState& a, const DirectTextureState& b) {
-    return a.coordinate_scale == b.coordinate_scale && a.image_size == b.image_size && a.indirect_scale == b.indirect_scale &&
-           a.sampler_lod == b.sampler_lod && a.indirect_rows == b.indirect_rows && a.textures == b.textures;
+    return a.coordinate_scale == b.coordinate_scale && a.image_size == b.image_size &&
+           a.indirect_scale == b.indirect_scale && a.sampler_lod == b.sampler_lod &&
+           a.indirect_rows == b.indirect_rows && a.textures == b.textures;
 }
 struct DirectDrawState : DirectRasterState, DirectTextureState {
     TevUniforms tev;
 };
-DrawStatus plan_direct_raster(const State&, const DirectProgram&, DirectRasterState&,
-                              GuardBand = GuardBand::reject, FractionalViewport = FractionalViewport::reject);
+DrawStatus plan_direct_raster(const State&, const DirectProgram&, DirectRasterState&, GuardBand = GuardBand::reject,
+                              FractionalViewport = FractionalViewport::reject);
 DrawStatus plan_direct_textures(const State&, const DirectProgram&, TextureCmprModel, DirectTextureState&);
 DrawStatus plan_direct_state(const State&, const DirectProgram&, TextureCmprModel, DirectDrawState&,
                              GuardBand = GuardBand::reject, FractionalViewport = FractionalViewport::reject);

@@ -13,18 +13,18 @@ using namespace starlet::sdk;
 
 enum Anomaly : std::uint32_t {
     ratio_zero = 1u << 0,
-    ratio_high = 1u << 1,        // above 2.0: more than an octave up
-    src_polyphase = 1u << 2,     // srcSelect 0, the 4-tap converter
-    src_invalid = 1u << 3,       // srcSelect above 2
-    address_range = 1u << 4,     // loop, end or current address outside the sample memory
-    adpcm_predictor = 1u << 5,   // above 0x7F
-    adpcm_scale = 1u << 6,       // above 12
-    loop_context = 1u << 7,      // looped, with an all-zero loop context
+    ratio_high = 1u << 1,      // above 2.0: more than an octave up
+    src_polyphase = 1u << 2,   // srcSelect 0, the 4-tap converter
+    src_invalid = 1u << 3,     // srcSelect above 2
+    address_range = 1u << 4,   // loop, end or current address outside the sample memory
+    adpcm_predictor = 1u << 5, // above 0x7F
+    adpcm_scale = 1u << 6,     // above 12
+    loop_context = 1u << 7,    // looped, with an all-zero loop context
     lpf_on = 1u << 8,
     itd_on = 1u << 9,
 };
-constexpr std::uint32_t severe_mask = ratio_zero | ratio_high | src_invalid | address_range | adpcm_predictor | adpcm_scale |
-                                      loop_context;
+constexpr std::uint32_t severe_mask =
+    ratio_zero | ratio_high | src_invalid | address_range | adpcm_predictor | adpcm_scale | loop_context;
 
 std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes);
 // "ratio-high lpf-on", or "-" for none.

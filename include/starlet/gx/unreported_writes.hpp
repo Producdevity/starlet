@@ -22,7 +22,12 @@ class UnreportedWrites {
 public:
     // Later ranges count only in total().
     static constexpr std::size_t max_ranges = 512;
-    struct Range { WriteCheck check; std::uint64_t address; std::size_t bytes; std::uint64_t count; };
+    struct Range {
+        WriteCheck check;
+        std::uint64_t address;
+        std::size_t bytes;
+        std::uint64_t count;
+    };
 
     // The address is the game's, for lists the host pointer.
     void note(WriteCheck check, std::uint64_t address, std::size_t bytes) {
@@ -36,8 +41,10 @@ public:
     // The ranges with the most writes, most first.
     std::vector<Range> top(std::size_t limit) const {
         std::vector<Range> result;
-        for (const auto& r : ranges_) result.push_back({r.first.first.first, r.first.first.second, r.first.second, r.second});
-        std::stable_sort(result.begin(), result.end(), [](const Range& a, const Range& b) { return a.count > b.count; });
+        for (const auto& r : ranges_)
+            result.push_back({r.first.first.first, r.first.first.second, r.first.second, r.second});
+        std::stable_sort(result.begin(), result.end(),
+                         [](const Range& a, const Range& b) { return a.count > b.count; });
         if (result.size() > limit) result.resize(limit);
         return result;
     }
@@ -47,7 +54,8 @@ public:
         std::string text;
         char part[96];
         for (std::size_t i = 0; i < totals_.size(); ++i) {
-            std::snprintf(part, sizeof part, "%s%s %llu", i ? " " : "", names[i], static_cast<unsigned long long>(totals_[i]));
+            std::snprintf(part, sizeof part, "%s%s %llu", i ? " " : "", names[i],
+                          static_cast<unsigned long long>(totals_[i]));
             text += part;
         }
         for (const auto& r : top(limit)) {

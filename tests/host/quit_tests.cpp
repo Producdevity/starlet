@@ -54,7 +54,8 @@ int signal_mode(int number, bool sdl_first) {
     timed.join();
     untimed.join();
     require(quit_requested() && quit_signal() == number, "the signal requested the quit");
-    require(timed_woke >= 0 && timed_woke < 0.5 && untimed_woke >= 0 && untimed_woke < 0.5, "both waiters woke at once");
+    require(timed_woke >= 0 && timed_woke < 0.5 && untimed_woke >= 0 && untimed_woke < 0.5,
+            "both waiters woke at once");
     require(wait_for_quit(0ms), "a later wait returns at once");
     bool sdl_quit = false;
     poll_events([&](const SDL_Event& event) { sdl_quit |= event.type == SDL_QUIT; });
@@ -76,8 +77,11 @@ int event_mode() {
     SDL_PushEvent(&user);
     SDL_PushEvent(&quit);
     unsigned seen = 0;
-    poll_events([&](const SDL_Event& event) { seen |= event.type == SDL_USEREVENT ? 1 : event.type == SDL_QUIT ? 2 : 0; });
-    require(quit_requested() && quit_signal() == 0 && seen == 3, "SDL_QUIT requests the quit and both events reach the handler");
+    poll_events([&](const SDL_Event& event) {
+        seen |= event.type == SDL_USEREVENT ? 1 : event.type == SDL_QUIT ? 2 : 0;
+    });
+    require(quit_requested() && quit_signal() == 0 && seen == 3,
+            "SDL_QUIT requests the quit and both events reach the handler");
     SDL_Quit();
     std::puts("quit: SDL_QUIT requests the quit");
     return 0;
@@ -125,7 +129,8 @@ int exit_mode() {
             exit_now(3);
         },
         report, seconds);
-    require(report == "12" && (status == 3 || status == 5), "flushes ran once, in order: '" + report + "' status " + std::to_string(status));
+    require(report == "12" && (status == 3 || status == 5),
+            "flushes ran once, in order: '" + report + "' status " + std::to_string(status));
 
     report.clear();
     const int again = child(
@@ -176,10 +181,12 @@ int watchdog_mode() {
     int status = 0;
     waitpid(pid, &status, 0);
     const double exited = since(sent);
-    require(WIFEXITED(status) && WEXITSTATUS(status) == 0 && saved == "saved", "the stalled process flushed and exited normally");
+    require(WIFEXITED(status) && WEXITSTATUS(status) == 0 && saved == "saved",
+            "the stalled process flushed and exited normally");
     require(flushed >= 0.2 && flushed < 1, "it saved " + std::to_string(flushed) + " s after SIGTERM");
     require(exited < 3, "it left " + std::to_string(exited) + " s after SIGTERM, past gptokeyb's 3 s");
-    std::printf("quit: a stalled process saved %.0f ms and left %.0f ms after SIGTERM\n", flushed * 1000, exited * 1000);
+    std::printf("quit: a stalled process saved %.0f ms and left %.0f ms after SIGTERM\n", flushed * 1000,
+                exited * 1000);
     return 0;
 }
 

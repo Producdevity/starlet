@@ -23,115 +23,115 @@ std::size_t texture_bytes(std::uint32_t width, std::uint32_t height, std::uint32
 
 class EfbTarget {
 public:
-  virtual ~EfbTarget() = default;
-  virtual void copy_texture(const starlet::gx::TextureCopy&, std::uint8_t* destination, std::size_t capacity,
-                            std::uint32_t address) = 0;
-  // A copy replaces earlier ones in its destination range.
-  virtual void release(std::uint32_t address, std::size_t size) = 0;
-  // Draws and copies use a separate cleared target.
-  virtual void begin_offscreen() = 0;
-  virtual void end_offscreen() = 0;
-  virtual void clear(const starlet::gx::EfbClear&) = 0;
-  // For GXPeekZ, as of this point in the stream.
-  virtual void request_depth() = 0;
+    virtual ~EfbTarget() = default;
+    virtual void copy_texture(const starlet::gx::TextureCopy&, std::uint8_t* destination, std::size_t capacity,
+                              std::uint32_t address) = 0;
+    // A copy replaces earlier ones in its destination range.
+    virtual void release(std::uint32_t address, std::size_t size) = 0;
+    // Draws and copies use a separate cleared target.
+    virtual void begin_offscreen() = 0;
+    virtual void end_offscreen() = 0;
+    virtual void clear(const starlet::gx::EfbClear&) = 0;
+    // For GXPeekZ, as of this point in the stream.
+    virtual void request_depth() = 0;
 };
 
 struct StreamStats {
-  std::uint64_t aurora_commands = 0, copies = 0, expanded_draws = 0, decoder_feeds = 0, drains = 0;
-  std::uint64_t ignored = 0, unmapped = 0, failed_copies = 0, clears = 0;
+    std::uint64_t aurora_commands = 0, copies = 0, expanded_draws = 0, decoder_feeds = 0, drains = 0;
+    std::uint64_t ignored = 0, unmapped = 0, failed_copies = 0, clears = 0;
 };
 
 // Translates Aurora's GX commands into the hardware stream Starlet decodes. Copies and offscreen passes go to the EFB
 // target.
 class AuroraStream {
 public:
-  AuroraStream(HostMemory& memory, starlet::gx::Decoder& decoder, EfbTarget& efb);
-  static void configure(starlet::gx::Limits& limits);
-  // One drained FIFO buffer, starting at a command boundary.
-  void feed(const std::uint8_t* data, std::size_t size);
-  bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
-  bool filter_bp(std::uint8_t address, std::uint32_t& value);
-  const StreamStats& stats() const { return stats_; }
-  // Set once the stream could not be followed; later buffers are skipped.
-  const std::string& failure() const { return failure_; }
+    AuroraStream(HostMemory& memory, starlet::gx::Decoder& decoder, EfbTarget& efb);
+    static void configure(starlet::gx::Limits& limits);
+    // One drained FIFO buffer, starting at a command boundary.
+    void feed(const std::uint8_t* data, std::size_t size);
+    bool host_command(starlet::gx::ByteView input, std::size_t& consumed);
+    bool filter_bp(std::uint8_t address, std::uint32_t& value);
+    const StreamStats& stats() const { return stats_; }
+    // Set once the stream could not be followed; later buffers are skipped.
+    const std::string& failure() const { return failure_; }
 
 private:
-  void write(const std::uint8_t* bytes, std::size_t size);
-  void write_cp(std::uint8_t address, std::uint32_t value);
-  void write_bp(std::uint32_t word);
-  void write_xf(std::uint16_t address, const std::uint32_t* values, std::size_t count);
-  void begin_offscreen(std::uint32_t width, std::uint32_t height);
-  void end_offscreen();
-  void set_render_viewport(const std::uint8_t* payload);
-  void set_render_scissor(const std::uint8_t* payload);
-  bool vertex_size(std::uint8_t vat, std::size_t& size);
-  bool aurora_command(std::size_t& pos);
-  void set_array(unsigned slot_index, const void* pointer, std::uint32_t size, bool host_order);
-  // Of memory the stream no longer names.
-  void recycle_addresses();
-  void load_texture(const std::uint8_t* payload);
-  void load_tlut(const std::uint8_t* payload);
-  void set_texture_image_pointer(const std::uint8_t* payload);
-  void clear_efb(const std::uint8_t* payload);
-  void set_copy_destination_format(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mipmap);
-  void copy_texture(std::uint32_t command);
-  bool draw_sized(const std::uint8_t* payload, std::size_t available, std::size_t& consumed);
-  bool draw_indexed(const std::uint8_t* payload, std::size_t available, std::size_t& consumed);
-  void fail(std::string message);
+    void write(const std::uint8_t* bytes, std::size_t size);
+    void write_cp(std::uint8_t address, std::uint32_t value);
+    void write_bp(std::uint32_t word);
+    void write_xf(std::uint16_t address, const std::uint32_t* values, std::size_t count);
+    void begin_offscreen(std::uint32_t width, std::uint32_t height);
+    void end_offscreen();
+    void set_render_viewport(const std::uint8_t* payload);
+    void set_render_scissor(const std::uint8_t* payload);
+    bool vertex_size(std::uint8_t vat, std::size_t& size);
+    bool aurora_command(std::size_t& pos);
+    void set_array(unsigned slot_index, const void* pointer, std::uint32_t size, bool host_order);
+    // Of memory the stream no longer names.
+    void recycle_addresses();
+    void load_texture(const std::uint8_t* payload);
+    void load_tlut(const std::uint8_t* payload);
+    void set_texture_image_pointer(const std::uint8_t* payload);
+    void clear_efb(const std::uint8_t* payload);
+    void set_copy_destination_format(std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mipmap);
+    void copy_texture(std::uint32_t command);
+    bool draw_sized(const std::uint8_t* payload, std::size_t available, std::size_t& consumed);
+    bool draw_indexed(const std::uint8_t* payload, std::size_t available, std::size_t& consumed);
+    void fail(std::string message);
 
-  HostMemory& memory_;
-  starlet::gx::Decoder& decoder_;
-  EfbTarget& efb_;
-  StreamStats stats_;
-  std::string failure_;
-  const std::uint8_t* data_ = nullptr;
-  std::size_t size_ = 0; // Of the host command being handled.
-  std::array<std::uint8_t, 20> tlut_formats_{};
-  // As GXSetTexCopySrc/Dst would have written them.
-  std::uint32_t copy_source_ = 0x49000000, copy_size_ = 0x4a000000, copy_stride_ = 0x4d000000, copy_command_ = 0;
-  bool copy_depth_ = false;
-  std::uint32_t copy_width_ = 0, copy_height_ = 0; // GXSetTexCopyDst's size.
-  // Aurora names a copy by any pointer, null included.
-  const void* copy_destination_ = nullptr;
-  bool copy_destination_set_ = false;
-  struct TextureSlot {
-    std::array<std::uint8_t, 34> payload{};
-    std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
-    const void* image = nullptr;
-    std::size_t image_size = 0;
-    starlet::gx::TextureExtent extent{};
-    std::uint64_t epoch = 0;
-    std::uint8_t tlut_format = 0;
-    bool valid = false;
-  };
-  std::array<TextureSlot, 8> texture_slots_{};
-  std::array<std::vector<std::uint8_t>, 8> linear_tiles_; // Tiled GX copies of PC-format loads per map.
-  std::vector<std::uint8_t> tlut_bytes_; // A host-loaded palette padded to whole 32-byte units.
-  std::vector<std::uint8_t> scratch_;
-  // Valid while the memory epoch is unchanged.
-  struct ArraySlot {
-    const void* pointer = nullptr;
-    std::uint32_t size = 0, address = 0;
-    bool host_order = false;
-    std::uint64_t epoch = 0;
-  };
-  std::array<ArraySlot, 16> array_slots_{};
-  // Matrix arrays (slots 12-15) wait here for the next indexed XF load.
-  struct MatrixArray {
-    const void* pointer = nullptr;
-    std::uint32_t size = 0;
-    bool host_order = false, pending = false;
-  };
-  std::array<MatrixArray, 4> matrix_arrays_{};
-  // Vertex strides by VAT, valid while the decoder's CP layout revision is unchanged.
-  std::array<std::pair<std::uint64_t, std::size_t>, 8> strides_{};
-  bool initialized_ = false;
-  // The viewport (XF 0x101a-0x101f) and scissor (BP 0x20, 0x21) an offscreen pass replaces.
-  struct SuspendedView {
-    std::array<std::uint32_t, 6> viewport{};
-    std::uint32_t scissor0 = 0, scissor1 = 0;
-  };
-  std::optional<SuspendedView> suspended_view_;
+    HostMemory& memory_;
+    starlet::gx::Decoder& decoder_;
+    EfbTarget& efb_;
+    StreamStats stats_;
+    std::string failure_;
+    const std::uint8_t* data_ = nullptr;
+    std::size_t size_ = 0; // Of the host command being handled.
+    std::array<std::uint8_t, 20> tlut_formats_{};
+    // As GXSetTexCopySrc/Dst would have written them.
+    std::uint32_t copy_source_ = 0x49000000, copy_size_ = 0x4a000000, copy_stride_ = 0x4d000000, copy_command_ = 0;
+    bool copy_depth_ = false;
+    std::uint32_t copy_width_ = 0, copy_height_ = 0; // GXSetTexCopyDst's size.
+    // Aurora names a copy by any pointer, null included.
+    const void* copy_destination_ = nullptr;
+    bool copy_destination_set_ = false;
+    struct TextureSlot {
+        std::array<std::uint8_t, 34> payload{};
+        std::array<std::uint32_t, 2> writes{}; // Image address, TLUT; zero when unused.
+        const void* image = nullptr;
+        std::size_t image_size = 0;
+        starlet::gx::TextureExtent extent{};
+        std::uint64_t epoch = 0;
+        std::uint8_t tlut_format = 0;
+        bool valid = false;
+    };
+    std::array<TextureSlot, 8> texture_slots_{};
+    std::array<std::vector<std::uint8_t>, 8> linear_tiles_; // Tiled GX copies of PC-format loads per map.
+    std::vector<std::uint8_t> tlut_bytes_;                  // A host-loaded palette padded to whole 32-byte units.
+    std::vector<std::uint8_t> scratch_;
+    // Valid while the memory epoch is unchanged.
+    struct ArraySlot {
+        const void* pointer = nullptr;
+        std::uint32_t size = 0, address = 0;
+        bool host_order = false;
+        std::uint64_t epoch = 0;
+    };
+    std::array<ArraySlot, 16> array_slots_{};
+    // Matrix arrays (slots 12-15) wait here for the next indexed XF load.
+    struct MatrixArray {
+        const void* pointer = nullptr;
+        std::uint32_t size = 0;
+        bool host_order = false, pending = false;
+    };
+    std::array<MatrixArray, 4> matrix_arrays_{};
+    // Vertex strides by VAT, valid while the decoder's CP layout revision is unchanged.
+    std::array<std::pair<std::uint64_t, std::size_t>, 8> strides_{};
+    bool initialized_ = false;
+    // The viewport (XF 0x101a-0x101f) and scissor (BP 0x20, 0x21) an offscreen pass replaces.
+    struct SuspendedView {
+        std::array<std::uint32_t, 6> viewport{};
+        std::uint32_t scissor0 = 0, scissor1 = 0;
+    };
+    std::optional<SuspendedView> suspended_view_;
 };
 
 } // namespace aurora::starlet_backend

@@ -25,9 +25,10 @@ using EGLSurface = void*;
 using EGLConfig = void*;
 using EGLint = std::int32_t;
 using EGLBoolean = unsigned;
-constexpr EGLint egl_config_id = 0x3028, egl_surface_type = 0x3033, egl_pbuffer_bit = 0x0001, egl_renderable_type = 0x3040,
-                 egl_opengl_es3_bit = 0x0040, egl_none = 0x3038, egl_extensions = 0x3055, egl_height = 0x3056, egl_width = 0x3057,
-                 egl_context_major_version = 0x3098, egl_context_minor_version = 0x30fb;
+constexpr EGLint egl_config_id = 0x3028, egl_surface_type = 0x3033, egl_pbuffer_bit = 0x0001,
+                 egl_renderable_type = 0x3040, egl_opengl_es3_bit = 0x0040, egl_none = 0x3038, egl_extensions = 0x3055,
+                 egl_height = 0x3056, egl_width = 0x3057, egl_context_major_version = 0x3098,
+                 egl_context_minor_version = 0x30fb;
 } // namespace
 
 struct GlesProgramBuilder::Context {
@@ -91,7 +92,10 @@ namespace {
 std::uint64_t source_key(const std::string& vertex, const std::string& fragment) {
     std::uint64_t h = 14695981039346656037ull;
     for (const auto* text : {&vertex, &fragment})
-        for (unsigned char ch : *text) { h ^= ch; h *= 1099511628211ull; }
+        for (unsigned char ch : *text) {
+            h ^= ch;
+            h *= 1099511628211ull;
+        }
     return h ^ (vertex.size() << 32);
 }
 // Several readers wait less behind the game's disc reads, because the card serves waiting requests together.
@@ -103,9 +107,11 @@ void lower_priority() {
 }
 } // namespace
 
-GlesProgramBuilder::GlesProgramBuilder(GlesProgramCache& cache, std::vector<std::string> lists, FramebufferFetch fetch, unsigned workers,
-                                       GlesProgramBuilderPolicy policy, GlesInternalPrograms internal, ProgramList* recorded)
-    : cache_(cache), lists_(std::move(lists)), fetch_(fetch), policy_(policy), internal_(std::move(internal)), recorded_(recorded), start_(std::chrono::steady_clock::now()) {
+GlesProgramBuilder::GlesProgramBuilder(GlesProgramCache& cache, std::vector<std::string> lists, FramebufferFetch fetch,
+                                       unsigned workers, GlesProgramBuilderPolicy policy, GlesInternalPrograms internal,
+                                       ProgramList* recorded)
+    : cache_(cache), lists_(std::move(lists)), fetch_(fetch), policy_(policy), internal_(std::move(internal)),
+      recorded_(recorded), start_(std::chrono::steady_clock::now()) {
     if (!cache_.enabled()) return;
     for (unsigned i = 0; i < std::max(workers, 1u); ++i) {
         auto context = std::make_unique<Context>();
@@ -140,7 +146,8 @@ void GlesProgramBuilder::background() {
     wake_.notify_all();
 }
 
-bool ProgramRequests::add(std::uint64_t key, std::string vertex, std::string fragment, std::vector<std::uint32_t> words) {
+bool ProgramRequests::add(std::uint64_t key, std::string vertex, std::string fragment,
+                          std::vector<std::uint32_t> words) {
     if (!pending_.insert(key).second) return false;
     queue_.push_back({key, std::move(vertex), std::move(fragment), std::move(words)});
     return true;
@@ -160,7 +167,8 @@ bool ProgramRequests::claim(std::uint64_t key) {
     return true;
 }
 
-void GlesProgramBuilder::request(const std::string& vertex, const std::string& fragment, const std::vector<std::uint32_t>& words) {
+void GlesProgramBuilder::request(const std::string& vertex, const std::string& fragment,
+                                 const std::vector<std::uint32_t>& words) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stop_ || !requests_.add(source_key(vertex, fragment), vertex, fragment, words)) return;
@@ -190,7 +198,12 @@ GlesProgramBuilderStats GlesProgramBuilder::stats() const {
     s.to_build = s.planned ? todo_.size() : 0;
     s.finished = s.planned ? std::min<std::size_t>(finished_, todo_.size()) : 0;
     s.lists_done = s.planned && s.finished == s.to_build;
-    s.listed = listed_; s.built = built_; s.internal_built = internal_built_; s.rejected = rejected_; s.failed = failed_; s.requested = requested_;
+    s.listed = listed_;
+    s.built = built_;
+    s.internal_built = internal_built_;
+    s.rejected = rejected_;
+    s.failed = failed_;
+    s.requested = requested_;
     return s;
 }
 
@@ -266,7 +279,8 @@ void GlesProgramBuilder::plan() {
             if (!seen.insert(words).second) continue;
             ++listed_;
             if (words[0] == internal_program_word) {
-                const auto internal = internal_.cache && internal_.cache->enabled() ? internal_.sources(words) : std::nullopt;
+                const auto internal =
+                    internal_.cache && internal_.cache->enabled() ? internal_.sources(words) : std::nullopt;
                 if (!internal) ++rejected_;
                 else if (!internal_.cache->contains(internal->vertex, internal->fragment))
                     todo_.push_back({std::move(words), true});
@@ -317,7 +331,10 @@ void GlesProgramBuilder::work(unsigned index) {
             std::lock_guard<std::mutex> lock(mutex_);
             planned_ = true;
             // Without a current context the renderer links requests itself.
-            if (!current) { stop_ = true; requests_.clear(); }
+            if (!current) {
+                stop_ = true;
+                requests_.clear();
+            }
         }
         wake_.notify_all();
     } else {
@@ -335,16 +352,18 @@ void GlesProgramBuilder::work(unsigned index) {
         const auto at = next_++;
         if (at >= todo_.size()) break;
         if (todo_[at].internal) {
-            if (const auto p = internal_.sources(todo_[at].words)) build(*internal_.cache, p->vertex, p->fragment, internal_built_);
+            if (const auto p = internal_.sources(todo_[at].words))
+                build(*internal_.cache, p->vertex, p->fragment, internal_built_);
         } else try {
-            if (const auto p = plan_listed_program(todo_[at].words, fetch_)) build(cache_, p->vertex, p->fragment, built_);
-        } catch (const std::exception&) {
-            ++failed_;
-        }
+                if (const auto p = plan_listed_program(todo_[at].words, fetch_))
+                    build(cache_, p->vertex, p->fragment, built_);
+            } catch (const std::exception&) {
+                ++failed_;
+            }
         if (++finished_ == todo_.size() && !lists_.empty()) {
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
-            std::printf("Shader prebuild: %zu listed, %zu built, %zu unusable, %zu failed, %.0f s\n", listed_.load(), built_ + internal_built_,
-                        rejected_.load(), failed_.load(), seconds);
+            std::printf("Shader prebuild: %zu listed, %zu built, %zu unusable, %zu failed, %.0f s\n", listed_.load(),
+                        built_ + internal_built_, rejected_.load(), failed_.load(), seconds);
             std::fflush(stdout);
             finish_lists();
         }
@@ -357,7 +376,8 @@ void GlesProgramBuilder::work(unsigned index) {
                 wake_.wait(lock, [this] { return stop_ || requests_.queued(); });
                 if (stop_) break;
             }
-            while (!stop_ && serve_request()) {}
+            while (!stop_ && serve_request()) {
+            }
         }
         if (index == 0 && requested_) {
             std::printf("Shaders built during play: %zu\n", requested_.load());

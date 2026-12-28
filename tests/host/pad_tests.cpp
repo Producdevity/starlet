@@ -72,9 +72,9 @@ GameCubePad pikmin2_reference(const Gamepad& pad) {
         Input input;
         std::uint16_t output;
     } buttons[] = {
-        {Input::east, 0x0100},          {Input::south, 0x0200},     {Input::north, 0x0400},
-        {Input::west, 0x0800},          {Input::start, 0x1000},     {Input::dpad_left, 0x0001},
-        {Input::dpad_right, 0x0002},    {Input::dpad_down, 0x0004}, {Input::dpad_up, 0x0008},
+        {Input::east, 0x0100},          {Input::south, 0x0200},          {Input::north, 0x0400},
+        {Input::west, 0x0800},          {Input::start, 0x1000},          {Input::dpad_left, 0x0001},
+        {Input::dpad_right, 0x0002},    {Input::dpad_down, 0x0004},      {Input::dpad_up, 0x0008},
         {Input::left_shoulder, 0x0040}, {Input::right_shoulder, 0x0020},
     };
     for (const auto& b : buttons)
@@ -168,7 +168,9 @@ bool same(const GameCubePad& a, const GameCubePad& b) {
            a.trigger_right == b.trigger_right;
 }
 
-std::string describe(std::int16_t x, std::int16_t y) { return "(" + std::to_string(x) + ", " + std::to_string(y) + ")"; }
+std::string describe(std::int16_t x, std::int16_t y) {
+    return "(" + std::to_string(x) + ", " + std::to_string(y) + ")";
+}
 
 template <class Check> void sweep(Check check) {
     const std::int16_t others[] = {0, 1, -1, 3932, -3933, 4096, -4096, 5700, 8000, -8001, 20000, -24000, 32767, -32768};
@@ -201,7 +203,8 @@ void pikmin2_reproduced() {
                 pad.buttons = buttons;
                 pad.left_trigger = l;
                 pad.right_trigger = r;
-                require(same(to_gamecube(pad, mapping), pikmin2_reference(pad)), "Pikmin 2 buttons " + std::to_string(buttons));
+                require(same(to_gamecube(pad, mapping), pikmin2_reference(pad)),
+                        "Pikmin 2 buttons " + std::to_string(buttons));
             }
 }
 
@@ -265,11 +268,13 @@ void dead_zones() {
     require(read_stick(8000, 0, pikmin).x == 0 && read_stick(8001, 0, pikmin).x > 0, "the dead zone's edge reads 0");
     require(stick_value(read_stick(8100, 0, pikmin).x, 72) == 0, "rescaled values start at 0");
     require(stick_value(read_stick(3933, 0, gc).x, 100) == 12, "without rescaling, values jump at the edge");
-    require(stick_value(read_stick(32767, 0, pikmin).x, 72) == 72 && stick_value(read_stick(-32768, 0, pikmin).x, 72) == -72,
+    require(stick_value(read_stick(32767, 0, pikmin).x, 72) == 72 &&
+                stick_value(read_stick(-32768, 0, pikmin).x, 72) == -72,
             "full deflection reads the range");
     require(stick_value(read_stick(0, -32768, pikmin).y, 72) == 72, "SDL's up is the console's positive y");
     const Stick corner = read_stick(32767, 32767, pikmin);
-    require(stick_value(corner.x, 72) == 51 && stick_value(corner.y, 72) == -51, "the radial response stays within the circle");
+    require(stick_value(corner.x, 72) == 51 && stick_value(corner.y, 72) == -51,
+            "the radial response stays within the circle");
     StickResponse limited = galaxy_stick;
     limited.circle = true;
     const Stick square = read_stick(32767, 32767, galaxy_stick), round = read_stick(32767, 32767, limited);
@@ -312,16 +317,19 @@ void gamecube_sticks() {
     require(x == 61 && y == 14, "gamecube main stick at 20 degrees reads (61, 14)");
     for (const StickResponse* r : {&main, &c}) {
         for (int angle = 0; angle < 360; angle += 15) {
-            const float cs = std::cos(float(angle) * 3.14159265f / 180.f), sn = std::sin(float(angle) * 3.14159265f / 180.f);
+            const float cs = std::cos(float(angle) * 3.14159265f / 180.f),
+                        sn = std::sin(float(angle) * 3.14159265f / 180.f);
             int last = -1;
             for (int len = 0; len <= 32767; len += 97) {
-                const auto px = std::int16_t(std::lround(cs * float(len))), py = std::int16_t(std::lround(sn * float(len)));
+                const auto px = std::int16_t(std::lround(cs * float(len))),
+                           py = std::int16_t(std::lround(sn * float(len)));
                 int ux, uy, mx, my;
                 units(px, py, *r, ux, uy);
                 units(std::int16_t(-px), std::int16_t(-py), *r, mx, my);
                 require(ux == -mx && uy == -my, "gamecube point symmetry");
                 const int high = std::max(std::abs(ux), std::abs(uy)), low = std::min(std::abs(ux), std::abs(uy));
-                require(r->gate_corner * high + (r->range - r->gate_corner) * low <= r->gate_corner * r->range + r->range,
+                require(r->gate_corner * high + (r->range - r->gate_corner) * low <=
+                            r->gate_corner * r->range + r->range,
                         "gamecube stays within the octagon");
                 // Constant along an octagon edge, so only rounding (one unit) may lower it.
                 const int mag = r->gate_corner * high + (r->range - r->gate_corner) * low;
@@ -340,9 +348,11 @@ void layouts() {
     require(to_gamecube(pad, gc_recomp_mapping()).buttons == pad_button::x, "gc-recomp reads it as X");
     pad.buttons = 0;
     pad.left_trigger = 16001;
-    require(pressed(pad, Input::left_trigger, 16000) && !pressed(pad, Input::left_trigger, 16001), "a trigger presses above its threshold");
+    require(pressed(pad, Input::left_trigger, 16000) && !pressed(pad, Input::left_trigger, 16001),
+            "a trigger presses above its threshold");
     require(to_gamecube(pad, pikmin2_mapping()).buttons == pad_button::z, "Pikmin 2's Z");
-    require(to_gamecube(pad, gc_recomp_mapping()).buttons == 0 && to_gamecube(pad, gc_recomp_mapping()).trigger_left == 125,
+    require(to_gamecube(pad, gc_recomp_mapping()).buttons == 0 &&
+                to_gamecube(pad, gc_recomp_mapping()).trigger_left == 125,
             "gc-recomp's analog L below its threshold");
     pad.connected = false;
     pad.buttons = ~0u;
@@ -388,7 +398,8 @@ int controllers() {
         require(index >= 0, std::string("a virtual joystick: ") + SDL_GetError());
         joystick = SDL_JoystickOpen(index);
         require(joystick, "the virtual joystick opens");
-        for (int axis : {SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT}) set_axis(joystick, axis, -32768);
+        for (int axis : {SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT})
+            set_axis(joystick, axis, -32768);
         return index;
     };
     SDL_Joystick* first = nullptr;
@@ -405,15 +416,30 @@ int controllers() {
     }
     // SDL's buttons and axes in order.
     std::string mapping = std::string(guid) + ",Starlet virtual pad,";
-    const char* buttons[] = {"a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick", "leftshoulder",
-                             "rightshoulder", "dpup", "dpdown", "dpleft", "dpright"};
+    const char* buttons[] = {"a",
+                             "b",
+                             "x",
+                             "y",
+                             "back",
+                             "guide",
+                             "start",
+                             "leftstick",
+                             "rightstick",
+                             "leftshoulder",
+                             "rightshoulder",
+                             "dpup",
+                             "dpdown",
+                             "dpleft",
+                             "dpright"};
     const char* axes[] = {"leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"};
     for (int i = 0; i < button_count; ++i) mapping += std::string(buttons[i]) + ":b" + std::to_string(i) + ",";
     for (int i = 0; i < axis_count; ++i) mapping += std::string(axes[i]) + ":a" + std::to_string(i) + ",";
-    require(SDL_GameControllerAddMapping(mapping.c_str()) >= 0, std::string("the mapping is accepted: ") + SDL_GetError());
+    require(SDL_GameControllerAddMapping(mapping.c_str()) >= 0,
+            std::string("the mapping is accepted: ") + SDL_GetError());
 
     pads.update();
-    require(pads.state(0).connected && !pads.state(1).connected && logged("Controller 1: "), "the mapped joystick opens in slot 1");
+    require(pads.state(0).connected && !pads.state(1).connected && logged("Controller 1: "),
+            "the mapped joystick opens in slot 1");
     set_button(first, SDL_CONTROLLER_BUTTON_B, 1);
     set_button(first, SDL_CONTROLLER_BUTTON_DPAD_UP, 1);
     set_axis(first, SDL_CONTROLLER_AXIS_LEFTX, 32767);
@@ -428,15 +454,18 @@ int controllers() {
     require(state.left_trigger == 32767 && state.right_trigger == 0, "triggers from 0 to 32767");
     const GameCubePad gc = to_gamecube(state, pikmin2_mapping());
     require(gc.buttons == (pad_button::a | pad_button::up | pad_button::z), "Pikmin 2's layout on the controller");
-    require(gc.stick_x == 51 && gc.stick_y == 51 && gc.substick_y < 0 && gc.substick_x == 0, "Pikmin 2's sticks on the controller");
+    require(gc.stick_x == 51 && gc.stick_y == 51 && gc.substick_y < 0 && gc.substick_x == 0,
+            "Pikmin 2's sticks on the controller");
     require(state.left_stick_bound && state.right_stick_bound, "both sticks bound");
 
     std::string one_stick = std::string(guid) + ",Starlet virtual pad,";
     for (int i = 0; i < button_count; ++i) one_stick += std::string(buttons[i]) + ":b" + std::to_string(i) + ",";
     one_stick += "leftx:a0,lefty:a1,righty:a3,lefttrigger:a4,righttrigger:a5,";
-    require(SDL_GameControllerAddMapping(one_stick.c_str()) >= 0, std::string("the remapping is accepted: ") + SDL_GetError());
+    require(SDL_GameControllerAddMapping(one_stick.c_str()) >= 0,
+            std::string("the remapping is accepted: ") + SDL_GetError());
     pads.update();
-    require(pads.state(0).left_stick_bound && !pads.state(0).right_stick_bound, "a right stick missing an axis is unbound");
+    require(pads.state(0).left_stick_bound && !pads.state(0).right_stick_bound,
+            "a right stick missing an axis is unbound");
     require(SDL_GameControllerAddMapping(mapping.c_str()) >= 0, "the full mapping returns");
     pads.update();
     require(pads.state(0).right_stick_bound, "the right stick is bound again");
@@ -469,9 +498,11 @@ int controllers() {
     SDL_JoystickClose(third);
     for (int i = SDL_NumJoysticks() - 1; i >= 0; --i) detach(i);
     pads.update();
-    require(!pads.state(0).connected && !pads.state(1).connected && !pads.state(2).connected, "every controller removed");
+    require(!pads.state(0).connected && !pads.state(1).connected && !pads.state(2).connected,
+            "every controller removed");
     (void)third_index;
-    std::printf("controllers: %sfirmware mappings, slots across hotplug\n", unmapped ? "an unmapped joystick reported, " : "");
+    std::printf("controllers: %sfirmware mappings, slots across hotplug\n",
+                unmapped ? "an unmapped joystick reported, " : "");
     return 0;
 }
 

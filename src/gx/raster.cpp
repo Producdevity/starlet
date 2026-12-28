@@ -18,8 +18,8 @@ bool depth_range_fits(float near_depth, float far_depth) {
     return (low >= -slack && high <= 1 + slack) || low >= 1 || high <= 0;
 }
 bool integral_int(double value) {
-    return std::isfinite(value) && std::trunc(value) == value &&
-        value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max();
+    return std::isfinite(value) && std::trunc(value) == value && value >= std::numeric_limits<int>::min() &&
+           value <= std::numeric_limits<int>::max();
 }
 }
 
@@ -28,8 +28,7 @@ RasterCapture capture_raster(const State& state) {
     auto& r = *result;
     for (unsigned i = 0; i < r.viewport.xf.size(); ++i) {
         r.viewport.xf[i] = as_float(state.xf(0x101a + i));
-        if (!std::isfinite(r.viewport.xf[i]))
-            return {{RasterError::invalid_viewport, "non-finite GX viewport"}, {}};
+        if (!std::isfinite(r.viewport.xf[i])) return {{RasterError::invalid_viewport, "non-finite GX viewport"}, {}};
     }
     const auto offset = state.bp(0x59);
     r.quad_offset = {{int(offset & 0x3ff) * 2, int((offset >> 10) & 0x3ff) * 2}};
@@ -43,7 +42,8 @@ RasterCapture capture_raster(const State& state) {
         const int extent = axis ? EfbLayout::rows : EfbLayout::width;
         const bool direct = last - q >= 0, wrapped = first - q + 2048 < extent;
         if (direct && wrapped && first <= last)
-            return {{RasterError::unsupported_state, "GX quad offset splits the scissor across the coordinate wrap"}, {}};
+            return {{RasterError::unsupported_state, "GX quad offset splits the scissor across the coordinate wrap"},
+                    {}};
         shift[axis] = wrapped ? 2048 - q : -q;
     }
     const auto& v = r.viewport.xf;
@@ -67,11 +67,13 @@ RasterCapture capture_raster(const State& state) {
     }
     int height = r.efb.height;
     if (r.strip) {
-        y0 -= r.efb.height; y1 -= r.efb.height;
+        y0 -= r.efb.height;
+        y1 -= r.efb.height;
         r.viewport.top -= r.efb.height;
         height = r.efb.strip_height();
     } else {
-        y0 = std::min(y0, r.efb.height); y1 = std::min(y1, r.efb.height);
+        y0 = std::min(y0, r.efb.height);
+        y1 = std::min(y1, r.efb.height);
     }
     r.scissor = {x0, height - y1, std::max(0, x1 - x0), std::max(0, y1 - y0)};
     for (unsigned i = 0; i < r.coordinates.size(); ++i) {
@@ -88,7 +90,7 @@ RasterCapture capture_raster(const State& state) {
     r.pixel_control = state.bp(0x43);
     r.field_mask = state.bp(0x44);
     r.texture_field_mode = state.bp(0x68);
-    r.z_texture = {{state.bp(0xf4),state.bp(0xf5)}};
+    r.z_texture = {{state.bp(0xf4), state.bp(0xf5)}};
     for (unsigned i = 0; i < r.fog.size(); ++i) r.fog[i] = state.bp(0xe8 + i);
     r.state_revision = state.revision();
     return {{}, std::move(result)};
@@ -96,9 +98,7 @@ RasterCapture capture_raster(const State& state) {
 
 GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, GuardBand guard_band,
                                   FractionalViewport fractional) {
-    auto reject = [](const char* message) {
-        return GlesRasterResult{{RasterError::unsupported_state, message}, {}};
-    };
+    auto reject = [](const char* message) { return GlesRasterResult{{RasterError::unsupported_state, message}, {}}; };
     if (r.split) {
         auto frame = r;
         frame.split = false;
@@ -141,9 +141,8 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
             return plan_gles_raster(clipped, rgba6_copy, GuardBand::reject);
         }
     }
-    if (!integral_int(r.viewport.left) || !integral_int(gl_y) ||
-        !integral_int(r.viewport.width) || !integral_int(r.viewport.height) ||
-        r.viewport.width <= 0 || r.viewport.height <= 0)
+    if (!integral_int(r.viewport.left) || !integral_int(gl_y) || !integral_int(r.viewport.width) ||
+        !integral_int(r.viewport.height) || r.viewport.width <= 0 || r.viewport.height <= 0)
         return reject("fractional, reversed, empty or out-of-range GLES viewport");
     if (r.scissor.width && r.scissor.height &&
         (r.scissor.x < r.viewport.left || r.scissor.y < gl_y ||
@@ -154,8 +153,8 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
         return reject("flat shading, multisampling or Z-freeze is not implemented");
     if ((r.pixel_control & 0x3f) != (rgba6_copy ? 1u : 0u))
         return reject("GLES requires RGB8/RGBA6 with linear Z encoding");
-    float far_depth = r.viewport.xf[5]/16777216.0f;
-    float near_depth = far_depth-r.viewport.xf[2]/16777216.0f;
+    float far_depth = r.viewport.xf[5] / 16777216.0f;
+    float near_depth = far_depth - r.viewport.xf[2] / 16777216.0f;
     if ((r.z_mode & ~0x1fu) || ((r.z_mode & 1) && !depth_range_fits(near_depth, far_depth)))
         return reject("unsupported GX depth mode or viewport depth range");
     near_depth = std::clamp(near_depth, 0.0f, 1.0f);
@@ -164,11 +163,10 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
         return reject("interlaced field state is not implemented");
     if ((r.fog[0] & (1u << 10)) || (r.fog[9] & (7u << 21)))
         return reject("GX fog or range adjustment is not implemented");
-    if (r.color_mode & (rgba6_copy ? (1u<<1) : ((1u << 1) | (1u << 11))))
+    if (r.color_mode & (rgba6_copy ? (1u << 1) : ((1u << 1) | (1u << 11))))
         return reject("logic or subtract blend is not implemented");
     // Constant alpha (bit 8) needs no check: RGB8 stores no alpha, and RGBA6's comes from the pixel shader.
-    if (r.destination_alpha & 0x600)
-        return reject("YUV destination state is not implemented");
+    if (r.destination_alpha & 0x600) return reject("YUV destination state is not implemented");
     GlesRasterPlan p;
     p.strip = r.strip;
     p.viewport = {int(r.viewport.left), int(gl_y), int(r.viewport.width), int(r.viewport.height)};
@@ -178,11 +176,12 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
     p.cull = (r.gen_mode >> 14) & 3;
     ZTexture z_texture;
     if (!decode_z_texture(r.z_texture[0], r.z_texture[1], z_texture)) return reject("reserved GX Z-texture state");
-    p.depth_test = r.z_mode & 1; p.depth_write = r.z_mode & 16;
+    p.depth_test = r.z_mode & 1;
+    p.depth_write = r.z_mode & 16;
     p.depth_compare = (r.z_mode >> 1) & 7;
     // A Z texture needs the late depth test (GX manual 11.2).
     p.early_depth = p.depth_test && (r.pixel_control & 64) && !z_texture.active();
-    p.depth_range = {{near_depth,far_depth}};
+    p.depth_range = {{near_depth, far_depth}};
     p.source_factor = (r.color_mode >> 8) & 7;
     p.destination_factor = (r.color_mode >> 5) & 7;
     if (p.blend && (p.source_factor >= 6 || p.destination_factor >= 6))
@@ -191,9 +190,7 @@ GlesRasterResult plan_gles_raster(const RasterSnapshot& r, bool rgba6_copy, Guar
 }
 
 GlesRasterResult plan_gles_raster_fast(const RasterSnapshot& r, GuardBand guard_band, FractionalViewport fractional) {
-    auto reject = [](const char* message) {
-        return GlesRasterResult{{RasterError::unsupported_state, message}, {}};
-    };
+    auto reject = [](const char* message) { return GlesRasterResult{{RasterError::unsupported_state, message}, {}}; };
     const bool rgba6 = (r.pixel_control & 7) == 1;
     RasterSnapshot base = r;
     base.pixel_control = r.pixel_control & ~7u;
@@ -210,13 +207,20 @@ GlesRasterResult plan_gles_raster_fast(const RasterSnapshot& r, GuardBand guard_
     p.destination_factor = (r.color_mode >> 5) & 7;
     p.alpha_write = rgba6 && (r.color_mode & 0x10);
     p.blend_alpha = rgba6;
-    if (r.color_mode & (1u << 11)) { p.blend = true; p.subtract = true; p.source_factor = p.destination_factor = 1; }
-    else if (r.color_mode & 1) p.blend = true;
+    if (r.color_mode & (1u << 11)) {
+        p.blend = true;
+        p.subtract = true;
+        p.source_factor = p.destination_factor = 1;
+    } else if (r.color_mode & 1) p.blend = true;
     else if (r.color_mode & 2) {
         const auto logic = (r.color_mode >> 12) & 15;
-        if (logic == 0) { p.blend = true; p.source_factor = p.destination_factor = 0; }
-        else if (logic == 5) { p.color_write = false; p.alpha_write = false; }
-        else if (logic != 3) return reject("GX logic operation is not implemented");
+        if (logic == 0) {
+            p.blend = true;
+            p.source_factor = p.destination_factor = 0;
+        } else if (logic == 5) {
+            p.color_write = false;
+            p.alpha_write = false;
+        } else if (logic != 3) return reject("GX logic operation is not implemented");
     }
     if (p.blend && !rgba6 && (p.source_factor >= 6 || p.destination_factor >= 6))
         return reject("destination-alpha blend factors require an alpha EFB");
@@ -235,8 +239,8 @@ GlesRasterResult plan_gles_raster_fast(const RasterSnapshot& r, GuardBand guard_
         }
     }
     p.fog = plan_fog(r);
-    const float far_depth = r.viewport.xf[5]/16777216.0f;
-    if (p.fog.type && !depth_range_fits(far_depth-r.viewport.xf[2]/16777216.0f, far_depth))
+    const float far_depth = r.viewport.xf[5] / 16777216.0f;
+    if (p.fog.type && !depth_range_fits(far_depth - r.viewport.xf[2] / 16777216.0f, far_depth))
         return reject("fog over an unsupported viewport depth range");
     if (p.fog.type == 1 || p.fog.type == 3) return reject("unknown GX fog type");
     return planned;
@@ -281,7 +285,8 @@ float fog_start(const GlesRasterPlan::Fog& fog) {
     const double widest = fog.range ? std::max(1.0f, *std::max_element(fog.table.begin(), fog.table.end())) : 1.0f;
     // The margins exceed the shader's rounding.
     const double limit = c * (1 - 1e-5);
-    const double start = fog.orthographic ? (a > 0 ? limit / (a * widest) : 1.0) : (b - a * widest / limit - 1.0 / (1 << 21)) / shift;
+    const double start =
+        fog.orthographic ? (a > 0 ? limit / (a * widest) : 1.0) : (b - a * widest / limit - 1.0 / (1 << 21)) / shift;
     return std::isfinite(start) ? static_cast<float>(std::clamp(start, -1.0, 1.0)) : -1;
 }
 

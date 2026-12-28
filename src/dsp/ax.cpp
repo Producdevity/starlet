@@ -62,18 +62,15 @@ constexpr u16 kCoefBases[3] = {0x1000, 0x1200, 0x1400};
 // IRAM addresses of the mixing routines, by the mixer control's main, aux A and aux B fields.
 constexpr u16 kMainMixers[16] = {0x0875, 0x0876, 0x0882, 0x088E, 0x08A0, 0x08AC, 0x08C3, 0x08DA,
                                  0x0875, 0x08F7, 0x0904, 0x0911, 0x0924, 0x0931, 0x094A, 0x0963};
-constexpr u16 kAuxAMixers[32] = {0x0875, 0x0982, 0x098E, 0x099A, 0x0875, 0x09AC, 0x09B9, 0x09C6,
-                                 0x09D9, 0x09E5, 0x09F2, 0x09FF, 0x09D9, 0x0A0C, 0x0A19, 0x0A26,
-                                 0x0875, 0x0982, 0x098E, 0x099A, 0x0875, 0x09AC, 0x09B9, 0x09C6,
-                                 0x0A33, 0x0A40, 0x0A4E, 0x0A5C, 0x0A33, 0x0A6A, 0x0A78, 0x0A86};
-constexpr u16 kAuxBMixers[64] = {0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE, 0x0ACB, 0x0AD8,
-                                 0x0AEB, 0x0AF7, 0x0B04, 0x0B11, 0x0AEB, 0x0B1E, 0x0B2B, 0x0B38,
-                                 0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE, 0x0ACB, 0x0AD8,
-                                 0x0B45, 0x0B50, 0x0B5E, 0x0B6C, 0x0B45, 0x0B7A, 0x0B88, 0x0B96,
-                                 0x0875, 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB, 0x0BE8,
-                                 0x0AEB, 0x0BFB, 0x0C08, 0x0C15, 0x0AEB, 0x0C22, 0x0C2F, 0x0C3C,
-                                 0x0875, 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB, 0x0BE8,
-                                 0x0B45, 0x0C49, 0x0C57, 0x0C65, 0x0B45, 0x0C73, 0x0C81, 0x0C8F};
+constexpr u16 kAuxAMixers[32] = {0x0875, 0x0982, 0x098E, 0x099A, 0x0875, 0x09AC, 0x09B9, 0x09C6, 0x09D9, 0x09E5, 0x09F2,
+                                 0x09FF, 0x09D9, 0x0A0C, 0x0A19, 0x0A26, 0x0875, 0x0982, 0x098E, 0x099A, 0x0875, 0x09AC,
+                                 0x09B9, 0x09C6, 0x0A33, 0x0A40, 0x0A4E, 0x0A5C, 0x0A33, 0x0A6A, 0x0A78, 0x0A86};
+constexpr u16 kAuxBMixers[64] = {0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE, 0x0ACB, 0x0AD8, 0x0AEB, 0x0AF7, 0x0B04,
+                                 0x0B11, 0x0AEB, 0x0B1E, 0x0B2B, 0x0B38, 0x0875, 0x0A94, 0x0AA0, 0x0AAC, 0x0875, 0x0ABE,
+                                 0x0ACB, 0x0AD8, 0x0B45, 0x0B50, 0x0B5E, 0x0B6C, 0x0B45, 0x0B7A, 0x0B88, 0x0B96, 0x0875,
+                                 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB, 0x0BE8, 0x0AEB, 0x0BFB, 0x0C08, 0x0C15,
+                                 0x0AEB, 0x0C22, 0x0C2F, 0x0C3C, 0x0875, 0x0BA4, 0x0BB0, 0x0BBC, 0x0875, 0x0BCE, 0x0BDB,
+                                 0x0BE8, 0x0B45, 0x0C49, 0x0C57, 0x0C65, 0x0B45, 0x0C73, 0x0C81, 0x0C8F};
 // By the whole mixer control.
 constexpr u16 kEarlyMixers[32] = {0x0768, 0x077A, 0x079D, 0x07C0, 0x07F4, 0x0811, 0x0844, 0x0877,
                                   0x08C6, 0x08D9, 0x08FE, 0x0923, 0x095A, 0x0979, 0x09AF, 0x09E5,
@@ -86,15 +83,14 @@ struct Version {
     u32 pb_words;
     u16 stream_loops;
     u16 last_command;
-    u16 src[3];   // polyphase, linear, none
+    u16 src[3]; // polyphase, linear, none
     bool early;
 };
 constexpr Version kAx{"AX", 0xE48, 0x62, 0xBE1, 0x13, {0x069E, 0x0753, 0x0814}, false};
 constexpr Version kAxEarly{"early AX", 0xE44, 0x60, 0xBDD, 0x12, {0x05A8, 0x065D, 0x0707}, true};
 
 // n for a routine outside the table.
-template <std::size_t n>
-u16 mixer_index(const u16 (&table)[n], u16 routine) {
+template <std::size_t n> u16 mixer_index(const u16 (&table)[n], u16 routine) {
     for (std::size_t i = 0; i < n; ++i)
         if (table[i] == routine) return static_cast<u16>(i);
     return n;
@@ -112,11 +108,12 @@ u16 mid40(s64 acc) {
 }
 
 // Rounds to the high part, ties to even.
-s64 rounded_product(s64 prod) { return (prod & 0x10000) ? (prod + 0x8000) & ~s64(0xFFFF) : (prod + 0x7FFF) & ~s64(0xFFFF); }
+s64 rounded_product(s64 prod) {
+    return (prod & 0x10000) ? (prod + 0x8000) & ~s64(0xFFFF) : (prod + 0x7FFF) & ~s64(0xFFFF);
+}
 
 // Keeps the version's addresses constant in the mixing loops.
-template <bool Early>
-class Ax final : public Microcode {
+template <bool Early> class Ax final : public Microcode {
 public:
     Ax(Host& host, const Options& options)
         : host_(host), verbosity_(options.verbosity), skip_voices_(options.skip_voices), coef_(coef_rom()) {
@@ -366,8 +363,7 @@ private:
         }
         const s64 address = wrap40(static_cast<s32>(next_address()) + static_cast<s64>(offset));
         dram_[kCompressorList] = ar0_;
-        dma_in(kScratch, (static_cast<u32>(mid40(address)) << 16) | static_cast<u16>(address), 0x140,
-               DmaData::samples);
+        dma_in(kScratch, (static_cast<u32>(mid40(address)) << 16) | static_cast<u16>(address), 0x140, DmaData::samples);
         for (u16 bus : {u16(0x000), u16(0x140)}) {
             for (int i = 0; i < 160; ++i) {
                 const s64 g = dram_[kScratch + i];
@@ -755,8 +751,7 @@ private:
         const u16 in = dram_[input_field], bus = dram_[bus_field];
 #if defined(__aarch64__)
         // Where the areas overlap, each sample reads what the one before it wrote.
-        if (bus <= kDramWords - 64 && in <= kDramWords - 32 &&
-            (bus + 64 <= in || in + 32 <= bus) &&
+        if (bus <= kDramWords - 64 && in <= kDramWords - 32 && (bus + 64 <= in || in + 32 <= bus) &&
             (!ramp || bus + 64 <= kScratch || kScratch + 32 <= bus)) {
             return ramp ? ax_detail::mix_arm<true>(dram_ + bus, dram_ + in, dram_ + kScratch, vol)
                         : ax_detail::mix_arm<false>(dram_ + bus, dram_ + in, nullptr, vol);
@@ -774,8 +769,7 @@ private:
         return mid40(prod);
     }
 
-    void mix_pair(bool left, bool right, bool ramp, u16 in_l, u16 in_r, u16 vol_l, u16 bus_l, u16 dpop_l,
-                  u16 dpop_r) {
+    void mix_pair(bool left, bool right, bool ramp, u16 in_l, u16 in_r, u16 vol_l, u16 bus_l, u16 dpop_l, u16 dpop_r) {
         if (left && right) {
             const u16 l = mix(in_l, vol_l, bus_l, ramp);
             const u16 r = mix(in_r, vol_l + 2, bus_l + 1, ramp);
@@ -857,8 +851,7 @@ private:
     int reported_ = 0;
 };
 
-template <bool Early>
-void Ax<Early>::unsupported(const char* format, ...) {
+template <bool Early> void Ax<Early>::unsupported(const char* format, ...) {
     if (reported_++ >= 8) return;
     char line[256];
     va_list args;

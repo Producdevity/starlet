@@ -16,7 +16,9 @@
 #include <vector>
 
 namespace starlet::gx {
-namespace gl { class RenderPass; }
+namespace gl {
+class RenderPass;
+}
 
 struct GlesDirectLimits {
     // Decoded textures kept for later frames. Those of this frame and the previous one stay up to texture_bytes_in_use:
@@ -98,11 +100,11 @@ struct GlesResidentCopy {
     bool owns(std::size_t begin, std::size_t end) const;
     // Calls f(begin, end) in order for each range the copy writes and no newer copy covers, until f returns false;
     // returns false then.
-    template<class F> bool each_owned(F f) const;
+    template <class F> bool each_owned(F f) const;
     // Encodes the texture's RGBA8 texels into memory, except the covered ranges.
     void store(const std::vector<std::uint8_t>& pixels) const;
 };
-template<class F> bool GlesResidentCopy::each_owned(F f) const {
+template <class F> bool GlesResidentCopy::each_owned(F f) const {
     const bool contiguous = !rows.count || rows.bytes >= rows.stride;
     const std::size_t count = contiguous ? 1 : rows.count;
     for (std::size_t row = 0; row < count; ++row) {
@@ -167,7 +169,8 @@ struct GlesDirectStats {
 // Whether the GL thread links a program the builder has not delivered: once its draws have waited link_ms since the
 // request (0: never), and no sooner than interval_ms after its last such link ended (since_link).
 bool link_unready_program(bool requested, std::chrono::milliseconds waited, unsigned link_ms,
-                          std::chrono::milliseconds since_link = std::chrono::milliseconds::max(), unsigned interval_ms = 0);
+                          std::chrono::milliseconds since_link = std::chrono::milliseconds::max(),
+                          unsigned interval_ms = 0);
 
 // Owner-thread direct draw path. Each draw is fully read from State and source memory before returning, without GL
 // calls. flush() hands the recorded segment to Target::execute; call it before any other EFB access. Texture
@@ -176,8 +179,14 @@ class GlesDirect {
 public:
     // A segment that draws only inside one strip rectangle and whose first draw covers it, so the strip's old pixels
     // are not read. depth: that draw also writes the depth.
-    struct StripTile { RasterRect rectangle; bool depth = false; };
-    struct TilePlace { unsigned framebuffer = 0; int column = 0; };
+    struct StripTile {
+        RasterRect rectangle;
+        bool depth = false;
+    };
+    struct TilePlace {
+        unsigned framebuffer = 0;
+        int column = 0;
+    };
     struct Target {
         unsigned framebuffer = 0; // GLuint of the EFB.
         // The EFB color texture alone, for segments without depth, so tilers neither load nor store the depth buffer.
@@ -202,7 +211,8 @@ public:
         // GL thread, before a resident copy's texture is used: renders the copy if it still waits.
         std::function<void(unsigned texture)> settle_copy;
         // Any thread: none for unknown words.
-        std::function<std::optional<GlesInternalPrograms::Sources>(const std::vector<std::uint32_t>& words)> internal_sources;
+        std::function<std::optional<GlesInternalPrograms::Sources>(const std::vector<std::uint32_t>& words)>
+            internal_sources;
     };
     GlesDirect(GlesDirectLimits, FramebufferFetch, Target);
     ~GlesDirect();
@@ -211,7 +221,8 @@ public:
     void draw(const State&, const Draw&, MemoryReader&, TextureCmprModel);
     // GL thread: links one of the renderer's own programs through the cache in program_cache/internal and
     // adds words to programs.list.
-    unsigned link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex, const std::string& fragment);
+    unsigned link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex,
+                           const std::string& fragment);
     void flush();
     // As flush(), but the recorded draws are not rendered. Their textures, programs and geometry still reach the GL
     // side.
@@ -225,13 +236,16 @@ public:
     // Registers a GPU-resident copy at token and returns its texture and a framebuffer to render into. Overlapped
     // copies are replaced; partly overlapped ones keep their other bytes on the GPU. Call after flush(), and flush()
     // again before rendering into the target, whose creation is queued.
-    struct ResidentTarget { unsigned texture = 0, framebuffer = 0; };
+    struct ResidentTarget {
+        unsigned texture = 0, framebuffer = 0;
+    };
     // write_back: the sequence number of a copy that also reaches memory (GlesRenderer::write_back), or 0. landed:
     // memory already holds the copy's bytes (GlesRenderer::copy_texture_known). Neither kind is stamped.
-    ResidentTarget resident_copy(const TextureCopy&, std::uint32_t token, std::uint8_t* destination, std::size_t capacity,
-                                 std::uint64_t write_back = 0, bool landed = false);
+    ResidentTarget resident_copy(const TextureCopy&, std::uint32_t token, std::uint8_t* destination,
+                                 std::size_t capacity, std::uint64_t write_back = 0, bool landed = false);
     // Whether token's resident copy is like this one, and it and its memory both hold contents.
-    bool holds_copy(const TextureCopy&, std::uint32_t token, const std::uint8_t* destination, const std::uint8_t* contents) const;
+    bool holds_copy(const TextureCopy&, std::uint32_t token, const std::uint8_t* destination,
+                    const std::uint8_t* contents) const;
     // Stores a written-back copy's texels (encoded: its own bytes) outside its covered ranges. False, with nothing
     // written, when the copy is gone or the game changed its memory first.
     bool land_write_back(std::uint32_t token, std::uint64_t write_back, std::vector<std::uint8_t> texels, bool encoded);
@@ -249,6 +263,7 @@ public:
     // Not running without a builder.
     GlesProgramBuilderStats program_builder() const;
     void build_programs_in_background();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

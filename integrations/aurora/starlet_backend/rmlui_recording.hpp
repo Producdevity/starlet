@@ -19,24 +19,24 @@ struct Gradient;
 using Matrix = std::array<float, 16>; // column-major
 
 struct Vec2 {
-  float x = 0.f, y = 0.f;
+    float x = 0.f, y = 0.f;
 };
 
 // right and bottom are exclusive.
 struct Rect {
-  int left = 0, top = 0, right = 0, bottom = 0;
-  int width() const { return right - left; }
-  int height() const { return bottom - top; }
-  bool empty() const { return right <= left || bottom <= top; }
+    int left = 0, top = 0, right = 0, bottom = 0;
+    int width() const { return right - left; }
+    int height() const { return bottom - top; }
+    bool empty() const { return right <= left || bottom <= top; }
 };
 
 enum class ClipOperation : std::uint8_t { Set, SetInverse, Intersect };
 
 struct ClipStep {
-  ClipOperation operation = ClipOperation::Set;
-  std::shared_ptr<Geometry> geometry;
-  Vec2 translation;
-  std::shared_ptr<const Matrix> transform;
+    ClipOperation operation = ClipOperation::Set;
+    std::shared_ptr<Geometry> geometry;
+    Vec2 translation;
+    std::shared_ptr<const Matrix> transform;
 };
 using ClipMask = std::vector<ClipStep>;
 
@@ -49,74 +49,74 @@ enum class FilterKind : std::uint8_t { Opacity, Blur, DropShadow, ColorMatrix, M
 struct MaskImage {};
 
 struct Filter {
-  FilterKind kind = FilterKind::Opacity;
-  float value = 1.f;       // opacity, blur sigma or drop-shadow sigma; brightness's factor
-  bool brightness = false; // a colour matrix that scales the colours by value
-  Vec2 offset;
-  std::array<float, 4> color{};
-  Matrix matrix{};
-  std::shared_ptr<MaskImage> mask;
+    FilterKind kind = FilterKind::Opacity;
+    float value = 1.f;       // opacity, blur sigma or drop-shadow sigma; brightness's factor
+    bool brightness = false; // a colour matrix that scales the colours by value
+    Vec2 offset;
+    std::array<float, 4> color{};
+    Matrix matrix{};
+    std::shared_ptr<MaskImage> mask;
 };
 
 struct Draw {
-  std::shared_ptr<Geometry> geometry;
-  std::shared_ptr<Texture> texture;
-  std::shared_ptr<const Gradient> gradient;
-  std::shared_ptr<const Matrix> transform;
-  std::shared_ptr<const ClipMask> clip;
-  Vec2 translation;
-  std::optional<Rect> scissor;
-  std::array<float, 4> tint{1.f, 1.f, 1.f, 1.f};
+    std::shared_ptr<Geometry> geometry;
+    std::shared_ptr<Texture> texture;
+    std::shared_ptr<const Gradient> gradient;
+    std::shared_ptr<const Matrix> transform;
+    std::shared_ptr<const ClipMask> clip;
+    Vec2 translation;
+    std::optional<Rect> scissor;
+    std::array<float, 4> tint{1.f, 1.f, 1.f, 1.f};
 };
 
 struct Push {};
 struct Pop {};
 
 struct Composite {
-  int source = 0, destination = 0;
-  bool replace = false;
-  std::shared_ptr<const std::vector<Filter>> filters;
-  std::optional<Rect> scissor;
-  std::shared_ptr<const ClipMask> clip;
+    int source = 0, destination = 0;
+    bool replace = false;
+    std::shared_ptr<const std::vector<Filter>> filters;
+    std::optional<Rect> scissor;
+    std::shared_ptr<const ClipMask> clip;
 };
 
 struct SaveTexture {
-  std::shared_ptr<Texture> texture;
-  Rect region;
+    std::shared_ptr<Texture> texture;
+    Rect region;
 };
 
 struct SaveMask {
-  std::shared_ptr<MaskImage> mask;
+    std::shared_ptr<MaskImage> mask;
 };
 
 struct Command {
-  int layer = 0;        // 0 is the window; Push and Pop name the layer they add or remove
-  bool hoisted = false; // runs before the window's pass
-  std::variant<Draw, Push, Pop, Composite, SaveTexture, SaveMask> op;
+    int layer = 0;        // 0 is the window; Push and Pop name the layer they add or remove
+    bool hoisted = false; // runs before the window's pass
+    std::variant<Draw, Push, Pop, Composite, SaveTexture, SaveMask> op;
 };
 
 // With effects off, a saved layer's draws render straight into its texture.
 struct SavedLayer {
-  std::shared_ptr<Texture> texture;
-  Rect region;
-  std::vector<Draw> draws;
+    std::shared_ptr<Texture> texture;
+    Rect region;
+    std::vector<Draw> draws;
 };
 
 // The texture-saving layers of a frame that was never presented, with its viewport.
 struct Prelude {
-  int width = 0, height = 0;
-  std::vector<Command> commands;
+    int width = 0, height = 0;
+    std::vector<Command> commands;
 };
 
 struct Frame {
-  int x = 0, y = 0, width = 0, height = 0;
-  std::vector<Command> commands;
-  std::vector<Prelude> prelude;
-  std::vector<SavedLayer> saved_layers;
-  bool layered = false; // commands push layers
-  bool hoisted = false;
-  std::vector<std::shared_ptr<Geometry>> dead_geometry;
-  std::vector<std::shared_ptr<Texture>> dead_textures;
+    int x = 0, y = 0, width = 0, height = 0;
+    std::vector<Command> commands;
+    std::vector<Prelude> prelude;
+    std::vector<SavedLayer> saved_layers;
+    bool layered = false; // commands push layers
+    bool hoisted = false;
+    std::vector<std::shared_ptr<Geometry>> dead_geometry;
+    std::vector<std::shared_ptr<Texture>> dead_textures;
 };
 
 // To what effects off would have recorded, for when layers cannot be composited.
@@ -125,62 +125,62 @@ void flatten(Frame& frame);
 // Main thread.
 class Recording {
 public:
-  // Kept past their layer's pop by hoisted layers and mask images.
-  static constexpr int kMaxHeldTargets = 2;
+    // Kept past their layer's pop by hoisted layers and mask images.
+    static constexpr int kMaxHeldTargets = 2;
 
-  explicit Recording(bool effects) : effects_(effects) {}
+    explicit Recording(bool effects) : effects_(effects) {}
 
-  void begin(int x, int y, int width, int height);
-  bool idle() const { return !pending_ && dead_geometry_.empty() && dead_textures_.empty(); }
-  void publish();
-  std::shared_ptr<Frame> take() { return std::move(pending_); }
-  bool pending_draws() const;
+    void begin(int x, int y, int width, int height);
+    bool idle() const { return !pending_ && dead_geometry_.empty() && dead_textures_.empty(); }
+    void publish();
+    std::shared_ptr<Frame> take() { return std::move(pending_); }
+    bool pending_draws() const;
 
-  void release(std::shared_ptr<Geometry> geometry) { dead_geometry_.push_back(std::move(geometry)); }
-  void release(std::shared_ptr<Texture> texture) { dead_textures_.push_back(std::move(texture)); }
+    void release(std::shared_ptr<Geometry> geometry) { dead_geometry_.push_back(std::move(geometry)); }
+    void release(std::shared_ptr<Texture> texture) { dead_textures_.push_back(std::move(texture)); }
 
-  void enable_scissor(bool enable) { scissored_ = enable; }
-  void set_scissor(Rect region) { scissor_ = region; }
-  void enable_clip_mask(bool enable) { clip_enabled_ = enable; }
-  void clip_mask(ClipOperation operation, std::shared_ptr<Geometry> geometry, Vec2 translation);
-  void set_transform(std::shared_ptr<const Matrix> transform) { transform_ = std::move(transform); }
+    void enable_scissor(bool enable) { scissored_ = enable; }
+    void set_scissor(Rect region) { scissor_ = region; }
+    void enable_clip_mask(bool enable) { clip_enabled_ = enable; }
+    void clip_mask(ClipOperation operation, std::shared_ptr<Geometry> geometry, Vec2 translation);
+    void set_transform(std::shared_ptr<const Matrix> transform) { transform_ = std::move(transform); }
 
-  void draw(std::shared_ptr<Geometry> geometry, Vec2 translation, std::shared_ptr<Texture> texture,
-            std::shared_ptr<const Gradient> gradient);
-  // 0 outside a frame.
-  int push_layer();
-  void composite(int source, int destination, bool replace, std::vector<Filter> filters);
-  void pop_layer();
-  // What a texture saved from the top layer would hold: the scissor, when a layer is pushed.
-  std::optional<Rect> saveable_region() const;
-  // Requires saveable_region().
-  void save_texture(std::shared_ptr<Texture> texture);
-  // Null when the layer cannot be a mask; its draws then stay in the layer.
-  std::shared_ptr<MaskImage> save_mask();
+    void draw(std::shared_ptr<Geometry> geometry, Vec2 translation, std::shared_ptr<Texture> texture,
+              std::shared_ptr<const Gradient> gradient);
+    // 0 outside a frame.
+    int push_layer();
+    void composite(int source, int destination, bool replace, std::vector<Filter> filters);
+    void pop_layer();
+    // What a texture saved from the top layer would hold: the scissor, when a layer is pushed.
+    std::optional<Rect> saveable_region() const;
+    // Requires saveable_region().
+    void save_texture(std::shared_ptr<Texture> texture);
+    // Null when the layer cannot be a mask; its draws then stay in the layer.
+    std::shared_ptr<MaskImage> save_mask();
 
 private:
-  std::optional<Rect> scissor() const { return scissored_ ? std::optional<Rect>(scissor_) : std::nullopt; }
-  std::shared_ptr<const ClipMask> clip() const { return clip_enabled_ ? clip_ : nullptr; }
-  std::size_t content_start(int layer) const { return starts_[layer] + (folded_[layer] ? 0 : 1); }
-  bool foldable(int layer, const std::vector<Filter>& filters) const;
-  void fold(int layer, const std::array<float, 4>& tint);
-  void hoist(int layer);
+    std::optional<Rect> scissor() const { return scissored_ ? std::optional<Rect>(scissor_) : std::nullopt; }
+    std::shared_ptr<const ClipMask> clip() const { return clip_enabled_ ? clip_ : nullptr; }
+    std::size_t content_start(int layer) const { return starts_[layer] + (folded_[layer] ? 0 : 1); }
+    bool foldable(int layer, const std::vector<Filter>& filters) const;
+    void fold(int layer, const std::array<float, 4>& tint);
+    void hoist(int layer);
 
-  const bool effects_;
-  std::shared_ptr<Frame> frame_, pending_;
-  std::size_t last_commands_ = 0;
-  int depth_ = 0;
-  int held_ = 0;                    // targets held this frame, at most kMaxHeldTargets
-  std::vector<std::size_t> saves_;  // SaveTexture commands
-  std::vector<std::size_t> starts_; // index of each live layer's Push, or of its first command
-  std::vector<bool> folded_;        // the layer has no Push and its draws go to its parent
-  Rect scissor_;
-  bool scissored_ = false;
-  std::shared_ptr<const Matrix> transform_;
-  bool clip_enabled_ = false;
-  std::shared_ptr<const ClipMask> clip_;
-  std::vector<std::shared_ptr<Geometry>> dead_geometry_;
-  std::vector<std::shared_ptr<Texture>> dead_textures_;
+    const bool effects_;
+    std::shared_ptr<Frame> frame_, pending_;
+    std::size_t last_commands_ = 0;
+    int depth_ = 0;
+    int held_ = 0;                    // targets held this frame, at most kMaxHeldTargets
+    std::vector<std::size_t> saves_;  // SaveTexture commands
+    std::vector<std::size_t> starts_; // index of each live layer's Push, or of its first command
+    std::vector<bool> folded_;        // the layer has no Push and its draws go to its parent
+    Rect scissor_;
+    bool scissored_ = false;
+    std::shared_ptr<const Matrix> transform_;
+    bool clip_enabled_ = false;
+    std::shared_ptr<const ClipMask> clip_;
+    std::vector<std::shared_ptr<Geometry>> dead_geometry_;
+    std::vector<std::shared_ptr<Texture>> dead_textures_;
 };
 
 } // namespace aurora::starlet_backend::rmlui

@@ -28,7 +28,7 @@ struct FakeHost : Host {
     std::vector<std::uint8_t> mem2;
     std::vector<std::uint8_t> aram_bytes = std::vector<std::uint8_t>(kAramBytes);
     Mails mails;
-    std::mutex mails_mutex;   // the Wii AX model's render thread sends mails too
+    std::mutex mails_mutex; // the Wii AX model's render thread sends mails too
     std::vector<std::string> lines;
 
     void send_mail(std::uint32_t mail, bool interrupt) override {
@@ -76,7 +76,9 @@ struct FakeHost : Host {
         const std::uint8_t* p = main_memory(address, 2);
         return static_cast<std::uint16_t>((p[0] << 8) | p[1]);
     }
-    std::uint32_t get32(std::uint32_t address) { return (static_cast<std::uint32_t>(get16(address)) << 16) | get16(address + 2); }
+    std::uint32_t get32(std::uint32_t address) {
+        return (static_cast<std::uint32_t>(get16(address)) << 16) | get16(address + 2);
+    }
 };
 
 void coefficients() {
@@ -149,14 +151,29 @@ void workload() {
     field(0x5D, 1);
     field(0x5F, 0x6000);
     field(0x60, 0x2000);
-    const std::uint16_t words[] = {
-        0x0, static_cast<std::uint16_t>(studio >> 16), static_cast<std::uint16_t>(studio),
-        0x2, 0, static_cast<std::uint16_t>(pb), 0x3,
-        0x4, static_cast<std::uint16_t>(aux_send >> 16), static_cast<std::uint16_t>(aux_send),
-        static_cast<std::uint16_t>(aux_receive >> 16), static_cast<std::uint16_t>(aux_receive),
-        0x12, 0x2000, 0x0004, static_cast<std::uint16_t>(gains >> 16), static_cast<std::uint16_t>(gains),
-        0xE, static_cast<std::uint16_t>(sbuffer >> 16), static_cast<std::uint16_t>(sbuffer),
-        static_cast<std::uint16_t>(output >> 16), static_cast<std::uint16_t>(output), 0xF};
+    const std::uint16_t words[] = {0x0,
+                                   static_cast<std::uint16_t>(studio >> 16),
+                                   static_cast<std::uint16_t>(studio),
+                                   0x2,
+                                   0,
+                                   static_cast<std::uint16_t>(pb),
+                                   0x3,
+                                   0x4,
+                                   static_cast<std::uint16_t>(aux_send >> 16),
+                                   static_cast<std::uint16_t>(aux_send),
+                                   static_cast<std::uint16_t>(aux_receive >> 16),
+                                   static_cast<std::uint16_t>(aux_receive),
+                                   0x12,
+                                   0x2000,
+                                   0x0004,
+                                   static_cast<std::uint16_t>(gains >> 16),
+                                   static_cast<std::uint16_t>(gains),
+                                   0xE,
+                                   static_cast<std::uint16_t>(sbuffer >> 16),
+                                   static_cast<std::uint16_t>(sbuffer),
+                                   static_cast<std::uint16_t>(output >> 16),
+                                   static_cast<std::uint16_t>(output),
+                                   0xF};
     for (std::uint32_t i = 0; i < sizeof words / sizeof words[0]; ++i) host.put16(list + i * 2, words[i]);
 
     auto m = create_microcode(kAxHash, host);
@@ -171,7 +188,7 @@ void workload() {
     for (std::size_t i = 1; acks && i < mails.size(); ++i)
         acks = mails[i] == std::make_pair(i % 2 ? 0xDCD10002u : 0xDCD10001u, true);
     const std::uint32_t got = microcode_hash(host.main.data(), static_cast<std::uint32_t>(host.main.size()));
-    const std::uint32_t expected = 0x9DDD6E74u;  // Dolphin's LLE leaves the same memory
+    const std::uint32_t expected = 0x9DDD6E74u; // Dolphin's LLE leaves the same memory
     if (got != expected) std::fprintf(stderr, "ax workload hash %08x, expected %08x\n", got, expected);
     check(acks && got == expected && host.lines.empty(), "ax: the workload renders as before");
 }
@@ -189,12 +206,14 @@ void mixing() {
     constexpr std::uint32_t buses = 0x10000, aux_a = 0x11000, aux_b = 0x12000, receive = 0x13000;
     for (std::uint32_t v = 0; v < voices; ++v) {
         const std::uint32_t pb = pbs + v * 0x200;
-        const auto field = [&](std::uint32_t word, std::uint32_t value) { host.put16(pb + word * 2, static_cast<std::uint16_t>(value)); };
+        const auto field = [&](std::uint32_t word, std::uint32_t value) {
+            host.put16(pb + word * 2, static_cast<std::uint16_t>(value));
+        };
         const auto field32 = [&](std::uint32_t word, std::uint32_t value) { host.put32(pb + word * 2, value); };
         field32(0x00, v + 1 < voices ? pb + 0x200 : 0);
         field32(0x02, pb);
-        field(0x04, 2);                   // no resampling
-        field(0x06, random() & 0x7FFF);   // mixers
+        field(0x04, 2);                 // no resampling
+        field(0x06, random() & 0x7FFF); // mixers
         field(0x07, 1);
         for (std::uint32_t w = 0x09; w < 0x1B; w += 2) {
             field(w, random());
@@ -211,9 +230,27 @@ void mixing() {
         field32(0x3D, random() % 0x2000);
         field(0x4F, 0x0800);
     }
-    const std::uint16_t words[] = {0x0, 0, studio, 0x2, pbs >> 16, pbs & 0xFFFF, 0x3, 0x6, buses >> 16, buses & 0xFFFF,
-                                   0x4, aux_a >> 16, aux_a & 0xFFFF, receive >> 16, receive & 0xFFFF,
-                                   0x5, aux_b >> 16, aux_b & 0xFFFF, receive >> 16, receive & 0xFFFF, 0xF};
+    const std::uint16_t words[] = {0x0,
+                                   0,
+                                   studio,
+                                   0x2,
+                                   pbs >> 16,
+                                   pbs & 0xFFFF,
+                                   0x3,
+                                   0x6,
+                                   buses >> 16,
+                                   buses & 0xFFFF,
+                                   0x4,
+                                   aux_a >> 16,
+                                   aux_a & 0xFFFF,
+                                   receive >> 16,
+                                   receive & 0xFFFF,
+                                   0x5,
+                                   aux_b >> 16,
+                                   aux_b & 0xFFFF,
+                                   receive >> 16,
+                                   receive & 0xFFFF,
+                                   0xF};
     for (std::uint32_t i = 0; i < sizeof words / sizeof words[0]; ++i) host.put16(list + i * 2, words[i]);
 
     auto m = create_microcode(kAxHash, host);
@@ -221,7 +258,7 @@ void mixing() {
     m->mail(0xBABE0000u | static_cast<std::uint32_t>(sizeof words));
     m->mail(list);
     const std::uint32_t got = microcode_hash(host.main.data(), static_cast<std::uint32_t>(host.main.size()));
-    const std::uint32_t expected = 0xC5F83B2Bu;  // recorded from the scalar mixer
+    const std::uint32_t expected = 0xC5F83B2Bu; // recorded from the scalar mixer
     if (got != expected) std::fprintf(stderr, "ax mixing hash %08x, expected %08x\n", got, expected);
     check(got == expected && host.lines.empty(), "ax: every mixer renders as before");
 }
@@ -234,32 +271,41 @@ void adpcm_loop() {
         state = state * 1664525u + 1013904223u;
         host.aram_bytes[i] = static_cast<std::uint8_t>(state >> 12);
     }
-    for (std::uint32_t frame = 0; frame < 0x2000; frame += 8) host.aram_bytes[frame] &= 0x3B;   // predictors 0-3, scales up to 11
+    for (std::uint32_t frame = 0; frame < 0x2000; frame += 8)
+        host.aram_bytes[frame] &= 0x3B; // predictors 0-3, scales up to 11
     constexpr std::uint32_t list = 0x1000, studio = 0x1800, pb = 0x2000, output = 0x13000, sbuffer = 0x12000;
     const auto field = [&](std::uint32_t word, std::uint16_t v) { host.put16(pb + word * 2, v); };
     const auto field32 = [&](std::uint32_t word, std::uint32_t v) { host.put32(pb + word * 2, v); };
     field32(0x02, pb);
-    field(0x06, 0x0001);   // main left
+    field(0x06, 0x0001); // main left
     field(0x07, 1);
     field(0x09, 0x7FFF);
-    field(0x37, 1);                  // looping
-    field(0x38, 0x0000);             // ADPCM
-    field32(0x39, 0x0102);           // loop start, in nibbles
-    field32(0x3B, 0x01FF);           // end
-    field32(0x3D, 0x0002);           // current
-    const std::int16_t coefs[16] = {0x0800, 0, 0x1000, -0x0800, 0x0C00, -0x0400, 0x0600, 0x0200,
-                                    0x0E00, -0x0600, 0x0400, 0x0400, 0x0A00, -0x0200, 0x0700, 0x0100};
+    field(0x37, 1);        // looping
+    field(0x38, 0x0000);   // ADPCM
+    field32(0x39, 0x0102); // loop start, in nibbles
+    field32(0x3B, 0x01FF); // end
+    field32(0x3D, 0x0002); // current
+    const std::int16_t coefs[16] = {0x0800, 0,       0x1000, -0x0800, 0x0C00, -0x0400, 0x0600, 0x0200,
+                                    0x0E00, -0x0600, 0x0400, 0x0400,  0x0A00, -0x0200, 0x0700, 0x0100};
     for (std::uint32_t i = 0; i < 16; ++i) field(0x3F + i, static_cast<std::uint16_t>(coefs[i]));
     field(0x50, host.aram_bytes[0]);
-    field32(0x53, 0x00014000);       // ratio 1.25
+    field32(0x53, 0x00014000); // ratio 1.25
     field(0x5A, host.aram_bytes[0x80]);
     field(0x5B, 0x0100);
     field(0x5C, 0xFF00);
-    const std::uint16_t words[] = {
-        0x0, static_cast<std::uint16_t>(studio >> 16), static_cast<std::uint16_t>(studio),
-        0x2, 0, static_cast<std::uint16_t>(pb), 0x3,
-        0xE, static_cast<std::uint16_t>(sbuffer >> 16), static_cast<std::uint16_t>(sbuffer),
-        static_cast<std::uint16_t>(output >> 16), static_cast<std::uint16_t>(output), 0xF};
+    const std::uint16_t words[] = {0x0,
+                                   static_cast<std::uint16_t>(studio >> 16),
+                                   static_cast<std::uint16_t>(studio),
+                                   0x2,
+                                   0,
+                                   static_cast<std::uint16_t>(pb),
+                                   0x3,
+                                   0xE,
+                                   static_cast<std::uint16_t>(sbuffer >> 16),
+                                   static_cast<std::uint16_t>(sbuffer),
+                                   static_cast<std::uint16_t>(output >> 16),
+                                   static_cast<std::uint16_t>(output),
+                                   0xF};
     for (std::uint32_t i = 0; i < sizeof words / sizeof words[0]; ++i) host.put16(list + i * 2, words[i]);
 
     auto m = create_microcode(kAxHash, host);
@@ -319,7 +365,6 @@ void wii_protocol() {
     check(other.take().empty() && other.lines.size() == 1, "ax wii: a list must start with BABE");
 }
 
-
 void wii_voices() {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t list = 0x1000, a = 0x2000, b = 0x2200, c = 0x2400, d = 0x2600;
@@ -363,7 +408,8 @@ void wii_voices() {
     check(host.get16(a + 0xAC) == 192 && host.get16(a + 0xB2) == 195, "ax wii: the last four samples are kept");
     check(host.get32(b + 0x7A) == 0x6003 && host.get16(b + 0xAA) == 0x4000 && host.get16(b + 0x10) == 1,
           "ax wii: linear SRC at half rate reads 48 samples and a looping voice wraps");
-    check(host.get32(c + 0x7A) == 0xE06E && host.get16(c + 0xA0) == 0x16, "ax wii: ADPCM skips headers and loads their scale");
+    check(host.get32(c + 0x7A) == 0xE06E && host.get16(c + 0xA0) == 0x16,
+          "ax wii: ADPCM skips headers and loads their scale");
     check(host.get32(d + 0x7A) == 0x12345678, "ax wii: a stopped voice is left alone");
     frame();
     check(host.get32(a + 0x7A) == 0x4000 && host.get16(a + 0x10) == 0, "ax wii: a one-shot ends on its loop address");
@@ -377,21 +423,21 @@ void wii_mix(bool render_inline) {
     FakeHost host(0x01800000, 0x04000000);
     const std::uint32_t list = 0x1000, init = 0x1100, pb = 0x2000, send = 0x3000, receive = 0x4000;
     const std::uint32_t surround = 0x5000, out = 0x6000, pcm = 0x8000;
-    const std::uint16_t words[] = {0x0, 0x8000, init, 0x4, 0x8000, pb, 0x5, 0x8000, 0x8000, send, 0x8000, receive,
-                                   0xB, 0x8000, 0x8000, surround, 0x8000, out, 0xE, 0x0};
+    const std::uint16_t words[] = {0x0,    0x8000,  init, 0x4,    0x8000, pb,       0x5,    0x8000, 0x8000, send,
+                                   0x8000, receive, 0xB,  0x8000, 0x8000, surround, 0x8000, out,    0xE,    0x0};
     for (std::uint32_t i = 0; i < 20; ++i) host.put16(list + i * 2, words[i]);
-    host.put32(init, 5);  // main left starts at 5, rising by 1 per sample
+    host.put32(init, 5); // main left starts at 5, rising by 1 per sample
     host.put16(init + 4, 1);
-    host.put16(pb + 0x08, 2);                    // nearest
-    host.put32(pb + 0x0C, 0x1 | 0x6 | 0x10000);  // main left; main right with ramp; aux A left
+    host.put16(pb + 0x08, 2);                   // nearest
+    host.put32(pb + 0x0C, 0x1 | 0x6 | 0x10000); // main left; main right with ramp; aux A left
     host.put16(pb + 0x10, 1);
-    host.put16(pb + 0x14, 0x8000);  // main left
-    host.put16(pb + 0x18, 0x4000);  // main right, +2 per sample
+    host.put16(pb + 0x14, 0x8000); // main left
+    host.put16(pb + 0x18, 0x4000); // main right, +2 per sample
     host.put16(pb + 0x1A, 2);
-    host.put16(pb + 0x1C, 0x8000);  // aux A left
-    host.put16(pb + 0x52, 0x1234);  // stale pop values are cleared
+    host.put16(pb + 0x1C, 0x8000); // aux A left
+    host.put16(pb + 0x52, 0x1234); // stale pop values are cleared
     host.put16(pb + 0x64, 0x1234);
-    host.put16(pb + 0x6A, 0x8000);  // envelope
+    host.put16(pb + 0x6A, 0x8000); // envelope
     host.put16(pb + 0x70, 0x0A);
     host.put16(pb + 0x9E, 0x800);
     host.put32(pb + 0x72, pcm);
@@ -412,14 +458,18 @@ void wii_mix(bool render_inline) {
     for (std::uint32_t i = 0; i < 96; ++i) {
         const std::int32_t sample = 1000 + static_cast<std::int32_t>(i);
         sent &= host.get32(send + i * 4) == static_cast<std::uint32_t>(sample);
-        left &= static_cast<std::int16_t>(host.get16(out + i * 4 + 2)) == 5 + static_cast<std::int32_t>(i) + sample + 100;
-        right &= static_cast<std::int16_t>(host.get16(out + i * 4)) == ((sample * (0x4000 + 2 * static_cast<std::int32_t>(i))) >> 15) + 100;
+        left &=
+            static_cast<std::int16_t>(host.get16(out + i * 4 + 2)) == 5 + static_cast<std::int32_t>(i) + sample + 100;
+        right &= static_cast<std::int16_t>(host.get16(out + i * 4)) ==
+                 ((sample * (0x4000 + 2 * static_cast<std::int32_t>(i))) >> 15) + 100;
     }
     check(sent, "ax wii mix: aux A goes to the CPU");
     check(left, "ax wii mix: main left holds its start values, the voice and aux A's return");
     check(right, "ax wii mix: main right ramps its volume");
-    check(host.get32(surround) == 100 && host.get32(surround + 95 * 4) == 100, "ax wii mix: surround goes out as 32-bit values");
-    check(host.get16(pb + 0x18) == 0x4000 + 2 * 96 && host.get16(pb + 0x14) == 0x8000, "ax wii mix: ramped volumes are written back");
+    check(host.get32(surround) == 100 && host.get32(surround + 95 * 4) == 100,
+          "ax wii mix: surround goes out as 32-bit values");
+    check(host.get16(pb + 0x18) == 0x4000 + 2 * 96 && host.get16(pb + 0x14) == 0x8000,
+          "ax wii mix: ramped volumes are written back");
     check(host.get16(pb + 0x52) == 1095 && host.get16(pb + 0x5A) == ((1095 * (0x4000 + 2 * 95)) >> 15) &&
               host.get16(pb + 0x54) == 1095 && host.get16(pb + 0x64) == 0,
           "ax wii mix: pop values hold each bus's last sample");
@@ -452,7 +502,9 @@ void one_voice(FakeHost& host, std::int16_t sample, const std::vector<std::uint1
     m->mail(0x80000000u | list);
 }
 
-std::int16_t left_out(FakeHost& host, std::uint32_t i) { return static_cast<std::int16_t>(host.get16(0x6000 + i * 4 + 2)); }
+std::int16_t left_out(FakeHost& host, std::uint32_t i) {
+    return static_cast<std::int16_t>(host.get16(0x6000 + i * 4 + 2));
+}
 
 // A low-pass filter at a0 = b0 = 0x4000 halves a step's first sample and keeps its history.
 void wii_lowpass() {
@@ -464,7 +516,8 @@ void wii_lowpass() {
     });
     check(left_out(host, 0) == 4000 && left_out(host, 1) == 6000 && left_out(host, 2) == 7000,
           "ax wii lowpass: y = (a0 x + b0 y1) >> 15");
-    check(host.get16(0x2000 + 0xBC) == host.get16(0x6000 + 95 * 4 + 2), "ax wii lowpass: its history is the last output");
+    check(host.get16(0x2000 + 0xBC) == host.get16(0x6000 + 95 * 4 + 2),
+          "ax wii lowpass: its history is the last output");
 }
 
 // A biquad with b0 = 0x4000 and a1 = 0x2000 adds half the last output to each input.
@@ -475,8 +528,10 @@ void wii_biquad() {
         host.put16(pb + 0xCC, 0x4000);
         host.put16(pb + 0xD2, 0x2000);
     });
-    check(left_out(host, 0) == 1000 && left_out(host, 1) == 1500 && left_out(host, 2) == 1750, "ax wii biquad: feedback");
-    check(host.get16(0x2000 + 0xC4) == 1000 && host.get16(0x2000 + 0xC8) == static_cast<std::uint16_t>(left_out(host, 95)),
+    check(left_out(host, 0) == 1000 && left_out(host, 1) == 1500 && left_out(host, 2) == 1750,
+          "ax wii biquad: feedback");
+    check(host.get16(0x2000 + 0xC4) == 1000 &&
+              host.get16(0x2000 + 0xC8) == static_cast<std::uint16_t>(left_out(host, 95)),
           "ax wii biquad: its history is the last input and output");
 }
 

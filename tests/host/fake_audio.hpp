@@ -53,7 +53,8 @@ inline void advance(std::chrono::nanoseconds time, std::size_t threads) {
             std::fprintf(stderr, "audio: %zu threads wait for the clock, not %zu\n", sleepers.size(), threads);
             std::_Exit(1);
         }
-        const auto first = std::min_element(sleepers.begin(), sleepers.end(), [](auto* a, auto* b) { return a->when < b->when; });
+        const auto first =
+            std::min_element(sleepers.begin(), sleepers.end(), [](auto* a, auto* b) { return a->when < b->when; });
         const auto wake = first == sleepers.end() ? Clock::time_point::max() : (*first)->when;
         if (device.running && device.next() <= std::min(wake, until)) {
             now = device.next().time_since_epoch().count();
@@ -114,7 +115,8 @@ int SDLCALL SDL_InitSubSystem(Uint32) { return 0; }
 void SDLCALL SDL_QuitSubSystem(Uint32) {}
 const char* SDLCALL SDL_GetError() { return "no fake device"; }
 const char* SDLCALL SDL_GetCurrentAudioDriver() { return "fake"; }
-SDL_AudioDeviceID SDLCALL SDL_OpenAudioDevice(const char*, int, const SDL_AudioSpec* desired, SDL_AudioSpec* obtained, int) {
+SDL_AudioDeviceID SDLCALL SDL_OpenAudioDevice(const char*, int, const SDL_AudioSpec* desired, SDL_AudioSpec* obtained,
+                                              int) {
     if (fake::device.missing) return 0;
     *obtained = *desired;
     obtained->size = Uint32(desired->samples) * 4;

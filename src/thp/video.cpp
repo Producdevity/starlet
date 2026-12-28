@@ -6,24 +6,23 @@
 
 namespace starlet::thp {
 namespace {
-[[noreturn]] void fail(const char *message) { throw Error(message); }
-inline void require(bool value, const char *message) {
-    if (!value)
-        fail(message);
+[[noreturn]] void fail(const char* message) { throw Error(message); }
+inline void require(bool value, const char* message) {
+    if (!value) fail(message);
 }
 
 // ITU-T T.81 figure A.6, transposed so that both IDCT passes work across contiguous lanes.
-constexpr std::array<std::uint8_t, 64> transposed_order{
-    0,  8,  1,  2,  9,  16, 24, 17, 10, 3,  4,  11, 18, 25, 32, 40, 33, 26, 19, 12, 5,  6,
-    13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7,  15, 22, 29, 36, 43, 50, 57, 58,
-    51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63};
+constexpr std::array<std::uint8_t, 64> transposed_order{0,  8,  1,  2,  9,  16, 24, 17, 10, 3,  4,  11, 18, 25, 32, 40,
+                                                        33, 26, 19, 12, 5,  6,  13, 20, 27, 34, 41, 48, 56, 49, 42, 35,
+                                                        28, 21, 14, 7,  15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30,
+                                                        23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63};
 
 // sqrt(2) cos(k pi / 16), and 1 for k = 0.
-constexpr std::array<float, 8> aan_scale{1.0f,         1.387039845f, 1.306562965f, 1.175875602f,
-                                         1.0f,         0.785694958f, 0.541196100f, 0.275899379f};
+constexpr std::array<float, 8> aan_scale{1.0f, 1.387039845f, 1.306562965f, 1.175875602f,
+                                         1.0f, 0.785694958f, 0.541196100f, 0.275899379f};
 
 // The result is eight times too large.
-inline void idct8(float *v, std::size_t stride) {
+inline void idct8(float* v, std::size_t stride) {
     const float x0 = v[0], x1 = v[stride], x2 = v[2 * stride], x3 = v[3 * stride];
     const float x4 = v[4 * stride], x5 = v[5 * stride], x6 = v[6 * stride], x7 = v[7 * stride];
     const float sum04 = x0 + x4, difference04 = x0 - x4;
@@ -46,17 +45,13 @@ inline void idct8(float *v, std::size_t stride) {
 }
 
 // c is column-major, the samples row-major.
-void inverse_dct(std::array<float, 64> &c, std::array<std::uint8_t, 64> &samples) {
-    for (unsigned row = 0; row < 8; ++row)
-        idct8(c.data() + row, 8);
+void inverse_dct(std::array<float, 64>& c, std::array<std::uint8_t, 64>& samples) {
+    for (unsigned row = 0; row < 8; ++row) idct8(c.data() + row, 8);
     alignas(16) std::array<float, 64> t;
     for (unsigned row = 0; row < 8; ++row)
-        for (unsigned column = 0; column < 8; ++column)
-            t[row * 8 + column] = c[column * 8 + row];
-    for (unsigned column = 0; column < 8; ++column)
-        idct8(t.data() + column, 8);
-    for (unsigned i = 0; i < 64; ++i)
-        samples[i] = std::uint8_t(std::clamp(int(t[i] * 0.125f), 0, 255));
+        for (unsigned column = 0; column < 8; ++column) t[row * 8 + column] = c[column * 8 + row];
+    for (unsigned column = 0; column < 8; ++column) idct8(t.data() + column, 8);
+    for (unsigned i = 0; i < 64; ++i) samples[i] = std::uint8_t(std::clamp(int(t[i] * 0.125f), 0, 255));
 }
 
 constexpr unsigned lookup_bits = 9;
@@ -76,18 +71,15 @@ struct Huffman {
     std::array<FastSymbol, 1 << lookup_bits> fast{};
 };
 
-int extend(unsigned bits, unsigned size) {
-    return bits < (1u << (size - 1)) ? int(bits) - (1 << size) + 1 : int(bits);
-}
+int extend(unsigned bits, unsigned size) { return bits < (1u << (size - 1)) ? int(bits) - (1 << size) + 1 : int(bits); }
 
 // No 0xFF00 stuffing or restart markers; a restart interval only aligns to the next byte.
 class BitReader {
-  public:
+public:
     explicit BitReader(View data) : data_(data.data()), size_(data.size()) { refill(); }
     // Bytes past the end read as zero; check() rejects a frame that used them.
     [[gnu::always_inline]] void refill() {
-        if (available_ < 32)
-            load();
+        if (available_ < 32) load();
     }
     [[gnu::always_inline]] unsigned peek(unsigned count) const { return unsigned(buffer_ >> (64 - count)); }
     [[gnu::always_inline]] void skip(unsigned count) {
@@ -97,12 +89,11 @@ class BitReader {
     void align() { skip(available_ % 8); }
     void check() const { require(available_ >= padding_, "THP video data ends inside the frame"); }
 
-  private:
+private:
     void load() {
         if (size_ - position_ >= 8) {
             std::uint64_t word = 0;
-            for (unsigned i = 0; i < 8; ++i)
-                word = word << 8 | data_[position_ + i];
+            for (unsigned i = 0; i < 8; ++i) word = word << 8 | data_[position_ + i];
             buffer_ |= word >> available_;
             const unsigned bytes = (63 - available_) / 8;
             position_ += bytes;
@@ -110,15 +101,13 @@ class BitReader {
             return;
         }
         while (available_ <= 56) {
-            if (position_ < size_)
-                buffer_ |= std::uint64_t(data_[position_++]) << (56 - available_);
-            else
-                padding_ += 8;
+            if (position_ < size_) buffer_ |= std::uint64_t(data_[position_++]) << (56 - available_);
+            else padding_ += 8;
             available_ += 8;
         }
     }
 
-    const std::uint8_t *data_;
+    const std::uint8_t* data_;
     std::size_t size_, position_ = 0;
     std::uint64_t buffer_ = 0;
     unsigned available_ = 0, padding_ = 0;
@@ -130,32 +119,29 @@ struct Coefficient {
 };
 
 // The cache must hold at least 31 bits.
-[[gnu::always_inline]] inline Coefficient next_coefficient(BitReader &bits, const Huffman &table) {
+[[gnu::always_inline]] inline Coefficient next_coefficient(BitReader& bits, const Huffman& table) {
     unsigned symbol;
     if (const auto entry = table.fast[bits.peek(lookup_bits)]; entry.skip) {
         bits.skip(entry.skip);
-        if (entry.value)
-            return {entry.symbol, entry.value};
+        if (entry.value) return {entry.symbol, entry.value};
         symbol = entry.symbol;
     } else {
         unsigned length = lookup_bits + 1;
-        while (length <= 16 && std::int32_t(bits.peek(length)) > table.max_code[length])
-            ++length;
+        while (length <= 16 && std::int32_t(bits.peek(length)) > table.max_code[length]) ++length;
         require(length <= 16, "invalid THP Huffman code");
         symbol = table.values[std::size_t(table.offset[length] + std::int32_t(bits.peek(length)))];
         bits.skip(length);
     }
     const unsigned size = symbol & 15;
-    if (!size)
-        return {symbol, 0};
+    if (!size) return {symbol, 0};
     const auto value = extend(bits.peek(size), size);
     bits.skip(size);
     return {symbol, value};
 }
 
 class Segment {
-  public:
-    Segment(View frame, std::size_t &position) {
+public:
+    Segment(View frame, std::size_t& position) {
         require(position + 2 <= frame.size(), "THP marker segment is truncated");
         const std::size_t length = frame.be16(position);
         require(length >= 2 && position + length <= frame.size(), "THP marker segment exceeds the frame");
@@ -172,7 +158,7 @@ class Segment {
     }
     bool done() const { return at_ == data_.size(); }
 
-  private:
+private:
     View data_;
     std::size_t at_ = 0;
 };
@@ -184,7 +170,7 @@ struct VideoDecoder::Impl {
     std::array<Huffman, 4> huffman{};
     std::array<bool, 4> huffman_valid{};
     std::array<std::uint8_t, 3> quantization_selector{};
-    std::array<const Huffman *, 3> dc{}, ac{};
+    std::array<const Huffman*, 3> dc{}, ac{};
     unsigned restart_interval = 0;
     // 8x4 texel tiles, so an 8x8 block is two 32-byte runs one tile row apart. Planes cover whole MCU rows.
     std::array<std::vector<std::uint8_t>, 3> plane;
@@ -207,9 +193,8 @@ struct VideoDecoder::Impl {
             require((kind >> 4) <= 1 && (kind & 15) <= 1, "THP Huffman tables are classes 0-1, ids 0-1");
             const unsigned index = (kind & 15) * 2 + (kind >> 4);
             std::array<std::uint8_t, 16> counts;
-            for (auto &count : counts)
-                count = segment.u8();
-            auto &table = huffman[index];
+            for (auto& count : counts) count = segment.u8();
+            auto& table = huffman[index];
             table.fast = {};
             std::int32_t code = 0, values = 0;
             for (unsigned length = 1; length <= 16; ++length) {
@@ -225,8 +210,7 @@ struct VideoDecoder::Impl {
                 }
                 code <<= 1;
             }
-            for (std::int32_t i = 0; i < values; ++i)
-                table.values[std::size_t(i)] = segment.u8();
+            for (std::int32_t i = 0; i < values; ++i) table.values[std::size_t(i)] = segment.u8();
             for (unsigned length = 1; length <= lookup_bits; ++length) {
                 const auto last = table.max_code[length];
                 for (auto prefix = last + 1 - counts[length - 1]; prefix <= last; ++prefix) {
@@ -270,8 +254,8 @@ struct VideoDecoder::Impl {
             ac[i] = &huffman[ac_index];
         }
     }
-    void block(BitReader &bits, unsigned component, int &prediction, unsigned x, unsigned y) {
-        const auto &q = quantization[quantization_selector[component]];
+    void block(BitReader& bits, unsigned component, int& prediction, unsigned x, unsigned y) {
+        const auto& q = quantization[quantization_selector[component]];
         bits.refill();
         const auto difference = next_coefficient(bits, *dc[component]);
         require(difference.symbol < 16, "invalid THP DC difference size");
@@ -284,8 +268,7 @@ struct VideoDecoder::Impl {
             bits.refill();
             const auto [symbol, value] = next_coefficient(bits, *ac[component]);
             if (!(symbol & 15)) {
-                if (symbol != 0xf0)
-                    break;
+                if (symbol != 0xf0) break;
                 k += 16;
                 continue;
             }
@@ -297,7 +280,7 @@ struct VideoDecoder::Impl {
         }
         bits.check();
         const auto width = plane_width[component];
-        auto *out = plane[component].data() + std::size_t(y) * width + x * 4;
+        auto* out = plane[component].data() + std::size_t(y) * width + x * 4;
         if (!detail) {
             const auto value = std::uint8_t(std::clamp(int(c[0] * 0.125f), 0, 255));
             std::memset(out, value, 32);
@@ -337,12 +320,8 @@ struct VideoDecoder::Impl {
     }
 };
 
-VideoDecoder::VideoDecoder() {
-    impl_ = std::make_unique<Impl>();
-}
-VideoDecoder::~VideoDecoder() {
-    impl_.reset();
-}
+VideoDecoder::VideoDecoder() { impl_ = std::make_unique<Impl>(); }
+VideoDecoder::~VideoDecoder() { impl_.reset(); }
 // Frames are independent: each carries its tables before the scan.
 void VideoDecoder::reset() {}
 void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_size, unsigned width, unsigned height,
@@ -357,7 +336,7 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
         require(planes[i].data && planes[i].size >= size && size <= UINTPTR_MAX - address,
                 "THP output plane is missing or too small");
     }
-    auto &d = *impl_;
+    auto& d = *impl_;
     d.quantization_valid = {};
     d.huffman_valid = {};
     d.restart_interval = 0;
@@ -365,12 +344,10 @@ void VideoDecoder::decode(const std::uint8_t* frame_bytes, std::size_t frame_siz
     bool frame = false;
     for (std::size_t at = 0;;) {
         require(at < source.size() && source.u8(at) == 0xff, "THP video frame lacks a marker");
-        while (at < source.size() && source.u8(at) == 0xff)
-            ++at;
+        while (at < source.size() && source.u8(at) == 0xff) ++at;
         require(at < source.size(), "THP video frame ends after a fill byte");
         const auto marker = source.u8(at++);
-        if (marker == 0xd8)
-            continue;
+        if (marker == 0xd8) continue;
         if (marker == 0xdb) {
             d.read_quantization(Segment(source, at));
         } else if (marker == 0xc4) {
@@ -400,8 +377,7 @@ bool frame_size(const std::uint8_t* frame, std::size_t size, unsigned& width, un
     try {
         for (std::size_t at = 0; at < source.size();) {
             if (source.u8(at) != 0xff) return false;
-            while (at < source.size() && source.u8(at) == 0xff)
-                ++at;
+            while (at < source.size() && source.u8(at) == 0xff) ++at;
             const auto marker = source.u8(at++);
             if (marker == 0xd8) continue;
             if (marker == 0xda) return false;

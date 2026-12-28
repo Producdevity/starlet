@@ -12,7 +12,9 @@ using aurora::starlet_backend::HostMemory;
 using aurora::starlet_backend::MemoryMirror;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 constexpr std::size_t mib = 1 << 20;
 const std::uint8_t* pointer(std::uintptr_t at) { return reinterpret_cast<const std::uint8_t*>(at); }
@@ -65,7 +67,8 @@ void a_range_that_grows_covers_no_other() {
     const auto other = f.memory.address(b.data(), 256);
     const auto grown = f.memory.address(a.data(), 256);
     const auto* seen = f.memory.pointer(grown, 256);
-    check(seen == a.data() && f.memory.pointer(grown + 128, 32) == a.data() + 128, "the grown range reads its own bytes");
+    check(seen == a.data() && f.memory.pointer(grown + 128, 32) == a.data() + 128,
+          "the grown range reads its own bytes");
     check(f.memory.pointer(other, 256) == b.data(), "its neighbour keeps its address");
     check(f.memory.pointer(small, 32) == a.data(), "the first address still reads it");
     check(f.memory.address(a.data(), 200) == grown, "a smaller use repeats the address");
@@ -81,7 +84,8 @@ void a_texture_where_an_array_was_gets_an_aligned_address() {
     const auto texture = f.memory.address(misaligned, 32, true);
     check(texture && !(texture & 31), "a texture register can hold the address");
     check(f.memory.epoch() != epoch, "cached addresses of the memory are looked up again");
-    check(f.memory.pointer(texture, 32) == misaligned && f.memory.pointer(array, 48) == misaligned, "both read the memory");
+    check(f.memory.pointer(texture, 32) == misaligned && f.memory.pointer(array, 48) == misaligned,
+          "both read the memory");
     check(f.memory.address(misaligned, 32) == texture, "one name is left");
 }
 
@@ -118,7 +122,8 @@ void an_array_view_follows_the_mirror() {
         return f.memory.array_view(address);
     };
     const auto first = feed(64);
-    check(first.bytes.data != bytes.data() && first.bytes.size == 64 && first.bytes.data[0] == 1, "the view reads the mirror");
+    check(first.bytes.data != bytes.data() && first.bytes.size == 64 && first.bytes.data[0] == 1,
+          "the view reads the mirror");
     check(feed(64).generation == first.generation, "unchanged bytes keep their generation");
     bytes[0] = 2;
     const auto changed = feed(64);
@@ -188,7 +193,8 @@ void a_load_recorded_before_the_first_copy_reads_the_copy() {
     check(f.memory.texture_source(snapshot) == snapshot, "without a copy the snapshot is read");
     const auto copy = f.memory.copy_target(target, 4096);
     check(f.memory.texture_source(snapshot) == target, "the copy replaces the snapshot of its destination");
-    check(f.memory.address(f.memory.texture_source(snapshot), 4096, true) == copy.address, "the load gets the copy's address");
+    check(f.memory.address(f.memory.texture_source(snapshot), 4096, true) == copy.address,
+          "the load gets the copy's address");
     f.memory.note_snapshot(snapshot, pointer(8192));
     check(f.memory.texture_source(snapshot) == snapshot, "a reused snapshot forgets its last source");
     f.memory.note_snapshot(snapshot, target);

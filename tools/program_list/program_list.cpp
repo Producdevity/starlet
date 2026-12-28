@@ -18,7 +18,8 @@ std::string sources(const std::vector<std::uint32_t>& words) {
     for (auto fetch : {sg::FramebufferFetch::none, sg::FramebufferFetch::arm, sg::FramebufferFetch::ext}) {
         try {
             if (const auto p = sg::plan_listed_program(words, fetch)) all += p->vertex + '\0' + p->fragment;
-        } catch (const std::exception&) {}
+        } catch (const std::exception&) {
+        }
         all += '\1';
     }
     return all.size() == 3 ? std::string() : all;
@@ -45,7 +46,10 @@ int main(int argc, char** argv) {
             if (!seen.insert(words).second) continue;
             if (words[0] != sg::internal_program_word) {
                 const auto source = sources(words);
-                if (source.empty()) { ++unusable; continue; }
+                if (source.empty()) {
+                    ++unusable;
+                    continue;
+                }
                 if (!programs.insert(source).second) continue;
             }
             kept.push_back(words);

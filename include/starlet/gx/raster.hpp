@@ -4,7 +4,9 @@
 
 namespace starlet::gx {
 
-struct RasterRect { int x = 0, y = 0, width = 0, height = 0; };
+struct RasterRect {
+    int x = 0, y = 0, width = 0, height = 0;
+};
 inline bool operator==(const RasterRect& a, const RasterRect& b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
@@ -38,7 +40,7 @@ struct RasterSnapshot {
     std::uint32_t gen_mode = 0, line_point = 0;
     std::uint32_t z_mode = 0, color_mode = 0, destination_alpha = 0, pixel_control = 0;
     std::uint32_t field_mask = 0, texture_field_mode = 0;
-    std::array<std::uint32_t,2> z_texture{};
+    std::array<std::uint32_t, 2> z_texture{};
     std::array<std::uint32_t, 11> fog{}; // BP 0xe8..0xf2.
     std::uint64_t state_revision = 0;
 };
@@ -63,7 +65,7 @@ struct GlesRasterPlan {
     bool split = false;
     RasterRect strip_viewport, strip_scissor;
     bool blend = false, color_write = false, depth_test = false, depth_write = false, early_depth = false;
-    std::array<float,2> depth_range{{0,1}};
+    std::array<float, 2> depth_range{{0, 1}};
     std::uint8_t depth_compare = 7;
     std::uint8_t source_factor = 0, destination_factor = 0;
     std::uint8_t cull = 0; // BP encoding: back=1, front=2, both=3.
@@ -94,7 +96,8 @@ inline bool operator==(const GlesRasterPlan& a, const GlesRasterPlan& b) {
            a.early_depth == b.early_depth && a.depth_range == b.depth_range && a.depth_compare == b.depth_compare &&
            a.source_factor == b.source_factor && a.destination_factor == b.destination_factor && a.cull == b.cull &&
            a.subtract == b.subtract && a.blend_alpha == b.blend_alpha && a.alpha_write == b.alpha_write &&
-           a.premultiply == b.premultiply && a.alpha_factors == b.alpha_factors && a.tev_alpha == b.tev_alpha && a.fog == b.fog;
+           a.premultiply == b.premultiply && a.alpha_factors == b.alpha_factors && a.tev_alpha == b.tev_alpha &&
+           a.fog == b.fog;
 }
 struct GlesRasterResult {
     RasterStatus status;

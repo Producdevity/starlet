@@ -56,6 +56,7 @@ public:
 #endif
         scalar(matrix_.data(), position, out);
     }
+
 private:
     [[gnu::noinline]] static void scalar(const float*, const float*, float*);
     std::array<float, 12> matrix_;
@@ -82,7 +83,11 @@ struct StreamResult {
 };
 // Relative to each array's CP base.
 struct StreamArraySpans {
-    struct Span { std::size_t first = 0, end = 0; std::uint8_t native_unit = 0; bool host_order = false; };
+    struct Span {
+        std::size_t first = 0, end = 0;
+        std::uint8_t native_unit = 0;
+        bool host_order = false;
+    };
     std::array<Span, 12> arrays{};
     // False when an element was read through MemoryReader::copy.
     bool viewed = true;
@@ -91,7 +96,8 @@ struct StreamArraySpans {
 // first_index. Lines, points and partially disabled primitives are errors. A failure changes neither vector.
 StreamResult append_stream_vertices(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                     std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
-                                    std::uint32_t first_index, StreamArraySpans* spans = nullptr, std::array<float, 6>* bounds = nullptr);
+                                    std::uint32_t first_index, StreamArraySpans* spans = nullptr,
+                                    std::array<float, 6>* bounds = nullptr);
 // For expand_lines_points. Disabled vertices are errors.
 StreamResult append_stream_records(const State&, const Draw&, MemoryReader&, const StreamFormat&,
                                    std::vector<std::uint8_t>& vertices);
@@ -113,6 +119,7 @@ public:
     bool settled() const;
     // Debug text comparing each array's snapshot with memory.
     std::string describe_sources(const State&, MemoryReader&) const;
+
 private:
     struct Array {
         StreamArraySpans::Span span;

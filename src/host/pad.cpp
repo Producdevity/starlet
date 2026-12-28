@@ -48,8 +48,9 @@ Stick read_stick(std::int16_t x, std::int16_t y, const StickResponse& response) 
         const float fx = float(raw_x), fy = float(raw_y);
         const float length = std::hypot(fx, fy);
         if (length <= float(response.dead_zone)) return {};
-        const float live = response.rescale ? (length - float(response.dead_zone)) / (response.full - float(response.dead_zone))
-                                            : length / response.full;
+        const float live = response.rescale
+                               ? (length - float(response.dead_zone)) / (response.full - float(response.dead_zone))
+                               : length / response.full;
         const float scale = std::min(1.f, live) / length;
         stick = {fx * scale, fy * scale};
     }
@@ -77,10 +78,10 @@ GameCubePad to_gamecube(const Gamepad& pad, const GameCubeMapping& mapping) {
         std::uint32_t inputs;
         std::uint16_t button;
     } buttons[] = {
-        {mapping.a, pad_button::a},         {mapping.b, pad_button::b},       {mapping.x, pad_button::x},
-        {mapping.y, pad_button::y},         {mapping.z, pad_button::z},       {mapping.l, pad_button::l},
-        {mapping.r, pad_button::r},         {mapping.start, pad_button::start}, {mapping.up, pad_button::up},
-        {mapping.down, pad_button::down},   {mapping.left, pad_button::left}, {mapping.right, pad_button::right},
+        {mapping.a, pad_button::a},       {mapping.b, pad_button::b},         {mapping.x, pad_button::x},
+        {mapping.y, pad_button::y},       {mapping.z, pad_button::z},         {mapping.l, pad_button::l},
+        {mapping.r, pad_button::r},       {mapping.start, pad_button::start}, {mapping.up, pad_button::up},
+        {mapping.down, pad_button::down}, {mapping.left, pad_button::left},   {mapping.right, pad_button::right},
     };
     for (const auto& b : buttons)
         if (any(b.inputs)) out.buttons |= b.button;

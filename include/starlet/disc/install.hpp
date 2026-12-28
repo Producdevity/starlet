@@ -25,7 +25,7 @@ struct SupportedDisc {
     std::string id;
     std::uint8_t disc = 0;
     std::uint8_t revision = 0;
-    std::string dol_sha1;       // of main.dol, lowercase
+    std::string dol_sha1; // of main.dol, lowercase
     // The extracted gamedata files must match it exactly.
     const Manifest* manifest = nullptr;
 };

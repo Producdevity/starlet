@@ -16,8 +16,7 @@ void expect(bool condition, const char* what) {
     }
 }
 
-template <typename F>
-bool throws(F&& f) {
+template <typename F> bool throws(F&& f) {
     try {
         f();
     } catch (const std::runtime_error&) {
@@ -59,7 +58,8 @@ int main() {
            "an arena over the image's physical addresses fails");
     expect(throws([&] { os::map_fixed(alias_end - 0x1000, 0x2000, "test region"); }),
            "a fixed region over the image's physical addresses fails");
-    expect(!throws([&] { os::set_arena(reinterpret_cast<void*>(alias_end), 0x1000); }), "an arena above them is accepted");
+    expect(!throws([&] { os::set_arena(reinterpret_cast<void*>(alias_end), 0x1000); }),
+           "an arena above them is accepted");
 
     // The SDK's OSCachedToPhysical form, as the AR and AI take it.
     expect(os::hardware_to_native(std::uint32_t(native) - 0x80000000u, sizeof static_buffer) == static_buffer,

@@ -28,8 +28,10 @@ public:
     VideoDecoder(const VideoDecoder&) = delete;
     VideoDecoder& operator=(const VideoDecoder&) = delete;
     // Into GX I8 tiles: Y, U and V. A failed decode leaves the planes unchanged.
-    void decode(const std::uint8_t* frame, std::size_t size, unsigned width, unsigned height, std::array<Plane, 3> planes);
+    void decode(const std::uint8_t* frame, std::size_t size, unsigned width, unsigned height,
+                std::array<Plane, 3> planes);
     void reset();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

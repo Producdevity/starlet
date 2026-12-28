@@ -10,7 +10,9 @@
 namespace starlet::gx {
 
 #if defined(STARLET_GX_TRACE)
-namespace trace { struct DecoderTap; }
+namespace trace {
+struct DecoderTap;
+}
 #endif
 
 struct MemoryArrayView {
@@ -30,7 +32,8 @@ public:
     // back into the Decoder.
     virtual bool copy(std::uint32_t address, std::uint8_t* destination, std::size_t size) = 0;
     // For the matrices and lights of indexed XF loads, which a port may keep in host order.
-    virtual bool copy_indexed_xf(std::uint8_t array, std::uint32_t address, std::uint8_t* destination, std::size_t size) {
+    virtual bool copy_indexed_xf(std::uint8_t array, std::uint32_t address, std::uint8_t* destination,
+                                 std::size_t size) {
         (void)array;
         return copy(address, destination, size);
     }
@@ -63,7 +66,7 @@ public:
 struct PrimitiveRun {
     std::uint8_t primitive = 0; // Opcode without its VAT bits.
     std::uint16_t vertex_count = 0;
-    std::uint32_t offset = 0;   // Of the first vertex within Draw::vertices.
+    std::uint32_t offset = 0; // Of the first vertex within Draw::vertices.
 };
 
 struct Draw {
@@ -97,9 +100,20 @@ public:
 };
 
 enum class Error {
-    none, invalid_input, unknown_opcode, unsupported_register, invalid_vertex_layout,
-    truncated_command, invalid_xf_range, memory_read, display_list_depth, work_limit,
-    command_size, sink_rejected, reentrant_call, processing_exception
+    none,
+    invalid_input,
+    unknown_opcode,
+    unsupported_register,
+    invalid_vertex_layout,
+    truncated_command,
+    invalid_xf_range,
+    memory_read,
+    display_list_depth,
+    work_limit,
+    command_size,
+    sink_rejected,
+    reentrant_call,
+    processing_exception
 };
 
 struct Status {
@@ -159,7 +173,10 @@ public:
 
 private:
     friend struct TraceAccess;
-    struct Budget { std::size_t commands = 0; std::size_t bytes = 0; };
+    struct Budget {
+        std::size_t commands = 0;
+        std::size_t bytes = 0;
+    };
     enum class Parse { complete, incomplete, failed };
     Parse command(ByteView input, std::size_t& consumed, unsigned depth, Budget& budget);
     // False leaves the input to command().
@@ -185,7 +202,10 @@ private:
     CommandSink& sink_;
     Limits limits_;
     Status status_;
-    struct CachedLayout { std::uint64_t revision = ~std::uint64_t{0}; VertexLayout layout; };
+    struct CachedLayout {
+        std::uint64_t revision = ~std::uint64_t{0};
+        VertexLayout layout;
+    };
     std::array<CachedLayout, 8> layouts_{};
     std::vector<PrimitiveRun> runs_;
     std::vector<std::uint8_t> pending_;
@@ -195,7 +215,8 @@ private:
     bool host_callback_ = false;
     const ByteView* palette_source_ = nullptr;
     enum class Fast { none, applied, failed };
-    Fast fast_command(const std::uint8_t* p, std::size_t remaining, unsigned depth, Budget& budget, std::size_t& consumed);
+    Fast fast_command(const std::uint8_t* p, std::size_t remaining, unsigned depth, Budget& budget,
+                      std::size_t& consumed);
     bool fast_nop_ = false, fast_xf_ = false;
     enum class FastBp : std::uint8_t { none, plain, observed, dropped };
     std::array<FastBp, 256> fast_bp_{};

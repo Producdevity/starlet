@@ -10,10 +10,15 @@ using namespace starlet::gx;
 
 namespace {
 void require(bool value, const char* message) {
-    if (!value) { std::fprintf(stderr, "gx_line_point: %s\n", message); std::abort(); }
+    if (!value) {
+        std::fprintf(stderr, "gx_line_point: %s\n", message);
+        std::abort();
+    }
 }
 bool near(float a, float b) { return std::fabs(a - b) <= 1e-4f * std::max(1.0f, std::fabs(b)); }
-struct Vertex { float x, y, z, s, t; };
+struct Vertex {
+    float x, y, z, s, t;
+};
 StreamFormat textured() {
     StreamFormat format;
     format.texcoords = 1;
@@ -54,13 +59,16 @@ void points() {
     std::vector<std::uint8_t> out;
     std::vector<std::uint32_t> indices;
     const auto result = expand_lines_points(0xb8, input.data(), 1, textured(), setup, out, indices, 7);
-    require(result.vertices == 4 && result.indices == 6 && out.size() == 4 * sizeof(Vertex), "a point becomes one quad");
+    require(result.vertices == 4 && result.indices == 6 && out.size() == 4 * sizeof(Vertex),
+            "a point becomes one quad");
     require(indices == std::vector<std::uint32_t>{7, 8, 9, 7, 9, 10}, "quad indices start at the first index");
-    const Vertex expected[4] = {{8, 22, -5, 0.25f, 0.5f}, {12, 22, -5, 1.25f, 0.5f}, {12, 18, -5, 1.25f, 1.5f}, {8, 18, -5, 0.25f, 1.5f}};
+    const Vertex expected[4] = {
+        {8, 22, -5, 0.25f, 0.5f}, {12, 22, -5, 1.25f, 0.5f}, {12, 18, -5, 1.25f, 1.5f}, {8, 18, -5, 0.25f, 1.5f}};
     for (unsigned i = 0; i < 4; ++i) {
         const auto v = at(out, i);
         require(near(v.x, expected[i].x) && near(v.y, expected[i].y) && v.z == -5 && near(v.s, expected[i].s) &&
-                near(v.t, expected[i].t), "point corners: upper left plain, then S, S+T and T offsets");
+                    near(v.t, expected[i].t),
+                "point corners: upper left plain, then S, S+T and T offsets");
     }
 }
 void perspective_points() {
@@ -93,19 +101,23 @@ void lines() {
     const Vertex expected[4] = {{0, 1, -1, 0, 0}, {0, -1, -1, 1, 0}, {100, 9, -1, 1, 1}, {100, 11, -1, 0, 1}};
     for (unsigned i = 0; i < 4; ++i) {
         const auto v = at(out, i);
-        require(near(v.x, expected[i].x) && near(v.y, expected[i].y) && near(v.s, expected[i].s) && near(v.t, expected[i].t),
+        require(near(v.x, expected[i].x) && near(v.y, expected[i].y) && near(v.s, expected[i].s) &&
+                    near(v.t, expected[i].t),
                 "a wide line spreads up and down with S on its lower side");
     }
     // Taller than wide: widened horizontally, the right side offset in S.
-    out.clear(); indices.clear();
+    out.clear();
+    indices.clear();
     const auto tall = records({{0, 0, -1, 0, 0}, {10, 100, -1, 0, 1}, {10, 200, -1, 0, 2}});
     result = expand_lines_points(0xb0, tall.data(), 3, textured(), setup, out, indices, 0);
     require(result.vertices == 8 && result.indices == 12, "a strip of three vertices draws two quads");
     require(near(at(out, 0).x, -1) && near(at(out, 1).x, 1) && at(out, 1).s == 1 && at(out, 0).s == 0 &&
-            near(at(out, 0).y, 0) && near(at(out, 2).y, 100), "a tall line spreads left and right with S on its right side");
+                near(at(out, 0).y, 0) && near(at(out, 2).y, 100),
+            "a tall line spreads left and right with S on its right side");
     require(indices[6] == 4 && indices[11] == 7, "strip segments continue the index range");
     // The caller drops a trailing odd vertex.
-    out.clear(); indices.clear();
+    out.clear();
+    indices.clear();
     const auto pairs = records({{0, 0, -1, 0, 0}, {5, 0, -1, 0, 0}, {0, 5, -1, 0, 0}, {0, 9, -1, 0, 0}});
     result = expand_lines_points(0xa8, pairs.data(), 4, textured(), setup, out, indices, 0);
     require(result.vertices == 8, "line lists pair their vertices");
@@ -117,9 +129,11 @@ void offsets() {
     std::vector<std::uint8_t> out;
     std::vector<std::uint32_t> indices;
     expand_lines_points(0xb8, input.data(), 1, textured(), setup, out, indices, 0);
-    for (unsigned i = 0; i < 4; ++i) require(at(out, i).s == 0.5f && at(out, i).t == 0.5f, "coordinates without offsets are copied");
-    require(line_point_texture_offset(0) == 0 && line_point_texture_offset(1) == 1.0f / 16 && line_point_texture_offset(5) == 1 &&
-            line_point_texture_offset(7) == 1, "GX texture offset codes");
+    for (unsigned i = 0; i < 4; ++i)
+        require(at(out, i).s == 0.5f && at(out, i).t == 0.5f, "coordinates without offsets are copied");
+    require(line_point_texture_offset(0) == 0 && line_point_texture_offset(1) == 1.0f / 16 &&
+                line_point_texture_offset(5) == 1 && line_point_texture_offset(7) == 1,
+            "GX texture offset codes");
 }
 }
 

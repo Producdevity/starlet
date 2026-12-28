@@ -70,11 +70,11 @@ public:
             return p ? be64(p) : 0;
         };
         switch (r.arg[0]) {
-        case kEsGetDeviceId:
-            return done(!r.io.empty() && put32(r.io[0], kDeviceId) ? kOk : kEsEInval);
+        case kEsGetDeviceId: return done(!r.io.empty() && put32(r.io[0], kDeviceId) ? kOk : kEsEInval);
         case kEsGetTitleContentsCount:
             return done(!r.io.empty() && put32(r.io[0], t.tmd.size() > 0x1E0 ? (t.tmd[0x1DE] << 8 | t.tmd[0x1DF]) : 0)
-                            ? kOk : kEsEInval);
+                            ? kOk
+                            : kEsEInval);
         case kEsGetViewCount:
             return done(!r.io.empty() && put32(r.io[0], in_title() == t.id ? 1 : 0) ? kOk : kEsEInval);
         case kEsGetViews:
@@ -87,20 +87,16 @@ public:
         case kEsGetTmdView:
             if (in_title() != t.id) return done(kEsEInval);
             return done(out(0, tmd_view(t.tmd)) ? kOk : kEsEInval);
-        case kEsDiGetTmdView:
-            return done(out(0, tmd_view(t.tmd)) ? kOk : kEsEInval);
-        case kEsDiGetTicketView:
-            return done(out(0, ticket_view(t.ticket)) ? kOk : kEsEInval);
-        case kEsGetConsumption:
-            return done(r.io.size() >= 2 && put32(r.io[1], 0) ? kOk : kEsEInval);
+        case kEsDiGetTmdView: return done(out(0, tmd_view(t.tmd)) ? kOk : kEsEInval);
+        case kEsDiGetTicketView: return done(out(0, ticket_view(t.ticket)) ? kOk : kEsEInval);
+        case kEsGetConsumption: return done(r.io.size() >= 2 && put32(r.io[1], 0) ? kOk : kEsEInval);
         case kEsGetDataDir: {
             char dir[30] = {};
             const std::uint64_t id = in_title();
             std::snprintf(dir, sizeof dir, "/title/%08x/%08x/data", unsigned(id >> 32), unsigned(id));
             return done(out(0, std::vector<std::uint8_t>(dir, dir + sizeof dir)) ? kOk : kEsEInval);
         }
-        case kEsGetTitleId:
-            return done(u64_out(0, t.id) ? kOk : kEsEInval);
+        case kEsGetTitleId: return done(u64_out(0, t.id) ? kOk : kEsEInval);
         default:
             log("IOS: /dev/es ioctlv %x unknown (%zu in, %zu out)\n", r.arg[0], r.in.size(), r.io.size());
             return done(kEsEInval);

@@ -45,7 +45,13 @@ private:
     static std::size_t length(std::uint32_t opcode, bool crossing) {
         switch (opcode) {
         case kCmdSetup: return 5;
-        case kCmdFrame: case 0x04: case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: return 3;
+        case kCmdFrame:
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07:
+        case 0x08:
+        case 0x09: return 3;
         case kCmdGbaKeyExchange: return crossing ? 2 : 3;
         case 0x0A: return crossing ? 1 : 2;
         case kCmdLoadTable: return 2;
@@ -65,8 +71,7 @@ private:
             return;
         case kCmdNoAck: return;
         case kCmdNop:
-        case kCmdLoadTable:
-            break;
+        case kCmdLoadTable: break;
         case 0x0A:
         case 0x0D:
             if (crossing_) break;

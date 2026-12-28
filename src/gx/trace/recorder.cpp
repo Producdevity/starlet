@@ -20,7 +20,10 @@ struct Config {
 
 Config read_config() {
     Config c;
-    auto text = [](const char* name) { const char* v = std::getenv(name); return std::string(v ? v : ""); };
+    auto text = [](const char* name) {
+        const char* v = std::getenv(name);
+        return std::string(v ? v : "");
+    };
     c.path = text("STARLET_GX_TRACE");
     c.trigger = text("STARLET_GX_TRACE_TRIGGER");
     c.source = text("STARLET_GX_TRACE_NAME");
@@ -32,7 +35,8 @@ Config read_config() {
     }
     std::sort(c.starts.begin(), c.starts.end());
     if (c.starts.empty() && c.trigger.empty()) c.starts.push_back(0);
-    if (const auto s = text("STARLET_GX_TRACE_FRAMES"); !s.empty()) c.frames = std::max(1u, unsigned(std::strtoul(s.c_str(), nullptr, 10)));
+    if (const auto s = text("STARLET_GX_TRACE_FRAMES"); !s.empty())
+        c.frames = std::max(1u, unsigned(std::strtoul(s.c_str(), nullptr, 10)));
     return c;
 }
 
@@ -58,7 +62,9 @@ struct ArrayInfo {
     std::uint64_t size;
     std::uint8_t native_unit;
     bool host_order;
-    bool operator!=(const ArrayInfo& o) const { return size != o.size || native_unit != o.native_unit || host_order != o.host_order; }
+    bool operator!=(const ArrayInfo& o) const {
+        return size != o.size || native_unit != o.native_unit || host_order != o.host_order;
+    }
 };
 
 constexpr std::uint32_t synthetic_base = 0xc0000000u;
@@ -153,7 +159,10 @@ void changed_memory(Writer& w, Space space, std::uint32_t address, const std::ui
     auto& g = global();
     std::size_t run = SIZE_MAX, i = 0;
     auto emit = [&](std::size_t end) {
-        w.op(Op::mem); w.u8(static_cast<std::uint8_t>(space)); w.u32(address + std::uint32_t(run)); w.u32(std::uint32_t(end - run));
+        w.op(Op::mem);
+        w.u8(static_cast<std::uint8_t>(space));
+        w.u32(address + std::uint32_t(run));
+        w.u32(std::uint32_t(end - run));
         w.raw(data + run, end - run);
         run = SIZE_MAX;
     };
@@ -177,7 +186,12 @@ void record_memory(Space space, std::uint32_t address, const void* data, std::si
     memory_event([&](Writer& w) { changed_memory(w, space, address, static_cast<const std::uint8_t*>(data), size); });
 }
 void record_failure(Space space, std::uint32_t address, std::size_t size) {
-    memory_event([&](Writer& w) { w.op(Op::fail); w.u8(static_cast<std::uint8_t>(space)); w.u32(address); w.u32(std::uint32_t(size)); });
+    memory_event([&](Writer& w) {
+        w.op(Op::fail);
+        w.u8(static_cast<std::uint8_t>(space));
+        w.u32(address);
+        w.u32(std::uint32_t(size));
+    });
 }
 
 // Caller holds the mutex.
@@ -203,8 +217,8 @@ std::uint32_t map_locked(const void* data, std::size_t size) {
         --it;
         const std::uint64_t address = it->second.address + std::uint64_t(at - it->first);
         if (at < it->second.end) return std::uint32_t(address);
-        if (linear == ~std::uint64_t{0} && it->second.address < synthetic_base && at - it->first < (std::uintptr_t{512} << 20) &&
-            address + size <= synthetic_base)
+        if (linear == ~std::uint64_t{0} && it->second.address < synthetic_base &&
+            at - it->first < (std::uintptr_t{512} << 20) && address + size <= synthetic_base)
             linear = address;
     }
     if (linear != ~std::uint64_t{0}) return std::uint32_t(linear);
@@ -235,24 +249,37 @@ struct DecoderTap {
         : decoder(d), inner_memory(m), inner_sink(s), limits(l), efb(e), memory_(*this), sink_(*this) {
         for (unsigned a = 0; a < 256; ++a) observed[a] = s.observes_bp(std::uint8_t(a));
     }
-    bool recording() const { return global().recording.load(std::memory_order_relaxed) && global().main.load(std::memory_order_relaxed) == this; }
+    bool recording() const {
+        return global().recording.load(std::memory_order_relaxed) &&
+               global().main.load(std::memory_order_relaxed) == this;
+    }
 
     class Memory final : public MemoryReader {
     public:
         explicit Memory(DecoderTap& tap) : tap_(tap) {}
         bool copy(std::uint32_t address, std::uint8_t* destination, std::size_t size) override {
             const bool ok = tap_.inner_memory.copy(address, destination, size);
-            if (tap_.recording()) { if (ok) record_memory(Space::canonical, address, destination, size); else record_failure(Space::canonical, address, size); }
+            if (tap_.recording()) {
+                if (ok) record_memory(Space::canonical, address, destination, size);
+                else record_failure(Space::canonical, address, size);
+            }
             return ok;
         }
-        bool copy_indexed_xf(std::uint8_t array, std::uint32_t address, std::uint8_t* destination, std::size_t size) override {
+        bool copy_indexed_xf(std::uint8_t array, std::uint32_t address, std::uint8_t* destination,
+                             std::size_t size) override {
             const bool ok = tap_.inner_memory.copy_indexed_xf(array, address, destination, size);
-            if (tap_.recording()) { if (ok) record_memory(Space::xf, address, destination, size); else record_failure(Space::xf, address, size); }
+            if (tap_.recording()) {
+                if (ok) record_memory(Space::xf, address, destination, size);
+                else record_failure(Space::xf, address, size);
+            }
             return ok;
         }
         ByteView view(std::uint32_t address, std::size_t size) override {
             const auto v = tap_.inner_memory.view(address, size);
-            if (v.data && tap_.recording()) { learn(v.data, v.size, address); record_memory(Space::canonical, address, v.data, v.size); }
+            if (v.data && tap_.recording()) {
+                learn(v.data, v.size, address);
+                record_memory(Space::canonical, address, v.data, v.size);
+            }
             return v;
         }
         MemoryArrayView array_view(std::uint32_t address) override {
@@ -265,7 +292,9 @@ struct DecoderTap {
                         if (draw_arrays->base[i] != address) continue;
                         const auto end = std::min(draw_arrays->end[i], v.bytes.size);
                         const auto begin = draw_arrays->begin[i];
-                        if (begin < end) record_memory(Space::raw, address + std::uint32_t(begin), v.bytes.data + begin, end - begin);
+                        if (begin < end)
+                            record_memory(Space::raw, address + std::uint32_t(begin), v.bytes.data + begin,
+                                          end - begin);
                     }
                 const ArrayInfo info{v.bytes.size, v.native_unit, v.host_order};
                 memory_event([&](Writer& w) {
@@ -273,7 +302,11 @@ struct DecoderTap {
                     const auto found = arrays.find(address);
                     if (found != arrays.end() && !(found->second != info)) return;
                     arrays[address] = info;
-                    w.op(Op::array); w.u32(address); w.u64(info.size); w.u8(info.native_unit); w.u8(info.host_order);
+                    w.op(Op::array);
+                    w.u32(address);
+                    w.u64(info.size);
+                    w.u8(info.native_unit);
+                    w.u8(info.host_order);
                 });
             }
             v.generation = 0;
@@ -292,7 +325,10 @@ struct DecoderTap {
         }
         ByteView begin_borrow(std::uint32_t address, std::size_t size) override {
             const auto v = tap_.inner_memory.begin_borrow(address, size);
-            if (v.data && tap_.recording()) { learn(v.data, v.size, address); record_memory(Space::canonical, address, v.data, v.size); }
+            if (v.data && tap_.recording()) {
+                learn(v.data, v.size, address);
+                record_memory(Space::canonical, address, v.data, v.size);
+            }
             return v;
         }
         void end_borrow() override { tap_.inner_memory.end_borrow(); }
@@ -303,16 +339,26 @@ struct DecoderTap {
 
     class Callback {
     public:
-        template <class F> Callback(DecoderTap& tap, Op op, F&& arguments)
+        template <class F>
+        Callback(DecoderTap& tap, Op op, F&& arguments)
             : tap_(tap), saved_tap_(current_tap), saved_recorded_(recorded_callback), saved_depth_(tap.api_depth) {
             current_tap = &tap;
             tap.api_depth = 0;
             recorded_ = unit.depth && unit.active && tap.recording() && tap.call_recorded;
             recorded_callback = recorded_;
-            if (recorded_) { Writer w(unit.events); w.op(op); arguments(w); }
+            if (recorded_) {
+                Writer w(unit.events);
+                w.op(op);
+                arguments(w);
+            }
         }
         template <class F> void end(bool result, F&& extra) {
-            if (recorded_) { Writer w(unit.events); w.op(Op::sink_end); w.u8(result); extra(w); }
+            if (recorded_) {
+                Writer w(unit.events);
+                w.op(Op::sink_end);
+                w.u8(result);
+                extra(w);
+            }
             ended_ = true;
         }
         ~Callback() {
@@ -333,7 +379,10 @@ struct DecoderTap {
     public:
         explicit Sink(DecoderTap& tap) : tap_(tap) {}
         bool draw(const State& state, const Draw& command, MemoryReader& memory) override {
-            Callback call(tap_, Op::sink_draw, [&](Writer& w) { w.u8(command.primitive); w.u16(command.vertex_count); });
+            Callback call(tap_, Op::sink_draw, [&](Writer& w) {
+                w.u8(command.primitive);
+                w.u16(command.vertex_count);
+            });
             DrawArrays arrays;
             const auto* saved = draw_arrays;
             if (recorded_callback) {
@@ -341,13 +390,19 @@ struct DecoderTap {
                 draw_arrays = &arrays;
                 for (unsigned i = 0; i < arrays.count; ++i) tap_.memory_.array_view(arrays.base[i]);
             }
-            struct Restore { const DrawArrays* saved; ~Restore() { draw_arrays = saved; } } restore{saved};
+            struct Restore {
+                const DrawArrays* saved;
+                ~Restore() { draw_arrays = saved; }
+            } restore{saved};
             const bool result = tap_.inner_sink.draw(state, command, memory);
             call.end(result, [](Writer& w) { w.u64(0); });
             return result;
         }
         bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
-            Callback call(tap_, Op::sink_bp, [&](Writer& w) { w.u8(address); w.u32(value); });
+            Callback call(tap_, Op::sink_bp, [&](Writer& w) {
+                w.u8(address);
+                w.u32(value);
+            });
             const bool result = tap_.inner_sink.bp_write(state, address, value);
             call.end(result, [](Writer& w) { w.u64(0); });
             return result;
@@ -366,7 +421,10 @@ struct DecoderTap {
             return result;
         }
         bool filter_bp(const State& state, std::uint8_t address, std::uint32_t& value) override {
-            Callback call(tap_, Op::sink_filter, [&](Writer& w) { w.u8(address); w.u32(value); });
+            Callback call(tap_, Op::sink_filter, [&](Writer& w) {
+                w.u8(address);
+                w.u32(value);
+            });
             const bool result = tap_.inner_sink.filter_bp(state, address, value);
             call.end(result, [&](Writer& w) { w.u64(value); });
             return result;
@@ -381,7 +439,8 @@ struct DecoderTap {
             std::uint32_t low[12], high[12];
             bool any = false;
             for (unsigned a = 0; a < 12; ++a) {
-                low[a] = ~0u; high[a] = 0;
+                low[a] = ~0u;
+                high[a] = 0;
                 any |= attributes[a]->mode == AttributeMode::index8 || attributes[a]->mode == AttributeMode::index16;
             }
             if (!any || !layout.stride || !draw.vertices.data) return;
@@ -396,7 +455,9 @@ struct DecoderTap {
                         const auto& attribute = *attributes[a];
                         if (attribute.mode == AttributeMode::index8 || attribute.mode == AttributeMode::index16) {
                             for (unsigned k = 0; k < attribute.indices; ++k) {
-                                const std::uint32_t index = attribute.mode == AttributeMode::index8 ? cursor[0] : std::uint32_t(cursor[0]) << 8 | cursor[1];
+                                const std::uint32_t index = attribute.mode == AttributeMode::index8
+                                                                ? cursor[0]
+                                                                : std::uint32_t(cursor[0]) << 8 | cursor[1];
                                 cursor += attribute.mode == AttributeMode::index8 ? 1 : 2;
                                 low[a] = std::min(low[a], index);
                                 high[a] = std::max(high[a], index);
@@ -455,7 +516,10 @@ CommandSink& sink(DecoderTap& tap) { return tap.sink_; }
 
 DecoderCall::DecoderCall(DecoderTap* tap, const Decoder& decoder, Op op, ByteView bytes, std::uint32_t argument)
     : tap_(tap), decoder_(decoder) {
-    if (!tap_ || !enabled()) { tap_ = nullptr; return; }
+    if (!tap_ || !enabled()) {
+        tap_ = nullptr;
+        return;
+    }
     begin_unit();
     if (tap_->api_depth++ || !unit.active || !tap_->recording()) return;
     auto& g = global();
@@ -474,10 +538,18 @@ DecoderCall::DecoderCall(DecoderTap* tap, const Decoder& decoder, Op op, ByteVie
     Writer w(unit.events);
     w.op(op);
     switch (op) {
-    case Op::feed: case Op::extend: case Op::inject: w.bytes(bytes.data, bytes.size); break;
-    case Op::call_list: w.u8(argument != 0); w.bytes(bytes.data, bytes.size); break;
+    case Op::feed:
+    case Op::extend:
+    case Op::inject: w.bytes(bytes.data, bytes.size); break;
+    case Op::call_list:
+        w.u8(argument != 0);
+        w.bytes(bytes.data, bytes.size);
+        break;
     case Op::texture_extent: w.u32(argument); break;
-    case Op::load_tlut: w.u32(argument); w.bytes(bytes.data, bytes.size); break;
+    case Op::load_tlut:
+        w.u32(argument);
+        w.bytes(bytes.data, bytes.size);
+        break;
     default: break;
     }
 }
@@ -591,7 +663,8 @@ RendererCall::~RendererCall() {
     g.file_path = g.config.path;
     if (g.config.numbered()) {
         const auto slash = g.file_path.rfind('/'), dot = g.file_path.rfind('.');
-        const auto at = dot != std::string::npos && (slash == std::string::npos || dot > slash) ? dot : g.file_path.size();
+        const auto at =
+            dot != std::string::npos && (slash == std::string::npos || dot > slash) ? dot : g.file_path.size();
         g.file_path.insert(at, "-" + std::to_string(g.recordings));
     }
     g.file = std::fopen(g.file_path.c_str(), "wb");

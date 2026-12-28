@@ -10,7 +10,7 @@ PixelColor reinterpret_efb_color(PixelColor color, PixelFormat from, PixelFormat
         storage = (storage << source_bits) | (color[channel] >> (8 - source_bits));
     const unsigned target_count = to == PixelFormat::rgba6 ? 4 : 3;
     const unsigned target_bits = 24 / target_count;
-    PixelColor result{0,0,0,255};
+    PixelColor result{0, 0, 0, 255};
     for (unsigned channel = target_count; channel-- > 0;) {
         const auto code = storage & ((1u << target_bits) - 1);
         result[channel] = target_bits == 8 ? code : (code << 2) | (code >> 4);

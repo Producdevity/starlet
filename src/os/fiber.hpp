@@ -6,10 +6,10 @@
 namespace starlet::os::fiber {
 
 struct Context {
-    void* sp = nullptr;  // Valid while switched out.
+    void* sp = nullptr; // Valid while switched out.
     void* tsan = nullptr;
-    int error = 0;  // errno
-    void* exceptions[2] = {};  // The C++ runtime's caught exceptions.
+    int error = 0;            // errno
+    void* exceptions[2] = {}; // The C++ runtime's caught exceptions.
     bool guest_allocation = true;
     std::uint32_t sample_id = 0;
 };

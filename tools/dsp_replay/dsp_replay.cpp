@@ -37,7 +37,9 @@ constexpr u32 kAramSize = 0x01000000;
 struct Free {
     void operator()(u8* p) const { std::free(p); }
 };
-std::unique_ptr<u8[], Free> zeroed(u32 size) { return std::unique_ptr<u8[], Free>(static_cast<u8*>(std::calloc(size, 1))); }
+std::unique_ptr<u8[], Free> zeroed(u32 size) {
+    return std::unique_ptr<u8[], Free>(static_cast<u8*>(std::calloc(size, 1)));
+}
 std::unique_ptr<u8[], Free> mram = zeroed(kMainSize), known = zeroed(kMainSize);
 std::vector<u8> aram(kAramSize);
 
@@ -94,7 +96,7 @@ struct Reader {
 struct Ev {
     Event type;
     u32 a = 0, b = 0;
-    size_t bytes = 0;   // offset of the payload in the recording
+    size_t bytes = 0; // offset of the payload in the recording
 };
 
 bool cpu_event(Event e) { return e == Event::MailIn || e == Event::Control || e == Event::Aram; }
@@ -145,8 +147,7 @@ void InterruptRequest() { ++step_irqs; }
 void CodeLoaded(DSPCore& dsp, u32 addr, size_t size) {
     addr &= kPhysicalMask;
     if (addr + size <= kMainSize)
-        std::printf("LLE: microcode loaded from %08x, %zu bytes, hash %08x\n", addr, size,
-                    fnv(&mram[addr], u32(size)));
+        std::printf("LLE: microcode loaded from %08x, %zu bytes, hash %08x\n", addr, size, fnv(&mram[addr], u32(size)));
     dsp.DSPState().GetAnalyzer().Analyze(dsp.DSPState());
 }
 void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size) {
@@ -197,9 +198,7 @@ std::vector<Ev> parse(Reader& r) {
             e.b = r.u32_();
             r.u16_();
             break;
-        default:
-            std::fprintf(stderr, "dsp-replay: bad event %u at %zu\n", unsigned(e.type), r.at - 1);
-            std::exit(2);
+        default: std::fprintf(stderr, "dsp-replay: bad event %u at %zu\n", unsigned(e.type), r.at - 1); std::exit(2);
         }
         if (r.at > r.data.size()) {
             std::fprintf(stderr, "dsp-replay: truncated recording\n");
@@ -306,9 +305,7 @@ int main(int argc, char** argv) {
                 break;
             case Event::Interrupt: ++expected_irqs; break;
             case Event::Check: checks.push_back({e.a, e.b}); break;
-            case Event::Microcode:
-                std::printf("recording: microcode hash %08x, %u bytes\n", e.a, e.b);
-                break;
+            case Event::Microcode: std::printf("recording: microcode hash %08x, %u bytes\n", e.a, e.b); break;
             default: break;
             }
         }
@@ -368,7 +365,8 @@ int main(int argc, char** argv) {
             spent += kChunk;
             drain_mail();
             const u16 pc = core.DSPState().pc;
-            bool activity = produced.size() != mails_before || step_irqs != irqs_before || lle_writes.size() != writes_before;
+            bool activity =
+                produced.size() != mails_before || step_irqs != irqs_before || lle_writes.size() != writes_before;
             mails_before = produced.size();
             irqs_before = step_irqs;
             writes_before = lle_writes.size();
@@ -422,9 +420,11 @@ int main(int argc, char** argv) {
             for (u32 k = 0; k < rg.size; ++k) {
                 if (mram[rg.address + k] == want[c][k]) continue;
                 const u32 word = k & ~1u;
-                if (verbose > 2 && shown < 24 && word + 1 < rg.size && (k == word || mram[rg.address + word] == want[c][word])) {
+                if (verbose > 2 && shown < 24 && word + 1 < rg.size &&
+                    (k == word || mram[rg.address + word] == want[c][word])) {
                     if (!shown++) std::printf("  range %08x+%x:\n", rg.address, rg.size);
-                    std::printf("    +%03x lle %04x model %04x\n", word, (mram[rg.address + word] << 8) | mram[rg.address + word + 1],
+                    std::printf("    +%03x lle %04x model %04x\n", word,
+                                (mram[rg.address + word] << 8) | mram[rg.address + word + 1],
                                 (want[c][word] << 8) | want[c][word + 1]);
                 }
                 ++step_mismatch;
@@ -448,7 +448,9 @@ int main(int argc, char** argv) {
                         break;
                     }
                 if (!inside) {
-                    if (verbose > 2) std::printf("  write outside the checked ranges at %08x in DMA %08x+%x\n", a, w.address, w.size);
+                    if (verbose > 2)
+                        std::printf("  write outside the checked ranges at %08x in DMA %08x+%x\n", a, w.address,
+                                    w.size);
                     ++unchecked;
                 }
             }
@@ -462,14 +464,19 @@ int main(int argc, char** argv) {
         if (unchecked || first_unknown_read != ~0u) bad = true;
         if (dump || (bad && verbose > 0)) {
             std::FILE* out = dump ? dump : stdout;
-            std::fprintf(out, "step %llu input %s %08x: mails %zu/%zu irq %llu/%llu bytes %llu differ (first %08x, max s16 %d)"
-                         " unchecked %llu unknown-read %08x cycles %llu%s\n",
-                         (unsigned long long)stats.steps - 1,
-                         !input ? "-" : input->type == Event::MailIn ? "mail" : input->type == Event::Control ? "cr" : "aram",
-                         input ? input->a : 0, produced.size(), expected.size(), (unsigned long long)step_irqs,
-                         (unsigned long long)expected_irqs, (unsigned long long)step_mismatch, first_mismatch, step_max,
-                         (unsigned long long)unchecked, first_unknown_read, (unsigned long long)spent,
-                         timeout ? " TIMEOUT" : "");
+            std::fprintf(
+                out,
+                "step %llu input %s %08x: mails %zu/%zu irq %llu/%llu bytes %llu differ (first %08x, max s16 %d)"
+                " unchecked %llu unknown-read %08x cycles %llu%s\n",
+                (unsigned long long)stats.steps - 1,
+                !input                          ? "-"
+                : input->type == Event::MailIn  ? "mail"
+                : input->type == Event::Control ? "cr"
+                                                : "aram",
+                input ? input->a : 0, produced.size(), expected.size(), (unsigned long long)step_irqs,
+                (unsigned long long)expected_irqs, (unsigned long long)step_mismatch, first_mismatch, step_max,
+                (unsigned long long)unchecked, first_unknown_read, (unsigned long long)spent,
+                timeout ? " TIMEOUT" : "");
             if (verbose > 1)
                 for (size_t k = 0; k < std::max(produced.size(), expected.size()); ++k)
                     std::fprintf(out, "  mail %08x expected %08x\n", k < produced.size() ? produced[k] : 0,
@@ -487,11 +494,13 @@ int main(int argc, char** argv) {
     std::printf("memory %llu bytes checked, %llu differ in %llu steps, max s16 difference %d\n",
                 (unsigned long long)stats.checked, (unsigned long long)stats.mismatched,
                 (unsigned long long)stats.mismatched_steps, stats.max_sample_diff);
-    std::printf("LLE writes outside the recorded ranges %llu bytes, reads of unrecorded memory %llu words, ARAM writes %llu, timeouts %llu\n",
-                (unsigned long long)stats.unchecked_writes, (unsigned long long)stats.unknown_reads,
-                (unsigned long long)stats.aram_writes, (unsigned long long)stats.timeouts);
+    std::printf(
+        "LLE writes outside the recorded ranges %llu bytes, reads of unrecorded memory %llu words, ARAM writes %llu, timeouts %llu\n",
+        (unsigned long long)stats.unchecked_writes, (unsigned long long)stats.unknown_reads,
+        (unsigned long long)stats.aram_writes, (unsigned long long)stats.timeouts);
     bool exact = !stats.mail_mismatches && !stats.missing_mails && !stats.extra_mails && !stats.mismatched &&
-                 stats.irqs == stats.irqs_expected && !stats.unchecked_writes && !stats.unknown_reads && !stats.timeouts;
+                 stats.irqs == stats.irqs_expected && !stats.unchecked_writes && !stats.unknown_reads &&
+                 !stats.timeouts;
     std::printf("%s\n", exact ? "MATCH" : "DIFFERENT");
     return exact ? 0 : 1;
 }

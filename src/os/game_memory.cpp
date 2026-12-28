@@ -70,8 +70,8 @@ void check_outside_image_alias(std::uintptr_t begin, std::size_t size, const cha
     std::uintptr_t alias_begin = 0, alias_end = 0;
     image_alias(alias_begin, alias_end);
     if (alias_begin == alias_end || !overlaps(begin, begin + size, alias_begin, alias_end)) return;
-    throw std::runtime_error(std::string("the ") + what + " at " + hex(begin) + "-" + hex(begin + size) +
-                             " overlaps " + hex(alias_begin) + "-" + hex(alias_end) +
+    throw std::runtime_error(std::string("the ") + what + " at " + hex(begin) + "-" + hex(begin + size) + " overlaps " +
+                             hex(alias_begin) + "-" + hex(alias_end) +
                              ", where the executable image's physical addresses point; move it above " +
                              hex(alias_end));
 }

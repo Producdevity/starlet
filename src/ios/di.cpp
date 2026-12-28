@@ -101,8 +101,7 @@ public:
         case kDiEnableDvdVideo:
         case kDiSeek:
         case kDiStopMotor:
-        case kDiAudioBufferConfig:
-            return done(kDiOk);
+        case kDiAudioBufferConfig: return done(kDiOk);
         default:
             log("IOS: /dev/di command %02x unknown\n", command);
             error_ = kInvalidCommand;
@@ -135,7 +134,8 @@ private:
     // Nanoseconds: a seek unless the read continues the last one, then about 3 MB/s.
     std::uint64_t read_time(std::uint64_t offset, std::uint32_t size) {
         std::uint64_t ns = 0;
-        if (offset != head_) ns += (offset > head_ ? offset - head_ : head_ - offset) > 0x4000000 ? 120000000 : 60000000;
+        if (offset != head_)
+            ns += (offset > head_ ? offset - head_ : head_ - offset) > 0x4000000 ? 120000000 : 60000000;
         ns += std::uint64_t(size) * 1000000000ull / 3000000ull;
         head_ = offset + size;
         return std::max<std::uint64_t>(ns, 50000);

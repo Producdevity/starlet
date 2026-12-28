@@ -9,7 +9,9 @@
 using aurora::starlet_backend::TaskThread;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 std::string failure;
 void failed(const char* message) { failure = message; }

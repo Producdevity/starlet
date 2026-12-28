@@ -25,8 +25,8 @@ void check(bool ok, const char* what) {
 }
 
 constexpr std::uint32_t kMemory = 0x100000;
-constexpr std::uint8_t kNumberOfCompletedPackets = 0x13;   // HCI event code
-constexpr std::uint64_t kTitleId = 0x0001000053545354ull;   // "STST"
+constexpr std::uint8_t kNumberOfCompletedPackets = 0x13;  // HCI event code
+constexpr std::uint64_t kTitleId = 0x0001000053545354ull; // "STST"
 
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
@@ -46,7 +46,9 @@ public:
         return physical <= kMemory && size <= kMemory - physical ? &ram[physical] : nullptr;
     }
     void before_write(std::uint32_t, std::uint32_t) override { ++writes; }
-    void schedule(std::uint64_t delay_ns, std::function<void()> run) override { events.emplace(now + delay_ns, std::move(run)); }
+    void schedule(std::uint64_t delay_ns, std::function<void()> run) override {
+        events.emplace(now + delay_ns, std::move(run));
+    }
     void reply(std::uint32_t request) override {
         ios::write_reply(request);
         replies.push_back(request);
@@ -74,7 +76,9 @@ public:
         }
         return true;
     }
-    void forget(std::uint32_t request) { replies.erase(std::remove(replies.begin(), replies.end(), request), replies.end()); }
+    void forget(std::uint32_t request) {
+        replies.erase(std::remove(replies.begin(), replies.end(), request), replies.end());
+    }
 
     void put32(std::uint32_t at, std::uint32_t v) {
         for (int i = 0; i < 4; ++i) ram[at + i] = std::uint8_t(v >> (24 - 8 * i));
@@ -129,7 +133,8 @@ public:
         if (offset > 0x100000 || size > 0x100000 - offset) throw disc::DiscError("read past the disc");
         static constexpr char id[] = "STSTST";
         auto* out = static_cast<std::uint8_t*>(output);
-        for (std::size_t i = 0; i < size; ++i) out[i] = offset + i < 6 ? std::uint8_t(id[offset + i]) : std::uint8_t(offset + i);
+        for (std::size_t i = 0; i < size; ++i)
+            out[i] = offset + i < 6 ? std::uint8_t(id[offset + i]) : std::uint8_t(offset + i);
     }
 };
 
@@ -141,8 +146,8 @@ ios::Title test_title() {
     t.ticket.assign(0x2A4, 0);
     t.tmd.assign(0x1E4 + 36, 0);
     for (int i = 0; i < 8; ++i) t.tmd[0x18C + i] = std::uint8_t(kTitleId >> (56 - 8 * i));
-    t.tmd[0x18B] = 53;   // IOS53
-    t.tmd[0x1DF] = 1;    // one content
+    t.tmd[0x18B] = 53; // IOS53
+    t.tmd[0x1DF] = 1;  // one content
     return t;
 }
 
@@ -151,7 +156,7 @@ struct Folder {
     Folder() { check(mkdtemp(path) != nullptr, "fixture folder"); }
     std::string at(const char* name) const { return std::string(path) + "/" + name; }
     static void remove(const std::string& p) {
-        struct stat st {};
+        struct stat st{};
         if (lstat(p.c_str(), &st) != 0) return;
         if (!S_ISDIR(st.st_mode)) {
             unlink(p.c_str());
@@ -168,7 +173,7 @@ struct Folder {
 };
 
 bool exists(const std::string& path) {
-    struct stat st {};
+    struct stat st{};
     return stat(path.c_str(), &st) == 0;
 }
 
@@ -181,7 +186,8 @@ void kernel_and_es() {
     host.put32(0xB100, 0x00010000);
     host.put32(0xB104, 0x53545354);
     check(ioctlv(es, 0x1D, {{0xB100, 8}}, {{0xB200, 30}}) == 0, "GetDataDir");
-    check(!std::strcmp(reinterpret_cast<const char*>(&host.ram[0xB200]), "/title/00010000/53545354/data"), "data folder name");
+    check(!std::strcmp(reinterpret_cast<const char*>(&host.ram[0xB200]), "/title/00010000/53545354/data"),
+          "data folder name");
     check(ioctlv(es, 0x10, {{0xB100, 8}}, {{0xB300, 4}}) == 0 && host.get32(0xB300) == 1, "contents count");
     check(ioctlv(es, 0x7F, {}, {}) == -1017, "unknown es ioctlv");
     check(call(7, es, {0x20, 0xFFFFFFFF, 2, 0xA000}) == -4, "ioctlv vector counts that wrap");
@@ -349,8 +355,14 @@ public:
         send(0x0001, s);
     }
     void send(std::uint16_t cid, const std::vector<std::uint8_t>& payload) {
-        std::vector<std::uint8_t> b = {0x00, 0x21, std::uint8_t(payload.size() + 4), 0, std::uint8_t(payload.size()), 0,
-                                       std::uint8_t(cid), std::uint8_t(cid >> 8)};
+        std::vector<std::uint8_t> b = {0x00,
+                                       0x21,
+                                       std::uint8_t(payload.size() + 4),
+                                       0,
+                                       std::uint8_t(payload.size()),
+                                       0,
+                                       std::uint8_t(cid),
+                                       std::uint8_t(cid >> 8)};
         b.insert(b.end(), payload.begin(), payload.end());
         host.put(0xE300, b.data(), b.size());
         host.ram[0xE800] = 0x02;
@@ -369,7 +381,8 @@ private:
 public:
     std::uint32_t post(std::uint8_t endpoint) {
         const bool events = endpoint == 0x81;
-        const std::uint32_t at = events ? 0x7E00 : 0x7E80, vectors = events ? 0xE900 : 0xEA00, buffer = events ? 0xE100 : 0xE200;
+        const std::uint32_t at = events ? 0x7E00 : 0x7E80, vectors = events ? 0xE900 : 0xEA00,
+                            buffer = events ? 0xE100 : 0xE200;
         host.ram[vectors + 0x40] = endpoint;
         host.put32(vectors, vectors + 0x40);
         host.put32(vectors + 4, 1);
@@ -405,7 +418,8 @@ void accept_channel(Stack& stack, std::uint16_t psm, std::uint16_t ours) {
     stack.send_signal(0x05, p[9], {t0, t1, 0, 0, 0, 0});
     stack.send_signal(0x04, 0x40, {t0, t1, 0, 0});
     p = stack.acl();
-    check(p.size() >= 18 && p[8] == 0x05 && le16(p, 12) == ours && le16(p, 16) == 0, "the remote accepts our configuration");
+    check(p.size() >= 18 && p[8] == 0x05 && le16(p, 12) == ours && le16(p, 16) == 0,
+          "the remote accepts our configuration");
 }
 
 void bluetooth() {

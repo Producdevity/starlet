@@ -45,10 +45,13 @@ void ring(bool wake_all) {
 
 void unwoken() {
     int done = 0;
-    RenderThread thread([&] { ++done; return true; });
+    RenderThread thread([&] {
+        ++done;
+        return true;
+    });
     thread.submit();
     thread.drain();
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));   // the thread blocks
+    std::this_thread::sleep_for(std::chrono::milliseconds(5)); // the thread blocks
     thread.submit(false);
     thread.drain();
     check(done == 2, "drain wakes the thread for a job submitted without a wake");
@@ -57,7 +60,10 @@ void unwoken() {
 void destruction() {
     int done = 0;
     {
-        RenderThread thread([&] { ++done; return true; });
+        RenderThread thread([&] {
+            ++done;
+            return true;
+        });
         for (int i = 0; i < 100; ++i) thread.submit(false);
     }
     check(done == 100, "the destructor runs the submitted jobs");

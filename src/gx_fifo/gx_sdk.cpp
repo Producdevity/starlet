@@ -89,8 +89,8 @@ void raise_finish() { os::raise_interrupt(finish_interrupt); }
 struct SyncCallback {
     bool active = false;
     std::uint16_t token = 0;
-    int snapshot = -1;                   // -1 reads the live EFB
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // read so far; none while x0 > x1
+    int snapshot = -1;                  // -1 reads the live EFB
+    int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // read so far; none while x0 > x1
 } sync_callback;
 
 void raise_token(std::uint16_t token, int snapshot) {
@@ -128,9 +128,9 @@ constexpr int peek_groups = peek_group_slots / 2;
 struct PeekGroup {
     std::uint32_t frame = ~0u;
     std::uintptr_t site = 0;
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;  // read so far; none while x0 > x1
+    int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // read so far; none while x0 > x1
 };
-PeekGroup peek_history[2][peek_groups];  // By frame parity.
+PeekGroup peek_history[2][peek_groups]; // By frame parity.
 std::uint32_t frame_number = 0;
 std::uint32_t poked_frame = ~0u;
 bool game_ends_pictures = false;
@@ -138,7 +138,7 @@ struct CurrentGroup {
     std::uint32_t frame = ~0u;
     std::uint64_t submissions = 0;
     int ordinal = -1;
-    int answer = -1;  // Slot, or -1.
+    int answer = -1; // Slot, or -1.
     bool counted = false;
 } group;
 
@@ -178,7 +178,8 @@ bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& val
         now.x0 = now.x1 = x;
         now.y0 = now.y1 = y;
     }
-    now.x0 = std::min(now.x0, x), now.x1 = std::max(now.x1, x), now.y0 = std::min(now.y0, y), now.y1 = std::max(now.y1, y);
+    now.x0 = std::min(now.x0, x), now.x1 = std::max(now.x1, x), now.y0 = std::min(now.y0, y),
+    now.y1 = std::max(now.y1, y);
     if (group.answer < 0) return false;
     const int slot = group.answer;
     const std::uint32_t taken = frame - 1;
@@ -611,5 +612,4 @@ void __GXPEInit() {
     events.token = raise_token;
     set_gpu_events(events);
 }
-
 }

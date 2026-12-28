@@ -11,7 +11,7 @@ struct IndirectStage {
     std::uint8_t lookup = 0, matrix = 0, bias = 0; // matrix 0: no offset; 1..3: a static matrix.
     // 0 none, 1..5 modulo 256..16 texels, 6 zero.
     std::uint8_t wrap_s = 0, wrap_t = 0;
-    std::uint8_t format = 0; // 0 all 8 bits, 1..3 the low 5, 4 or 3 with a bias of 1.
+    std::uint8_t format = 0;         // 0 all 8 bits, 1..3 the low 5, 4 or 3 with a bias of 1.
     std::uint8_t lod_unmodified = 0; // 1: LOD from the coordinate before wrapping and offset.
 };
 struct IndirectMatrix {
@@ -34,14 +34,15 @@ IndirectCapture capture_indirect(const State&, const TevPipeline&);
 
 // S17.7; the hardware's exact rounding is unknown.
 std::array<std::int32_t, 2> evaluate_indirect_offset(const IndirectMatrix&, TevColor, std::uint8_t bias,
-                                                   std::uint8_t format = 0);
+                                                     std::uint8_t format = 0);
 // GLSL of gxIndirectOffset's sample argument and of its bias, which the shader subtracts.
 std::string indirect_sample_glsl(const IndirectStage&, const std::string& sample);
 std::string indirect_bias_glsl(const IndirectStage&);
 const char* indirect_offset_glsl();
 inline bool indirect_coordinate(const IndirectStage& s) { return s.matrix || s.wrap_s || s.wrap_t; }
 inline bool indirect_coordinates(const IndirectSnapshot& snapshot) {
-    for (const auto& s : snapshot.stages) if (indirect_coordinate(s)) return true;
+    for (const auto& s : snapshot.stages)
+        if (indirect_coordinate(s)) return true;
     return false;
 }
 // base is an ivec2 expression in S17.7.

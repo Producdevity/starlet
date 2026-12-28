@@ -15,7 +15,7 @@ namespace {
 
 using Bytes = std::vector<std::uint8_t>;
 
-constexpr std::uint8_t kHostAddress[6] = {0x4D, 0x52, 0x1B, 0x9B, 0x19, 0x00};   // wire order
+constexpr std::uint8_t kHostAddress[6] = {0x4D, 0x52, 0x1B, 0x9B, 0x19, 0x00}; // wire order
 constexpr std::uint16_t kHandle = 0x0100;
 constexpr std::uint16_t kAclMtu = 339, kAclPackets = 10;
 constexpr char kRemoteName[] = "Nintendo RVL-CNT-01";
@@ -139,7 +139,10 @@ enum RemoteReport : std::uint8_t {
 };
 enum MemoryError : std::uint8_t { kNoSuchRegister = 7, kNoSuchAddress = 8 };
 
-void le16(Bytes& b, std::uint16_t v) { b.push_back(v & 0xFF); b.push_back(v >> 8); }
+void le16(Bytes& b, std::uint16_t v) {
+    b.push_back(v & 0xFF);
+    b.push_back(v >> 8);
+}
 std::uint16_t get_le16(const std::uint8_t* p) { return p[0] | (p[1] << 8); }
 void append(Bytes& b, const std::uint8_t* p, std::size_t n) { b.insert(b.end(), p, p + n); }
 void remote_wire_address(std::uint8_t out[6]) {
@@ -154,7 +157,6 @@ struct Channel {
 
 class Bluetooth {
 public:
-
     Result control(const Request& r) {
         if (r.in.size() < 6 || r.io.empty()) return done(kEInval);
         const std::uint8_t* p = bytes(r.io[0].address, r.io[0].size);
@@ -173,16 +175,17 @@ public:
             event_reads_.push_back(r);
             pump();
             return later();
-        case kAclIn: acl_reads_.push_back(r); pump(); return later();
+        case kAclIn:
+            acl_reads_.push_back(r);
+            pump();
+            return later();
         case kAclOut: {
             const std::uint8_t* p = bytes(r.io[0].address, r.io[0].size);
             if (!p) return done(kEInval);
             acl_out(p, r.io[0].size);
             return done(static_cast<std::int32_t>(r.io[0].size));
         }
-        default:
-            log("IOS: bluetooth endpoint %02x\n", *ep);
-            return done(kEInval);
+        default: log("IOS: bluetooth endpoint %02x\n", *ep); return done(kEInval);
         }
     }
 
@@ -289,7 +292,8 @@ private:
         if (config().trace_bluetooth) {
             std::string text;
             char hex[4];
-            for (std::uint32_t i = 0; i < n && i < 24; ++i) text += (std::snprintf(hex, sizeof hex, " %02x", p[i]), hex);
+            for (std::uint32_t i = 0; i < n && i < 24; ++i)
+                text += (std::snprintf(hex, sizeof hex, " %02x", p[i]), hex);
             log("BT: command %04x:%s\n", opcode, text.c_str());
         }
         switch (opcode) {
@@ -308,9 +312,7 @@ private:
             command_complete(opcode, r);
             break;
         }
-        case kHciReadBdAddr:
-            command_complete(opcode, address_event(0, false));
-            break;
+        case kHciReadBdAddr: command_complete(opcode, address_event(0, false)); break;
         case kHciReadLocalName: {
             Bytes r = {0};
             Bytes name(248, 0);
@@ -330,15 +332,9 @@ private:
             command_complete(opcode, {0, 0xFF, 0x00, 0x01, 0x00});
             break;
         }
-        case kHciDeleteStoredLinkKey:
-            command_complete(opcode, {0, 0, 0});
-            break;
-        case kHciWriteStoredLinkKey:
-            command_complete(opcode, {0, n ? p[0] : std::uint8_t(0)});
-            break;
-        case kHciReadScanEnable:
-            command_complete(opcode, {0, static_cast<std::uint8_t>(page_scan_ ? 2 : 0)});
-            break;
+        case kHciDeleteStoredLinkKey: command_complete(opcode, {0, 0, 0}); break;
+        case kHciWriteStoredLinkKey: command_complete(opcode, {0, n ? p[0] : std::uint8_t(0)}); break;
+        case kHciReadScanEnable: command_complete(opcode, {0, static_cast<std::uint8_t>(page_scan_ ? 2 : 0)}); break;
         case kHciWriteScanEnable:
             page_scan_ = n && (p[0] & 2);
             command_complete(opcode, {0});
@@ -349,14 +345,28 @@ private:
             break;
         case kHciAcceptConnectionRequest:
             command_status(opcode);
-            if (n >= 7 && p[6] == 0) event(kEventRoleChange, [&] { Bytes e = address_event(0, true); e.push_back(0); return e; }());
+            if (n >= 7 && p[6] == 0)
+                event(kEventRoleChange, [&] {
+                    Bytes e = address_event(0, true);
+                    e.push_back(0);
+                    return e;
+                }());
             connection_complete();
             break;
         case kHciRejectConnectionRequest:
             command_status(opcode);
             connecting_ = false;
             log("IOS: bluetooth: the stack refused the Wii Remote (reason %02x)\n", n >= 7 ? p[6] : 0);
-            event(kEventConnectionComplete, [&] { Bytes e = {0x0F}; le16(e, kHandle); std::uint8_t a[6]; remote_wire_address(a); append(e, a, 6); e.push_back(kLinkTypeAcl); e.push_back(0); return e; }());
+            event(kEventConnectionComplete, [&] {
+                Bytes e = {0x0F};
+                le16(e, kHandle);
+                std::uint8_t a[6];
+                remote_wire_address(a);
+                append(e, a, 6);
+                e.push_back(kLinkTypeAcl);
+                e.push_back(0);
+                return e;
+            }());
             break;
         case kHciDisconnect:
             command_status(opcode);
@@ -368,9 +378,7 @@ private:
             if (opcode == kHciLinkKeyRequestReply) event(kEventAuthenticationComplete, handle_event());
             break;
         case kHciPinCodeRequestReply:
-        case kHciPinCodeRequestNegativeReply:
-            command_complete(opcode, address_event(0, true));
-            break;
+        case kHciPinCodeRequestNegativeReply: command_complete(opcode, address_event(0, true)); break;
         case kHciChangeConnectionPacketType: {
             command_status(opcode);
             Bytes e = handle_event();
@@ -381,7 +389,13 @@ private:
         }
         case kHciAuthenticationRequested:
             command_status(opcode);
-            event(kEventLinkKeyRequest, [&] { Bytes e; std::uint8_t a[6]; remote_wire_address(a); append(e, a, 6); return e; }());
+            event(kEventLinkKeyRequest, [&] {
+                Bytes e;
+                std::uint8_t a[6];
+                remote_wire_address(a);
+                append(e, a, 6);
+                return e;
+            }());
             break;
         case kHciSetConnectionEncryption: {
             command_status(opcode);
@@ -440,9 +454,7 @@ private:
         }
         case kHciWriteLinkPolicySettings:
         case kHciWriteAutomaticFlushTimeout:
-        case kHciWriteLinkSupervisionTimeout:
-            command_complete(opcode, handle_event());
-            break;
+        case kHciWriteLinkSupervisionTimeout: command_complete(opcode, handle_event()); break;
         case kHciInquiry:
             command_status(opcode);
             schedule_in(1000000000, [this] { event(kEventInquiryComplete, {0}); });
@@ -457,9 +469,7 @@ private:
         case kHciWriteInquiryMode:
         case kHciWritePageScanType:
         case kHciVendorFc4c:
-        case kHciVendorFc4f:
-            command_complete(opcode, {0});
-            break;
+        case kHciVendorFc4f: command_complete(opcode, {0}); break;
         default:
             log("IOS: bluetooth HCI command %04x unknown\n", opcode);
             command_complete(opcode, {kHciUnknownCommandError});
@@ -564,7 +574,7 @@ private:
         Bytes d;
         le16(d, c.remote);
         le16(d, 0);
-        const std::uint8_t mtu[4] = {0x01, 0x02, 0xB9, 0x00};   // MTU 185
+        const std::uint8_t mtu[4] = {0x01, 0x02, 0xB9, 0x00}; // MTU 185
         append(d, mtu, 4);
         send_signal(kL2capConfigurationRequest, next_ident_++, d);
     }
@@ -579,8 +589,10 @@ private:
 
     static std::uint16_t minimum_signal_size(std::uint8_t code) {
         switch (code) {
-        case kL2capConnectionRequest: case kL2capDisconnectionRequest: return 4;
-        case kL2capConnectionResponse: case kL2capConfigurationResponse: return 6;
+        case kL2capConnectionRequest:
+        case kL2capDisconnectionRequest: return 4;
+        case kL2capConnectionResponse:
+        case kL2capConfigurationResponse: return 6;
         case kL2capConfigurationRequest: return 2;
         default: return 0;
         }
@@ -671,8 +683,7 @@ private:
                 break;
             }
             case kL2capDisconnectionResponse:
-            case kL2capCommandReject:
-                break;
+            case kL2capCommandReject: break;
             default: {
                 Bytes r;
                 le16(r, kRejectNotUnderstood);
@@ -717,7 +728,7 @@ private:
         r.push_back(static_cast<std::uint8_t>((leds_ << 4) | (ir_ ? 0x08 : 0) | (speaker_ ? 0x04 : 0)));
         r.push_back(0);
         r.push_back(0);
-        r.push_back(0xC0);   // battery
+        r.push_back(0xC0); // battery
         input_report(r);
     }
 
@@ -730,7 +741,10 @@ private:
         const bool wants_ack = size && (d[0] & 0x02);
         switch (id) {
         case kOutRumble: break;
-        case kOutLeds: leds_ = d[0] >> 4; if (wants_ack) ack(id); break;
+        case kOutLeds:
+            leds_ = d[0] >> 4;
+            if (wants_ack) ack(id);
+            break;
         case kOutReportMode:
             if (size >= 2) {
                 continuous_ = d[0] & 0x04;
@@ -739,12 +753,25 @@ private:
             }
             if (wants_ack) ack(id);
             break;
-        case kOutIrEnable: case kOutIrEnable2: ir_ = d[0] & 0x04; if (wants_ack) ack(id); break;
-        case kOutSpeakerEnable: speaker_ = d[0] & 0x04; if (wants_ack) ack(id); break;
-        case kOutSpeakerMute: if (wants_ack) ack(id); break;
+        case kOutIrEnable:
+        case kOutIrEnable2:
+            ir_ = d[0] & 0x04;
+            if (wants_ack) ack(id);
+            break;
+        case kOutSpeakerEnable:
+            speaker_ = d[0] & 0x04;
+            if (wants_ack) ack(id);
+            break;
+        case kOutSpeakerMute:
+            if (wants_ack) ack(id);
+            break;
         case kOutStatusRequest: status_report(); break;
-        case kOutWriteMemory: if (size >= 21) write_memory(d); break;
-        case kOutReadMemory: if (size >= 6) read_memory(d); break;
+        case kOutWriteMemory:
+            if (size >= 21) write_memory(d);
+            break;
+        case kOutReadMemory:
+            if (size >= 6) read_memory(d);
+            break;
         case kOutSpeakerData: break;
         default: log("IOS: Wii Remote output report %02x\n", id); break;
         }
@@ -861,20 +888,30 @@ private:
         }
         std::size_t ir = 0, ext = 0;
         switch (mode_) {
-        case kInButtons: case kInButtonsAccel: break;
+        case kInButtons:
+        case kInButtonsAccel: break;
         case kInButtonsExt8: ext = 8; break;
         case kInButtonsAccelIr12: ir = 12; break;
         case kInButtonsExt19: ext = 19; break;
         case kInButtonsAccelExt16: ext = 16; break;
-        case kInButtonsIr10Ext9: ir = 10; ext = 9; break;
-        case kInButtonsAccelIr10Ext6: ir = 10; ext = 6; break;
-        case kInExt21: r.erase(r.begin() + 1, r.end()); ext = 21; break;
+        case kInButtonsIr10Ext9:
+            ir = 10;
+            ext = 9;
+            break;
+        case kInButtonsAccelIr10Ext6:
+            ir = 10;
+            ext = 6;
+            break;
+        case kInExt21:
+            r.erase(r.begin() + 1, r.end());
+            ext = 21;
+            break;
         default:
             log("IOS: Wii Remote report mode %02x\n", mode_);
             mode_ = kInButtons;
             return;
         }
-        r.insert(r.end(), ir, 0xFF);   // no pointer
+        r.insert(r.end(), ir, 0xFF); // no pointer
         r.insert(r.end(), ext, 0x00);
         input_report(r);
     }
@@ -887,10 +924,9 @@ public:
     Result ioctlv(const Request& r) override {
         switch (r.arg[0]) {
         case kControlTransfer: return bluetooth.control(r);
-        case kBulkTransfer: case kInterruptTransfer: return bluetooth.transfer(r);
-        default:
-            log("IOS: bluetooth ioctlv %x\n", r.arg[0]);
-            return done(kEInval);
+        case kBulkTransfer:
+        case kInterruptTransfer: return bluetooth.transfer(r);
+        default: log("IOS: bluetooth ioctlv %x\n", r.arg[0]); return done(kEInval);
         }
     }
     void close() override { bluetooth.close(); }

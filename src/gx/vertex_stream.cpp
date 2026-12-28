@@ -62,7 +62,8 @@ struct Arrays {
     MemoryReader& memory;
     StreamArraySpans* spans;
     std::array<std::uint8_t, 36> scratch;
-    [[gnu::noinline]] const std::uint8_t* read(const Input& in, std::uint16_t element, std::size_t offset, std::size_t size, bool& native) {
+    [[gnu::noinline]] const std::uint8_t* read(const Input& in, std::uint16_t element, std::size_t offset,
+                                               std::size_t size, bool& native) {
         const std::uint64_t relative = std::uint64_t{element} * in.stride + offset;
         const unsigned native_unit = in.host_order ? in.unit : in.native_unit;
         if (in.data && relative <= in.size && size <= in.size - relative &&
@@ -70,8 +71,13 @@ struct Arrays {
             native = native_unit != 0;
             if (spans) {
                 auto& span = spans->arrays[in.array];
-                if (span.first == span.end) { span.first = relative; span.end = relative + size; }
-                else { span.first = std::min<std::size_t>(span.first, relative); span.end = std::max<std::size_t>(span.end, relative + size); }
+                if (span.first == span.end) {
+                    span.first = relative;
+                    span.end = relative + size;
+                } else {
+                    span.first = std::min<std::size_t>(span.first, relative);
+                    span.end = std::max<std::size_t>(span.end, relative + size);
+                }
                 span.native_unit = static_cast<std::uint8_t>(native_unit);
                 span.host_order = in.host_order;
             }
@@ -93,7 +99,8 @@ struct InPlace {
     bool bounded = false;
     explicit InPlace(const Input& in, bool known_span = false) {
         const unsigned native_unit = in.host_order ? in.unit : in.native_unit;
-        if (!in.data || (native_unit && (native_unit != in.unit || ((in.stride | in.element_bytes) & (in.unit - 1u))))) return;
+        if (!in.data || (native_unit && (native_unit != in.unit || ((in.stride | in.element_bytes) & (in.unit - 1u)))))
+            return;
         data = in.data;
         size = in.size;
         native = native_unit != 0;
@@ -111,15 +118,19 @@ struct InPlace {
     void finish(const Input& in, StreamArraySpans* spans) const {
         if (!spans || first >= end) return;
         auto& span = spans->arrays[in.array];
-        if (span.first == span.end) { span.first = first; span.end = end; }
-        else { span.first = std::min(span.first, first); span.end = std::max(span.end, end); }
+        if (span.first == span.end) {
+            span.first = first;
+            span.end = end;
+        } else {
+            span.first = std::min(span.first, first);
+            span.end = std::max(span.end, end);
+        }
         span.native_unit = static_cast<std::uint8_t>(in.host_order ? in.unit : in.native_unit);
         span.host_order = in.host_order;
     }
 };
 
-template <unsigned Format>
-void convert(const std::uint8_t* p, unsigned count, float scale, bool native, float* out) {
+template <unsigned Format> void convert(const std::uint8_t* p, unsigned count, float scale, bool native, float* out) {
 #if defined(__aarch64__)
     if constexpr (Format == 2 || Format == 3) {
         if (count == 2 || count == 3) {
@@ -142,7 +153,8 @@ void convert(const std::uint8_t* p, unsigned count, float scale, bool native, fl
             vst1_u8(reinterpret_cast<std::uint8_t*>(out), bytes);
             if (count == 3) {
                 std::uint32_t word;
-                if (native) std::memcpy(&word, p + 8, 4); else word = be32(p + 8);
+                if (native) std::memcpy(&word, p + 8, 4);
+                else word = be32(p + 8);
                 std::memcpy(out + 2, &word, 4);
             }
             return;
@@ -167,14 +179,31 @@ void convert(const std::uint8_t* p, unsigned count, float scale, bool native, fl
         }
     }
 }
-template <unsigned Format>
-void convert_color(const std::uint8_t* p, std::uint8_t* out) {
-    if constexpr (Format == 0) { const auto w = be16(p); out[0] = expand(w >> 11, 5); out[1] = expand((w >> 5) & 63, 6); out[2] = expand(w & 31, 5); out[3] = 255; }
-    else if constexpr (Format == 1 || Format == 2) { out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = 255; }
-    else if constexpr (Format == 3) { const auto w = be16(p); out[0] = expand(w >> 12, 4); out[1] = expand((w >> 8) & 15, 4); out[2] = expand((w >> 4) & 15, 4); out[3] = expand(w & 15, 4); }
-    else if constexpr (Format == 4) { const auto w = (std::uint32_t{p[0]} << 16) | (std::uint32_t{p[1]} << 8) | p[2];
-        out[0] = expand(w >> 18, 6); out[1] = expand((w >> 12) & 63, 6); out[2] = expand((w >> 6) & 63, 6); out[3] = expand(w & 63, 6); }
-    else std::memcpy(out, p, 4);
+template <unsigned Format> void convert_color(const std::uint8_t* p, std::uint8_t* out) {
+    if constexpr (Format == 0) {
+        const auto w = be16(p);
+        out[0] = expand(w >> 11, 5);
+        out[1] = expand((w >> 5) & 63, 6);
+        out[2] = expand(w & 31, 5);
+        out[3] = 255;
+    } else if constexpr (Format == 1 || Format == 2) {
+        out[0] = p[0];
+        out[1] = p[1];
+        out[2] = p[2];
+        out[3] = 255;
+    } else if constexpr (Format == 3) {
+        const auto w = be16(p);
+        out[0] = expand(w >> 12, 4);
+        out[1] = expand((w >> 8) & 15, 4);
+        out[2] = expand((w >> 4) & 15, 4);
+        out[3] = expand(w & 15, 4);
+    } else if constexpr (Format == 4) {
+        const auto w = (std::uint32_t{p[0]} << 16) | (std::uint32_t{p[1]} << 8) | p[2];
+        out[0] = expand(w >> 18, 6);
+        out[1] = expand((w >> 12) & 63, 6);
+        out[2] = expand((w >> 6) & 63, 6);
+        out[3] = expand(w & 63, 6);
+    } else std::memcpy(out, p, 4);
 }
 
 void extend_bounds(std::array<float, 6>& box, const float* position) {
@@ -200,15 +229,16 @@ struct Column {
 using UnalignedFloat [[gnu::aligned(1), gnu::may_alias]] = float;
 #endif
 // Components is 0 when only known at run time.
-template <unsigned IndexBytes, unsigned Format, unsigned Components>
-bool numbers_column(const Column& c) {
+template <unsigned IndexBytes, unsigned Format, unsigned Components> bool numbers_column(const Column& c) {
     const auto& in = c.in;
     const unsigned components = Components ? Components : in.components;
     InPlace array(in, c.bounded);
     std::size_t start = 0;
     if constexpr (IndexBytes && Format == 4 && (Components == 2 || Components == 3)) {
-        if (c.count && !c.disabled && in.vectors == 1 && array.data && in.width == Components && in.element_bytes == Components * 4u) {
-            const FloatArray floats{{array.data, array.size}, in.stride, array.native, c.fifo + in.fifo_offset, c.fifo_stride, c.count};
+        if (c.count && !c.disabled && in.vectors == 1 && array.data && in.width == Components &&
+            in.element_bytes == Components * 4u) {
+            const FloatArray floats{{array.data, array.size}, in.stride,     array.native,
+                                    c.fifo + in.fifo_offset,  c.fifo_stride, c.count};
             FloatArray::Output output{c.out + in.output, c.out_stride, c.arrays.spans && !c.bounded};
             start = floats.gather<IndexBytes, Components>(c.bounds, &output);
             array.first = output.first;
@@ -235,14 +265,21 @@ bool numbers_column(const Column& c) {
                 if constexpr (Format == 1) halves = vmovl_s8(vreinterpret_s8_u8(bytes));
                 else halves = vcombine_s16(vreinterpret_s16_u8(swap ? vrev16_u8(bytes) : bytes), vdup_n_s16(0));
                 const auto values = vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(halves))), scale);
-                first = std::min(first, relative); end = std::max(end, relative + in.element_bytes);
-                low = vminq_f32(low, values); high = vmaxq_f32(high, values);
+                first = std::min(first, relative);
+                end = std::max(end, relative + in.element_bytes);
+                low = vminq_f32(low, values);
+                high = vmaxq_f32(high, values);
                 vst1_u8(target, vreinterpret_u8_f32(vget_low_f32(values)));
                 *reinterpret_cast<UnalignedFloat*>(target + 8) = vgetq_lane_f32(values, 2);
             }
-            if (!c.bounded) { array.first = first; array.end = end; }
+            if (!c.bounded) {
+                array.first = first;
+                array.end = end;
+            }
             if (c.bounds && start) {
-                float box[8]; vst1q_f32(box, low); vst1q_f32(box + 4, high);
+                float box[8];
+                vst1q_f32(box, low);
+                vst1q_f32(box + 4, high);
                 for (unsigned k = 0; k < 3; ++k) {
                     (*c.bounds)[k] = std::min((*c.bounds)[k], box[k]);
                     (*c.bounds)[k + 3] = std::max((*c.bounds)[k + 3], box[k + 4]);
@@ -254,7 +291,8 @@ bool numbers_column(const Column& c) {
     for (std::size_t i = start; i < c.count; ++i) {
         if (c.disabled && c.disabled[i]) {
             if (c.bounds) {
-                float position[3]; std::memcpy(position, c.out + i * c.out_stride, sizeof position);
+                float position[3];
+                std::memcpy(position, c.out + i * c.out_stride, sizeof position);
                 extend_bounds(*c.bounds, position);
             }
             continue;
@@ -290,8 +328,7 @@ bool numbers_column(const Column& c) {
     array.finish(in, c.arrays.spans);
     return true;
 }
-template <unsigned IndexBytes, unsigned Format>
-bool color_column(const Column& c) {
+template <unsigned IndexBytes, unsigned Format> bool color_column(const Column& c) {
     const auto& in = c.in;
     InPlace array(in, c.bounded);
     for (std::size_t i = 0; i < c.count; ++i) {
@@ -314,39 +351,49 @@ bool color_column(const Column& c) {
 using ColumnFunction = bool (*)(const Column&);
 template <unsigned IndexBytes, unsigned Components>
 constexpr ColumnFunction numbers_columns[] = {
-    numbers_column<IndexBytes, 0, Components>, numbers_column<IndexBytes, 1, Components>, numbers_column<IndexBytes, 2, Components>,
-    numbers_column<IndexBytes, 3, Components>, numbers_column<IndexBytes, 4, Components>};
-template <unsigned Components>
-ColumnFunction numbers_function(const Input& in) {
-    return in.index_bytes == 0 ? numbers_columns<0, Components>[in.format]
-         : in.index_bytes == 1 ? numbers_columns<1, Components>[in.format] : numbers_columns<2, Components>[in.format];
+    numbers_column<IndexBytes, 0, Components>, numbers_column<IndexBytes, 1, Components>,
+    numbers_column<IndexBytes, 2, Components>, numbers_column<IndexBytes, 3, Components>,
+    numbers_column<IndexBytes, 4, Components>};
+template <unsigned Components> ColumnFunction numbers_function(const Input& in) {
+    return in.index_bytes == 0   ? numbers_columns<0, Components>[in.format]
+           : in.index_bytes == 1 ? numbers_columns<1, Components>[in.format]
+                                 : numbers_columns<2, Components>[in.format];
 }
 template <unsigned IndexBytes>
-constexpr ColumnFunction color_columns[] = {color_column<IndexBytes, 0>, color_column<IndexBytes, 1>, color_column<IndexBytes, 2>,
-                                            color_column<IndexBytes, 3>, color_column<IndexBytes, 4>, color_column<IndexBytes, 5>};
+constexpr ColumnFunction color_columns[] = {color_column<IndexBytes, 0>, color_column<IndexBytes, 1>,
+                                            color_column<IndexBytes, 2>, color_column<IndexBytes, 3>,
+                                            color_column<IndexBytes, 4>, color_column<IndexBytes, 5>};
 ColumnFunction column_function(const Input& in) {
     if (in.kind == Input::color)
-        return in.index_bytes == 0 ? color_columns<0>[in.format] : in.index_bytes == 1 ? color_columns<1>[in.format] : color_columns<2>[in.format];
-    return in.components == 3 ? numbers_function<3>(in) : in.components == 2 ? numbers_function<2>(in) : numbers_function<0>(in);
+        return in.index_bytes == 0   ? color_columns<0>[in.format]
+               : in.index_bytes == 1 ? color_columns<1>[in.format]
+                                     : color_columns<2>[in.format];
+    return in.components == 3   ? numbers_function<3>(in)
+           : in.components == 2 ? numbers_function<2>(in)
+                                : numbers_function<0>(in);
 }
 }
 
 std::uint16_t StreamFormat::color_offset(unsigned channel) const {
     unsigned offset = 12 + normal_vectors * 12u;
-    for (unsigned i = 0; i < channel; ++i) if (colors & (1u << i)) offset += 4;
+    for (unsigned i = 0; i < channel; ++i)
+        if (colors & (1u << i)) offset += 4;
     return static_cast<std::uint16_t>(offset);
 }
 std::uint16_t StreamFormat::texcoord_offset(unsigned coordinate) const {
     unsigned offset = color_offset(2);
-    for (unsigned i = 0; i < coordinate; ++i) if (texcoords & (1u << i)) offset += 8;
+    for (unsigned i = 0; i < coordinate; ++i)
+        if (texcoords & (1u << i)) offset += 8;
     return static_cast<std::uint16_t>(offset);
 }
 
 StreamFormat stream_format(const VertexLayout& layout) {
     StreamFormat f;
     if (layout.normal.mode != AttributeMode::none) f.normal_vectors = layout.normal.components == 9 ? 3 : 1;
-    for (unsigned i = 0; i < 2; ++i) if (layout.colors[i].mode != AttributeMode::none) f.colors |= 1u << i;
-    for (unsigned i = 0; i < 8; ++i) if (layout.texcoords[i].mode != AttributeMode::none) f.texcoords |= 1u << i;
+    for (unsigned i = 0; i < 2; ++i)
+        if (layout.colors[i].mode != AttributeMode::none) f.colors |= 1u << i;
+    for (unsigned i = 0; i < 8; ++i)
+        if (layout.texcoords[i].mode != AttributeMode::none) f.texcoords |= 1u << i;
     for (bool explicit_index : layout.matrix_indices) f.matrices |= explicit_index;
     f.stride = f.texcoord_offset(8);
     if (f.matrices) f.stride = static_cast<std::uint16_t>(f.stride + 12);
@@ -363,10 +410,11 @@ std::array<std::uint32_t, 3> stream_matrix_latches(const State& state) {
 
 namespace {
 // False leaves the draw to the column readers.
-bool gather_float_records(const Input& position, const Input& normal, const Input& texcoord,
-                          const Draw& draw, std::uint8_t* out, std::array<float, 6>* bounds) {
-    if (position.array != 0 || normal.array != 1 || texcoord.array < 4 ||
-        position.components != 3 || normal.components != 3 || texcoord.components != 2) return false;
+bool gather_float_records(const Input& position, const Input& normal, const Input& texcoord, const Draw& draw,
+                          std::uint8_t* out, std::array<float, 6>* bounds) {
+    if (position.array != 0 || normal.array != 1 || texcoord.array < 4 || position.components != 3 ||
+        normal.components != 3 || texcoord.components != 2)
+        return false;
     for (const auto* in : {&position, &normal, &texcoord})
         if (in->index_bytes != 2 || in->format != 4 || in->vectors != 1) return false;
     const InPlace p(position), n(normal), t(texcoord);
@@ -375,7 +423,8 @@ bool gather_float_records(const Input& position, const Input& normal, const Inpu
     FloatBounds box;
     for (std::size_t i = 0; i < draw.vertex_count; ++i, fifo += 6, out += 32) {
         const auto index = be16(fifo);
-        const auto a = index * position.stride, b = be16(fifo + 2) * normal.stride, c = be16(fifo + 4) * texcoord.stride;
+        const auto a = index * position.stride, b = be16(fifo + 2) * normal.stride,
+                   c = be16(fifo + 4) * texcoord.stride;
         if (index == 0xffff || a + 12 > p.size || b + 12 > n.size || c + 8 > t.size) return false;
         std::uint32_t words[8];
         std::memcpy(words, p.data + a, 12);
@@ -392,15 +441,22 @@ bool gather_float_records(const Input& position, const Input& normal, const Inpu
 
 // Disabled vertices get zeroed records.
 StreamResult convert_records(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
-                             std::vector<std::uint8_t>& vertices, StreamArraySpans* spans, std::vector<std::uint8_t>& disabled,
-                             std::uint16_t columns = 0xfff, bool overwrite = false,
-                             const StreamArraySpans* known_spans = nullptr, const std::vector<std::uint8_t>* known_disabled = nullptr,
-                             std::array<float, 6>* bounds = nullptr, std::uint32_t records = 0, std::uint8_t* moving = nullptr) {
+                             std::vector<std::uint8_t>& vertices, StreamArraySpans* spans,
+                             std::vector<std::uint8_t>& disabled, std::uint16_t columns = 0xfff, bool overwrite = false,
+                             const StreamArraySpans* known_spans = nullptr,
+                             const std::vector<std::uint8_t>* known_disabled = nullptr,
+                             std::array<float, 6>* bounds = nullptr, std::uint32_t records = 0,
+                             std::uint8_t* moving = nullptr) {
     const std::uint32_t count = records ? records : draw.vertex_count;
     StreamResult result;
-    auto fail = [&](VertexError error, const char* message) { result.error = error; result.message = message; return result; };
+    auto fail = [&](VertexError error, const char* message) {
+        result.error = error;
+        result.message = message;
+        return result;
+    };
     const auto& layout = draw.layout;
-    if (stream_format(layout) != format) return fail(VertexError::invalid_layout, "stream format does not match draw layout");
+    if (stream_format(layout) != format)
+        return fail(VertexError::invalid_layout, "stream format does not match draw layout");
     if ((draw.vertices.size && !draw.vertices.data) || draw.vertices.size != layout.stride * count)
         return fail(VertexError::invalid_input, "GX draw byte count does not match its vertex layout");
     for (const auto& a : layout.colors)
@@ -409,7 +465,8 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
 
     Input inputs[12];
     unsigned input_count = 0;
-    const auto matrix_bytes = static_cast<std::uint32_t>(std::count(layout.matrix_indices.begin(), layout.matrix_indices.end(), true));
+    const auto matrix_bytes =
+        static_cast<std::uint32_t>(std::count(layout.matrix_indices.begin(), layout.matrix_indices.end(), true));
     std::uint32_t fifo_offset = matrix_bytes;
     auto add = [&](const Attribute& a, Input::Kind kind, unsigned array, std::uint16_t output) -> Input& {
         auto& in = inputs[input_count++];
@@ -465,7 +522,10 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
 
     const auto vertex_start = overwrite ? 0 : vertices.size();
     vertices.resize(vertex_start + std::size_t{count} * format.stride);
-    auto restore = [&](VertexError error, const char* message) { vertices.resize(vertex_start); return fail(error, message); };
+    auto restore = [&](VertexError error, const char* message) {
+        vertices.resize(vertex_start);
+        return fail(error, message);
+    };
     disabled.clear();
     if (!overwrite && !spans && count && count == draw.vertex_count && input_count == 3 && layout.stride == 6 &&
         format.stride == 32 && !format.matrices &&
@@ -485,7 +545,8 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
             if (format.matrices) {
                 std::array<std::uint32_t, 3> words{};
                 for (unsigned m = 0; m < 9; ++m) {
-                    const std::uint32_t row = layout.matrix_indices[m] ? (*cursor++ & 63u) : ((latches[m / 3] >> ((m % 3) * 8)) & 255u);
+                    const std::uint32_t row =
+                        layout.matrix_indices[m] ? (*cursor++ & 63u) : ((latches[m / 3] >> ((m % 3) * 8)) & 255u);
                     words[m / 3] |= row << ((m % 3) * 8);
                 }
                 words[0] |= std::uint32_t{transform_normal_row(words[0] & 63u)} << 24;
@@ -508,22 +569,35 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
         const auto& mask = known_disabled ? *known_disabled : disabled;
         const bool bounded = known_spans && known_spans->arrays[in.array].end > known_spans->arrays[in.array].first;
         const bool apart = moving && in.array < 2;
-        const Column column{in, draw.vertices.data, layout.stride, apart ? moving : vertices.data() + vertex_start,
+        const Column column{in,
+                            draw.vertices.data,
+                            layout.stride,
+                            apart ? moving : vertices.data() + vertex_start,
                             apart ? format.moving_stride() : format.stride,
-                            count, mask.empty() ? nullptr : mask.data(), arrays, bounded, in.array == 0 ? bounds : nullptr};
+                            count,
+                            mask.empty() ? nullptr : mask.data(),
+                            arrays,
+                            bounded,
+                            in.array == 0 ? bounds : nullptr};
         if (!column_function(in)(column))
-            return restore(VertexError::memory_read, in.kind == Input::color ? "GX indexed color unavailable" : "GX indexed vertex data unavailable");
+            return restore(VertexError::memory_read, in.kind == Input::color ? "GX indexed color unavailable"
+                                                                             : "GX indexed vertex data unavailable");
     }
     result.vertices = count;
     return result;
 }
 }
 
-StreamResult append_stream_vertices(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
-                                    std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
-                                    std::uint32_t first_index, StreamArraySpans* spans, std::array<float, 6>* bounds) {
+StreamResult append_stream_vertices(const State& state, const Draw& draw, MemoryReader& memory,
+                                    const StreamFormat& format, std::vector<std::uint8_t>& vertices,
+                                    std::vector<std::uint32_t>& indices, std::uint32_t first_index,
+                                    StreamArraySpans* spans, std::array<float, 6>* bounds) {
     StreamResult result;
-    auto fail = [&](VertexError error, const char* message) { result.error = error; result.message = message; return result; };
+    auto fail = [&](VertexError error, const char* message) {
+        result.error = error;
+        result.message = message;
+        return result;
+    };
     const PrimitiveRun single{draw.primitive, draw.vertex_count, 0};
     const PrimitiveRun* runs = draw.merged() ? draw.runs : &single;
     const std::size_t run_count = draw.merged() ? draw.run_count : 1;
@@ -564,10 +638,13 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
     const auto vertex_start = vertices.size();
     const auto index_start = indices.size();
     std::vector<std::uint8_t> disabled;
-    result = convert_records(state, flat, memory, format, vertices, spans, disabled, 0xfff, false, nullptr, nullptr, bounds, draw.total_vertices());
+    result = convert_records(state, flat, memory, format, vertices, spans, disabled, 0xfff, false, nullptr, nullptr,
+                             bounds, draw.total_vertices());
     if (!result) return result;
     auto restore = [&](VertexError error, const char* message) {
-        vertices.resize(vertex_start); indices.resize(index_start); return fail(error, message);
+        vertices.resize(vertex_start);
+        indices.resize(index_start);
+        return fail(error, message);
     };
     const auto triangles = [&](auto&& emit) {
         std::size_t base = 0;
@@ -575,12 +652,24 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
             const std::size_t n = runs[r].vertex_count, b = base;
             switch (runs[r].primitive) {
             case 0x80:
-                for (std::size_t i = 0; i + 4 <= n; i += 4) { emit(b + i, b + i + 1, b + i + 2); emit(b + i, b + i + 2, b + i + 3); }
+                for (std::size_t i = 0; i + 4 <= n; i += 4) {
+                    emit(b + i, b + i + 1, b + i + 2);
+                    emit(b + i, b + i + 2, b + i + 3);
+                }
                 if (n % 4 == 3) emit(b + n - 3, b + n - 2, b + n - 1);
                 break;
-            case 0x90: for (std::size_t i = 0; i < n; i += 3) emit(b + i, b + i + 1, b + i + 2); break;
-            case 0x98: for (std::size_t i = 2; i < n; ++i) { if (i % 2 == 0) emit(b + i - 2, b + i - 1, b + i); else emit(b + i - 2, b + i, b + i - 1); } break;
-            case 0xa0: for (std::size_t i = 2; i < n; ++i) emit(b, b + i - 1, b + i); break;
+            case 0x90:
+                for (std::size_t i = 0; i < n; i += 3) emit(b + i, b + i + 1, b + i + 2);
+                break;
+            case 0x98:
+                for (std::size_t i = 2; i < n; ++i) {
+                    if (i % 2 == 0) emit(b + i - 2, b + i - 1, b + i);
+                    else emit(b + i - 2, b + i, b + i - 1);
+                }
+                break;
+            case 0xa0:
+                for (std::size_t i = 2; i < n; ++i) emit(b, b + i - 1, b + i);
+                break;
             }
             base += n;
         }
@@ -599,28 +688,36 @@ StreamResult append_stream_vertices(const State& state, const Draw& draw, Memory
         indices.reserve(index_start + index_count);
         triangles([&](std::size_t a, std::size_t b, std::size_t c) {
             const unsigned off = unsigned(disabled[a]) + disabled[b] + disabled[c];
-            if (off) { partial |= off != 3; return; }
+            if (off) {
+                partial |= off != 3;
+                return;
+            }
             indices.push_back(first_index + static_cast<std::uint32_t>(a));
             indices.push_back(first_index + static_cast<std::uint32_t>(b));
             indices.push_back(first_index + static_cast<std::uint32_t>(c));
         });
     }
-    if (partial) return restore(VertexError::partially_disabled_primitive, "GX partially disabled primitive has undefined behavior");
+    if (partial)
+        return restore(VertexError::partially_disabled_primitive,
+                       "GX partially disabled primitive has undefined behavior");
     result.vertices = flat.vertex_count;
     result.indices = static_cast<std::uint32_t>(indices.size() - index_start);
     return result;
 }
 
-
-StreamResult append_stream_records(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
-                                   std::vector<std::uint8_t>& vertices) {
+StreamResult append_stream_records(const State& state, const Draw& draw, MemoryReader& memory,
+                                   const StreamFormat& format, std::vector<std::uint8_t>& vertices) {
     StreamResult result;
     if (draw.merged() || (draw.primitive != 0xa8 && draw.primitive != 0xb0 && draw.primitive != 0xb8)) {
-        result.error = VertexError::invalid_primitive; result.message = "stream records are for GX lines and points"; return result;
+        result.error = VertexError::invalid_primitive;
+        result.message = "stream records are for GX lines and points";
+        return result;
     }
     result.topology = draw.primitive == 0xb8 ? Topology::points : Topology::lines;
     if (draw.primitive == 0xa8 && draw.vertex_count % 2) {
-        result.error = VertexError::partial_primitive; result.message = "GX line list has an odd vertex count"; return result;
+        result.error = VertexError::partial_primitive;
+        result.message = "GX line list has an odd vertex count";
+        return result;
     }
     const auto start = vertices.size();
     std::vector<std::uint8_t> disabled;
@@ -637,8 +734,8 @@ StreamResult append_stream_records(const State& state, const Draw& draw, MemoryR
 }
 
 std::size_t StreamGeometry::bytes() const {
-    std::size_t size = sizeof(*this) + vertices_.capacity() + moving_.capacity() + flattened_.capacity() + disabled_.capacity() +
-                       indices_.capacity() * sizeof(std::uint32_t);
+    std::size_t size = sizeof(*this) + vertices_.capacity() + moving_.capacity() + flattened_.capacity() +
+                       disabled_.capacity() + indices_.capacity() * sizeof(std::uint32_t);
     for (const auto& array : arrays_) size += array.bytes.capacity();
     return size;
 }
@@ -666,18 +763,30 @@ std::string StreamGeometry::describe_sources(const State& state, MemoryReader& m
         if (view.bytes.data && a.span.end <= view.bytes.size) {
             generation = memory.range_generation(view, base + a.span.first, a.span.end - a.span.first);
             for (std::size_t k = 0; k < a.bytes.size(); ++k)
-                if (view.bytes.data[a.span.first + k] != a.bytes[k]) { if (first == SIZE_MAX) first = k; last = k; }
+                if (view.bytes.data[a.span.first + k] != a.bytes[k]) {
+                    if (first == SIZE_MAX) first = k;
+                    last = k;
+                }
         }
-        std::snprintf(line, sizeof line, "  array %u base=%08x snapbase=%08x stride=%u span=[%zu,%zu) volatile=%d snapgen=%llu nowgen=%llu diff=%s",
-                      i, base, a.base, a.stride, a.span.first, a.span.end, int(a.volatile_data),
-                      (unsigned long long)a.generation, (unsigned long long)generation, first == SIZE_MAX ? "none" : "yes");
+        std::snprintf(
+            line, sizeof line,
+            "  array %u base=%08x snapbase=%08x stride=%u span=[%zu,%zu) volatile=%d snapgen=%llu nowgen=%llu diff=%s",
+            i, base, a.base, a.stride, a.span.first, a.span.end, int(a.volatile_data), (unsigned long long)a.generation,
+            (unsigned long long)generation, first == SIZE_MAX ? "none" : "yes");
         text += line;
         if (first != SIZE_MAX) {
-            std::snprintf(line, sizeof line, " bytes[%zu..%zu] (span off %zu) snap=", first, last, a.span.first + first);
+            std::snprintf(line, sizeof line, " bytes[%zu..%zu] (span off %zu) snap=", first, last,
+                          a.span.first + first);
             text += line;
-            for (std::size_t k = first; k < std::min(first + 16, a.bytes.size()); ++k) { std::snprintf(line, 8, "%02x", a.bytes[k]); text += line; }
+            for (std::size_t k = first; k < std::min(first + 16, a.bytes.size()); ++k) {
+                std::snprintf(line, 8, "%02x", a.bytes[k]);
+                text += line;
+            }
             text += " now=";
-            for (std::size_t k = first; k < std::min(first + 16, a.bytes.size()); ++k) { std::snprintf(line, 8, "%02x", view.bytes.data[a.span.first + k]); text += line; }
+            for (std::size_t k = first; k < std::min(first + 16, a.bytes.size()); ++k) {
+                std::snprintf(line, 8, "%02x", view.bytes.data[a.span.first + k]);
+                text += line;
+            }
         }
         text += "\n";
     }
@@ -685,49 +794,60 @@ std::string StreamGeometry::describe_sources(const State& state, MemoryReader& m
 }
 
 bool StreamGeometry::settled() const {
-    for (const auto& array : arrays_) if (array.untrusted) return false;
+    for (const auto& array : arrays_)
+        if (array.untrusted) return false;
     return true;
 }
 
-StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory, const StreamFormat& format,
-                                    UnreportedWrites* unreported) {
+StreamResult StreamGeometry::update(const State& state, const Draw& draw, MemoryReader& memory,
+                                    const StreamFormat& format, UnreportedWrites* unreported) {
     const bool full = (++updates_ & 63) == 0;
     Draw flat = draw;
     if (valid_) {
         flat.vertex_count = static_cast<std::uint16_t>(result_.vertices);
         flat.vertices = {flattened_.data(), flattened_.size()};
-        flat.runs = nullptr; flat.run_count = 0;
+        flat.runs = nullptr;
+        flat.run_count = 0;
     }
     changed_ = valid_ ? 0 : 0xfff;
     StreamArraySpans known_spans;
-    if (valid_) for (unsigned i = 0; i < arrays_.size(); ++i) {
-        auto& old = arrays_[i];
-        if (old.span.first == old.span.end) continue;
-        if (old.untrusted) { changed_ |= 1u << i; continue; }
-        const auto base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
-        const auto stride = state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255;
-        const auto view = memory.array_view(base);
-        const bool encoding = view.host_order == old.span.host_order &&
-                              (view.host_order || view.native_unit == old.span.native_unit);
-        if (stride != old.stride || !view.bytes.data || old.span.end > view.bytes.size || !encoding) {
-            changed_ |= 1u << i;
-            continue;
-        }
-        known_spans.arrays[i] = old.span;
-        const auto generation = memory.range_generation(view, base + old.span.first, old.span.end - old.span.first);
-        if (!full && !old.volatile_data && base == old.base && generation && generation == old.generation) continue;
-        if (std::memcmp(view.bytes.data + old.span.first, old.bytes.data(), old.bytes.size())) {
-            if (base == old.base && generation == old.generation) {
-                old.volatile_data = true;
-                if (generation && unreported)
-                    unreported->note(WriteCheck::array, base + old.span.first, old.span.end - old.span.first);
+    if (valid_)
+        for (unsigned i = 0; i < arrays_.size(); ++i) {
+            auto& old = arrays_[i];
+            if (old.span.first == old.span.end) continue;
+            if (old.untrusted) {
+                changed_ |= 1u << i;
+                continue;
             }
-            changed_ |= 1u << i;
+            const auto base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
+            const auto stride = state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255;
+            const auto view = memory.array_view(base);
+            const bool encoding =
+                view.host_order == old.span.host_order && (view.host_order || view.native_unit == old.span.native_unit);
+            if (stride != old.stride || !view.bytes.data || old.span.end > view.bytes.size || !encoding) {
+                changed_ |= 1u << i;
+                continue;
+            }
+            known_spans.arrays[i] = old.span;
+            const auto generation = memory.range_generation(view, base + old.span.first, old.span.end - old.span.first);
+            if (!full && !old.volatile_data && base == old.base && generation && generation == old.generation) continue;
+            if (std::memcmp(view.bytes.data + old.span.first, old.bytes.data(), old.bytes.size())) {
+                if (base == old.base && generation == old.generation) {
+                    old.volatile_data = true;
+                    if (generation && unreported)
+                        unreported->note(WriteCheck::array, base + old.span.first, old.span.end - old.span.first);
+                }
+                changed_ |= 1u << i;
+            } else {
+                old.base = base;
+                old.generation = generation;
+            }
         }
-        else { old.base = base; old.generation = generation; }
-    }
     // Another thread may write the array meanwhile. Copied first, the snapshot is never newer than the vertices.
-    struct Before { std::uint64_t generation = 0; bool read = false; };
+    struct Before {
+        std::uint64_t generation = 0;
+        bool read = false;
+    };
     std::array<Before, 12> before;
     for (unsigned i = 0; i < arrays_.size(); ++i) {
         auto& old = arrays_[i];
@@ -741,7 +861,8 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
     }
     StreamArraySpans spans;
     if (!valid_) {
-        vertices_.clear(); indices_.clear();
+        vertices_.clear();
+        indices_.clear();
         behind_ = false;
         result_ = append_stream_vertices(state, draw, memory, format, vertices_, indices_, 0, &spans, &bounds_);
         if (result_) {
@@ -751,17 +872,19 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
             const PrimitiveRun single{draw.primitive, draw.vertex_count, 0};
             const auto* runs = draw.merged() ? draw.runs : &single;
             const unsigned count = draw.merged() ? draw.run_count : 1;
-            for (unsigned r = 0; r < count; ++r) for (unsigned v = 0; v < runs[r].vertex_count; ++v) {
-                const auto* fifo = draw.vertices.data + runs[r].offset + v * draw.layout.stride;
-                const auto next = static_cast<std::uint32_t>(tuples.size());
-                auto inserted = tuples.emplace(std::string(reinterpret_cast<const char*>(fifo), draw.layout.stride), next);
-                if (inserted.second) {
-                    flattened_.insert(flattened_.end(), fifo, fifo + draw.layout.stride);
-                    std::memmove(vertices_.data() + std::size_t{next} * format.stride,
-                                 vertices_.data() + remap.size() * format.stride, format.stride);
+            for (unsigned r = 0; r < count; ++r)
+                for (unsigned v = 0; v < runs[r].vertex_count; ++v) {
+                    const auto* fifo = draw.vertices.data + runs[r].offset + v * draw.layout.stride;
+                    const auto next = static_cast<std::uint32_t>(tuples.size());
+                    auto inserted =
+                        tuples.emplace(std::string(reinterpret_cast<const char*>(fifo), draw.layout.stride), next);
+                    if (inserted.second) {
+                        flattened_.insert(flattened_.end(), fifo, fifo + draw.layout.stride);
+                        std::memmove(vertices_.data() + std::size_t{next} * format.stride,
+                                     vertices_.data() + remap.size() * format.stride, format.stride);
+                    }
+                    remap.push_back(inserted.first->second);
                 }
-                remap.push_back(inserted.first->second);
-            }
             vertices_.resize(tuples.size() * format.stride);
             const std::size_t part = format.moving_stride();
             moving_.resize(tuples.size() * part);
@@ -771,39 +894,47 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
             result_.vertices = static_cast<std::uint32_t>(tuples.size());
             disabled_.assign(result_.vertices, 1);
             for (auto index : indices_) disabled_[index] = 0;
-            if (std::none_of(disabled_.begin(), disabled_.end(), [](auto disabled) { return disabled != 0; })) disabled_.clear();
+            if (std::none_of(disabled_.begin(), disabled_.end(), [](auto disabled) { return disabled != 0; }))
+                disabled_.clear();
         }
     } else if (changed_ || format.matrices) {
         std::vector<std::uint8_t> disabled;
-        const auto result = convert_records(state, flat, memory, format, vertices_, &spans, disabled, changed_, true,
-                                            &known_spans, &disabled_, changed_ & 1 ? &bounds_ : nullptr, result_.vertices,
-                                            moving_.data());
+        const auto result =
+            convert_records(state, flat, memory, format, vertices_, &spans, disabled, changed_, true, &known_spans,
+                            &disabled_, changed_ & 1 ? &bounds_ : nullptr, result_.vertices, moving_.data());
         behind_ |= (changed_ & 3) != 0;
         if (!result) result_ = result;
     }
     valid_ = bool(result_) && spans.viewed;
     if (!result_) return result_;
-    for (unsigned i = 0; i < arrays_.size(); ++i) if (changed_ & (1u << i)) {
-        auto& out = arrays_[i];
-        const auto previous = out.span;
-        out.span = spans.arrays[i];
-        out.untrusted = false;
-        if (out.span.first == out.span.end) { out.bytes.clear(); continue; }
-        out.base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
-        out.stride = state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255;
-        const auto view = memory.array_view(out.base);
-        if (!view.bytes.data || out.span.end > view.bytes.size) { valid_ = false; continue; }
-        out.generation = memory.range_generation(view, out.base + out.span.first, out.span.end - out.span.first);
-        // Bytes equal before and after are the ones converted. Without a copy from before, a tracked array relies on
-        // its generation and an untracked one is converted again.
-        const bool same_range = before[i].read && previous.first == out.span.first && previous.end == out.span.end;
-        if (same_range && !std::memcmp(view.bytes.data + out.span.first, out.bytes.data(), out.bytes.size())) {
-            out.generation = before[i].generation;
-            continue;
+    for (unsigned i = 0; i < arrays_.size(); ++i)
+        if (changed_ & (1u << i)) {
+            auto& out = arrays_[i];
+            const auto previous = out.span;
+            out.span = spans.arrays[i];
+            out.untrusted = false;
+            if (out.span.first == out.span.end) {
+                out.bytes.clear();
+                continue;
+            }
+            out.base = state.cp(static_cast<std::uint8_t>(0xa0 + i));
+            out.stride = state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255;
+            const auto view = memory.array_view(out.base);
+            if (!view.bytes.data || out.span.end > view.bytes.size) {
+                valid_ = false;
+                continue;
+            }
+            out.generation = memory.range_generation(view, out.base + out.span.first, out.span.end - out.span.first);
+            // Bytes equal before and after are the ones converted. Without a copy from before, a tracked array relies on
+            // its generation and an untracked one is converted again.
+            const bool same_range = before[i].read && previous.first == out.span.first && previous.end == out.span.end;
+            if (same_range && !std::memcmp(view.bytes.data + out.span.first, out.bytes.data(), out.bytes.size())) {
+                out.generation = before[i].generation;
+                continue;
+            }
+            out.bytes.assign(view.bytes.data + out.span.first, view.bytes.data + out.span.end);
+            if (same_range || !out.generation) out.untrusted = true;
         }
-        out.bytes.assign(view.bytes.data + out.span.first, view.bytes.data + out.span.end);
-        if (same_range || !out.generation) out.untrusted = true;
-    }
     return result_;
 }
 

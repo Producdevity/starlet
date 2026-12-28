@@ -10,7 +10,7 @@ struct OSBootInfo;
 namespace starlet::os {
 
 struct OsConfig {
-    char game_id[6] = {};  // The game code and maker code.
+    char game_id[6] = {}; // The game code and maker code.
     // Physical 0x0000-0x3100, if the port maps it. Gets the boot block and the clocks.
     void* low_memory = nullptr;
 };

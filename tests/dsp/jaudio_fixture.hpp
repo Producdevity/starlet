@@ -33,19 +33,40 @@ inline void put32(std::uint8_t* p, std::uint32_t address, std::uint32_t v) {
 
 // Voice block word offsets (the microcode's 0x400 + n).
 enum : std::uint32_t {
-    ENABLED = 0x00, PITCH = 0x02, RESET = 0x04, DELAY_COUNT = 0x07, SENDS = 0x08, PAN = 0x28, FX = 0x29,
-    AM_CURRENT = 0x2A, AM_TARGET = 0x2B, AUTO_MIXER = 0x2C, PHASE = 0x30, POSITION = 0x34, REMAINING = 0x3A,
-    TYPE = 0x80, LOOP = 0x81, FILTER = 0x84, STOP = 0x85, LOOP_START = 0x88, END = 0x8A, BASE = 0x8C,
-    FIR_COEFS = 0x90, IIR_COEFS = 0xA4, DIST_COEF = 0xA8,
+    ENABLED = 0x00,
+    PITCH = 0x02,
+    RESET = 0x04,
+    DELAY_COUNT = 0x07,
+    SENDS = 0x08,
+    PAN = 0x28,
+    FX = 0x29,
+    AM_CURRENT = 0x2A,
+    AM_TARGET = 0x2B,
+    AUTO_MIXER = 0x2C,
+    PHASE = 0x30,
+    POSITION = 0x34,
+    REMAINING = 0x3A,
+    TYPE = 0x80,
+    LOOP = 0x81,
+    FILTER = 0x84,
+    STOP = 0x85,
+    LOOP_START = 0x88,
+    END = 0x8A,
+    BASE = 0x8C,
+    FIR_COEFS = 0x90,
+    IIR_COEFS = 0xA4,
+    DIST_COEF = 0xA8,
 };
 
 // Fills main memory (kMainBytes) and ARAM (at least 1 MiB).
 inline void build(std::uint8_t* main, std::uint8_t* aram, bool early) {
     Random r{early ? 0x1234u : 0x5678u};
     for (std::uint32_t i = 0; i < 0x100000; ++i) aram[i] = static_cast<std::uint8_t>(r.next());
-    for (std::uint32_t i = 0; i < 0x280; ++i) put16(main, kTables + i * 2, static_cast<std::uint16_t>(r.around(0x2000)));
+    for (std::uint32_t i = 0; i < 0x280; ++i)
+        put16(main, kTables + i * 2, static_cast<std::uint16_t>(r.around(0x2000)));
     for (std::uint32_t i = 0; i < 0x20; ++i) put16(main, kAdpcm + i * 2, static_cast<std::uint16_t>(r.around(0x1000)));
-    for (std::uint32_t i = 0; i < 0x8000; ++i) put16(main, kStream + i * 2, static_cast<std::uint16_t>(r.around(0x4000)));
+    for (std::uint32_t i = 0; i < 0x8000; ++i)
+        put16(main, kStream + i * 2, static_cast<std::uint16_t>(r.around(0x4000)));
 
     // Effect line 0: a 4-block ring, sent to the fronts through an 8-tap FIR.
     const std::uint32_t fx = kEffects;

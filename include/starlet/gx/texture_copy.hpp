@@ -30,7 +30,9 @@ struct TextureCopy {
 TextureCopy plan_texture_copy(const State&, TextureCopyRegisters, bool clear);
 std::size_t texture_copy_bytes(const TextureCopy&);
 // count tile rows of bytes each, stride apart. The copy does not write the bytes between them.
-struct TextureCopyRows { std::size_t count = 0, bytes = 0, stride = 0; };
+struct TextureCopyRows {
+    std::size_t count = 0, bytes = 0, stride = 0;
+};
 TextureCopyRows texture_copy_rows(const TextureCopy&);
 // rgba: bottom row first. Leaves the bytes between tile rows.
 void encode_texture_copy(const TextureCopy&, ByteView rgba, std::uint8_t*, std::size_t capacity);
@@ -57,7 +59,8 @@ public:
     virtual void copy_texture(const TextureCopy&, std::uint8_t*, std::size_t capacity) = 0;
     // The last argument is the destination's GX address. A backend that keeps the result on the GPU must make the
     // bytes visible to later readers.
-    virtual void copy_texture_resident(const TextureCopy& copy, std::uint8_t* destination, std::size_t capacity, std::uint32_t) {
+    virtual void copy_texture_resident(const TextureCopy& copy, std::uint8_t* destination, std::size_t capacity,
+                                       std::uint32_t) {
         copy_texture(copy, destination, capacity);
     }
     // The range was unregistered.

@@ -5,13 +5,26 @@
 namespace starlet::gx {
 
 enum class TextureFormat : std::uint8_t {
-    i4 = 0, i8 = 1, ia4 = 2, ia8 = 3, rgb565 = 4, rgb5a3 = 5, rgba8 = 6,
-    ci4 = 8, ci8 = 9, ci14x2 = 10, cmpr = 14
+    i4 = 0,
+    i8 = 1,
+    ia4 = 2,
+    ia8 = 3,
+    rgb565 = 4,
+    rgb5a3 = 5,
+    rgba8 = 6,
+    ci4 = 8,
+    ci8 = 9,
+    ci14x2 = 10,
+    cmpr = 14
 };
 enum class TextureWrap : std::uint8_t { clamp, repeat, mirror };
 enum class TextureMinFilter : std::uint8_t {
-    nearest = 0, nearest_mip_nearest = 1, nearest_mip_linear = 2,
-    linear = 4, linear_mip_nearest = 5, linear_mip_linear = 6
+    nearest = 0,
+    nearest_mip_nearest = 1,
+    nearest_mip_linear = 2,
+    linear = 4,
+    linear_mip_nearest = 5,
+    linear_mip_linear = 6
 };
 enum class TexturePaletteFormat : std::uint8_t { ia8, rgb565, rgb5a3 };
 
@@ -51,9 +64,9 @@ struct TextureDescriptor {
     std::array<std::uint32_t, 7> bp_words{};
 };
 inline bool operator==(const TextureDescriptor& a, const TextureDescriptor& b) {
-    return a.format == b.format && a.width == b.width && a.height == b.height && a.address == b.address && a.map == b.map &&
-           a.sampler == b.sampler && a.palette_format == b.palette_format && a.palette_offset == b.palette_offset &&
-           a.bp_words == b.bp_words;
+    return a.format == b.format && a.width == b.width && a.height == b.height && a.address == b.address &&
+           a.map == b.map && a.sampler == b.sampler && a.palette_format == b.palette_format &&
+           a.palette_offset == b.palette_offset && a.bp_words == b.bp_words;
 }
 struct TextureLevel {
     std::uint16_t width = 0;
@@ -76,13 +89,27 @@ struct TextureLimits {
     std::size_t max_storage_bytes = 16 * 1024 * 1024;
 };
 enum class TextureError {
-    none, invalid_map, unsupported_state, unsupported_format, unsupported_cmpr_model,
-    dimension_limit, level_limit, source_limit, storage_limit, memory_read, palette_read
+    none,
+    invalid_map,
+    unsupported_state,
+    unsupported_format,
+    unsupported_cmpr_model,
+    dimension_limit,
+    level_limit,
+    source_limit,
+    storage_limit,
+    memory_read,
+    palette_read
 };
 class TextureSnapshot;
 struct TextureResult;
-struct TextureCacheLimits { std::size_t bytes = 32 * 1024 * 1024, entries = 128; };
-struct TextureCacheStats { std::uint64_t hits = 0, misses = 0; std::size_t bytes = 0, entries = 0; };
+struct TextureCacheLimits {
+    std::size_t bytes = 32 * 1024 * 1024, entries = 128;
+};
+struct TextureCacheStats {
+    std::uint64_t hits = 0, misses = 0;
+    std::size_t bytes = 0, entries = 0;
+};
 // For one thread. The key is the source and TLUT bytes, without address or sampler state. Snapshots keep
 // evicted levels alive.
 class TextureCache {
@@ -92,8 +119,10 @@ public:
     TextureCache(const TextureCache&) = delete;
     TextureCache& operator=(const TextureCache&) = delete;
     TextureCacheStats stats() const;
+
 private:
-    friend TextureResult capture_texture(const State&, std::uint8_t, MemoryReader&, TextureCmprModel, TextureLimits, TextureCache*);
+    friend TextureResult capture_texture(const State&, std::uint8_t, MemoryReader&, TextureCmprModel, TextureLimits,
+                                         TextureCache*);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -113,8 +142,10 @@ public:
     std::size_t source_bytes_read() const { return source_bytes_read_; }
     std::size_t storage_bytes() const { return storage_bytes_; }
     std::size_t peak_storage_bytes() const { return storage_bytes_ + source_bytes_read_; }
+
 private:
-    friend TextureResult capture_texture(const State&, std::uint8_t, MemoryReader&, TextureCmprModel, TextureLimits, TextureCache*);
+    friend TextureResult capture_texture(const State&, std::uint8_t, MemoryReader&, TextureCmprModel, TextureLimits,
+                                         TextureCache*);
     TextureSnapshot() = default;
     TextureDescriptor descriptor_;
     std::shared_ptr<const std::vector<TextureLevel>> levels_;
@@ -137,7 +168,7 @@ bool decode_texture_rows(const TextureDescriptor&, TextureCmprModel, const std::
                          unsigned height, std::vector<std::uint8_t>& rgba);
 // Levels 0 to ceil(max LOD), or level 0 alone without a mip filter.
 TextureResult capture_texture(const State&, std::uint8_t map, MemoryReader&,
-                              TextureCmprModel = TextureCmprModel::reject_unverified,
-                              TextureLimits = {}, TextureCache* = nullptr);
+                              TextureCmprModel = TextureCmprModel::reject_unverified, TextureLimits = {},
+                              TextureCache* = nullptr);
 
 } // namespace starlet::gx

@@ -13,7 +13,8 @@ constexpr std::size_t max_bytes = 8u << 20, max_entries = 65536, max_depth = 64,
 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 bool same(std::string_view a, std::string_view b) {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });
 }
 }
 
@@ -54,7 +55,8 @@ FileTable::FileTable(const std::uint8_t* fst, std::size_t size, unsigned shift) 
         entry.directory = word >> 24 == 1;
         entry.parent = parents.back();
         auto name = strings + (word & 0x00ffffff);
-        for (; name < size && fst[name] && entry.name.size() <= max_name; ++name) entry.name += static_cast<char>(fst[name]);
+        for (; name < size && fst[name] && entry.name.size() <= max_name; ++name)
+            entry.name += static_cast<char>(fst[name]);
         if (name >= size || fst[name] || entry.name.empty() || entry.name == "." || entry.name == ".." ||
             entry.name.find('/') != std::string::npos)
             throw DiscError("unsafe name in the game file table");

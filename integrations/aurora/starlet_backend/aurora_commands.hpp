@@ -19,39 +19,42 @@ namespace aurora::starlet_backend {
 // Command payloads are big-endian.
 inline std::uint16_t be16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
 inline std::uint32_t be32(const std::uint8_t* p) {
-  return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
+    return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3];
 }
 inline std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)} << 32 | be32(p + 4); }
-inline const void* host_pointer(std::uint64_t value) { return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(value)); }
+inline const void* host_pointer(std::uint64_t value) {
+    return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(value));
+}
 } // namespace aurora::starlet_backend
 
 namespace aurora::starlet_backend::commands {
 
 struct Fixed {
-  std::uint16_t id;
-  std::uint8_t payload;
+    std::uint16_t id;
+    std::uint8_t payload;
 };
 
-constexpr std::uint16_t viewport_render = 0x0001;       // 6 x f32
-constexpr std::uint16_t scissor_render = 0x0002;        // 4 x u32
-constexpr std::uint16_t projection_full = 0x0003;       // 16 x f32
-constexpr std::uint16_t arraybase = 0x0010;             // + slot 0..15: u64 pointer, u32 size, u8 little-endian
-constexpr std::uint16_t debug_group_push = 0x0020;      // u16 length, characters
+constexpr std::uint16_t viewport_render = 0x0001;  // 6 x f32
+constexpr std::uint16_t scissor_render = 0x0002;   // 4 x u32
+constexpr std::uint16_t projection_full = 0x0003;  // 16 x f32
+constexpr std::uint16_t arraybase = 0x0010;        // + slot 0..15: u64 pointer, u32 size, u8 little-endian
+constexpr std::uint16_t debug_group_push = 0x0020; // u16 length, characters
 constexpr std::uint16_t debug_group_pop = 0x0021;
-constexpr std::uint16_t debug_marker_insert = 0x0022;   // u16 length, characters
-constexpr std::uint16_t load_texobj = 0x0030;           // u8 map, u64 data, u32 w, h, format, tlut, u8 mips, u32 object id, u32 version
-constexpr std::uint16_t load_tlut = 0x0031;             // u8 name, u64 data, u32 format, u16 entries, u32 object id, u32 version
-constexpr std::uint16_t destroy_texobj = 0x0032;        // u32 object id
-constexpr std::uint16_t destroy_tlut = 0x0033;          // u32 object id
-constexpr std::uint16_t destroy_copy_tex = 0x0034;      // u64 destination
-constexpr std::uint16_t load_copy_src = 0x0035;         // 4 x u32
-constexpr std::uint16_t load_copy_dst = 0x0036;         // u32 w, h, format, u8 mipmap
-constexpr std::uint16_t load_copy_dest = 0x0037;        // u64 destination
-constexpr std::uint16_t begin_offscreen = 0x0039;       // u32 w, h
+constexpr std::uint16_t debug_marker_insert = 0x0022; // u16 length, characters
+constexpr std::uint16_t load_texobj =
+    0x0030; // u8 map, u64 data, u32 w, h, format, tlut, u8 mips, u32 object id, u32 version
+constexpr std::uint16_t load_tlut = 0x0031; // u8 name, u64 data, u32 format, u16 entries, u32 object id, u32 version
+constexpr std::uint16_t destroy_texobj = 0x0032;   // u32 object id
+constexpr std::uint16_t destroy_tlut = 0x0033;     // u32 object id
+constexpr std::uint16_t destroy_copy_tex = 0x0034; // u64 destination
+constexpr std::uint16_t load_copy_src = 0x0035;    // 4 x u32
+constexpr std::uint16_t load_copy_dst = 0x0036;    // u32 w, h, format, u8 mipmap
+constexpr std::uint16_t load_copy_dest = 0x0037;   // u64 destination
+constexpr std::uint16_t begin_offscreen = 0x0039;  // u32 w, h
 constexpr std::uint16_t end_offscreen = 0x003a;
-constexpr std::uint16_t draw_sized = 0x0040;            // u8 opcode, u32 bytes, vertex data
-constexpr std::uint16_t draw_indexed = 0x0041;          // u8 opcode, u16 vertices, u32 indices, indices as u16, vertex data
-constexpr std::uint16_t polygon_offset = 0x1000;        // 5 x f32
+constexpr std::uint16_t draw_sized = 0x0040;     // u8 opcode, u32 bytes, vertex data
+constexpr std::uint16_t draw_indexed = 0x0041;   // u8 opcode, u16 vertices, u32 indices, indices as u16, vertex data
+constexpr std::uint16_t polygon_offset = 0x1000; // 5 x f32
 
 static_assert(viewport_render == GX_AURORA_LOAD_VIEWPORT_RENDER);
 static_assert(scissor_render == GX_AURORA_LOAD_SCISSOR_RENDER);
@@ -79,27 +82,27 @@ constexpr std::uint16_t request_depth_snapshot = 0x0038; // no payload
 static_assert(request_depth_snapshot == GX_AURORA_REQUEST_DEPTH_SNAPSHOT);
 #endif
 #ifdef GX_AURORA_SET_TEX_IMG_PTR
-constexpr std::uint16_t set_tex_img_ptr = 0x0038;       // u8 map, u64 data
+constexpr std::uint16_t set_tex_img_ptr = 0x0038; // u8 map, u64 data
 static_assert(set_tex_img_ptr == GX_AURORA_SET_TEX_IMG_PTR);
 #endif
 #ifdef GX_AURORA_LOAD_DISP_COPY_SRC
-constexpr std::uint16_t load_disp_copy_src = 0x003b;    // 4 x u32
+constexpr std::uint16_t load_disp_copy_src = 0x003b; // 4 x u32
 static_assert(load_disp_copy_src == GX_AURORA_LOAD_DISP_COPY_SRC);
 #endif
 #ifdef GX_AURORA_SET_DRAWS_BLOCKING
-constexpr std::uint16_t set_draws_blocking = 0x0042;    // u8
+constexpr std::uint16_t set_draws_blocking = 0x0042; // u8
 static_assert(set_draws_blocking == GX_AURORA_SET_DRAWS_BLOCKING);
 #endif
 #ifdef GX_AURORA_READBACK_CAPTURE_PEEKS
-constexpr std::uint16_t readback_peeks = 0x0050;        // u64 stream, u64 sequence, u32 count, u8 alpha mode, count x 13
+constexpr std::uint16_t readback_peeks = 0x0050; // u64 stream, u64 sequence, u32 count, u8 alpha mode, count x 13
 static_assert(readback_peeks == GX_AURORA_READBACK_CAPTURE_PEEKS);
 #endif
 #ifdef GX_AURORA_READBACK_CAPTURE_COPIES
-constexpr std::uint16_t readback_copies = 0x0051;       // u64 stream, u64 sequence, u32 count, count x 16
+constexpr std::uint16_t readback_copies = 0x0051; // u64 stream, u64 sequence, u32 count, count x 16
 static_assert(readback_copies == GX_AURORA_READBACK_CAPTURE_COPIES);
 #endif
 #ifdef GX_AURORA_CLEAR
-constexpr std::uint16_t clear = 0x0052;                 // u8 flags, 4 x u32 rectangle, 4 x u8 colour, u32 depth
+constexpr std::uint16_t clear = 0x0052; // u8 flags, 4 x u32 rectangle, 4 x u8 colour, u32 depth
 static_assert(clear == GX_AURORA_CLEAR);
 #endif
 
@@ -143,24 +146,24 @@ constexpr std::size_t readback_header = 20;
 constexpr std::size_t readback_peek_entry = 13, readback_copy_entry = 16;
 
 constexpr bool find_fixed(std::uint16_t id, std::size_t& payload) {
-  for (const auto& entry : fixed) {
-    if (entry.id == id) {
-      payload = entry.payload;
-      return true;
+    for (const auto& entry : fixed) {
+        if (entry.id == id) {
+            payload = entry.payload;
+            return true;
+        }
     }
-  }
-  return false;
+    return false;
 }
 
 constexpr bool unique_ids() {
-  for (std::size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
-    for (std::size_t j = i + 1; j < sizeof fixed / sizeof fixed[0]; ++j) {
-      if (fixed[i].id == fixed[j].id) {
-        return false;
-      }
+    for (std::size_t i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
+        for (std::size_t j = i + 1; j < sizeof fixed / sizeof fixed[0]; ++j) {
+            if (fixed[i].id == fixed[j].id) {
+                return false;
+            }
+        }
     }
-  }
-  return true;
+    return true;
 }
 static_assert(unique_ids());
 

@@ -26,7 +26,9 @@ struct ZTextureProgram {
 };
 // GLSL of z_texture_depth. globals declares uint uGxZBias. reference goes at the start of main(), before any
 // discard. depth declares highp uint gxZ from texel, a uvec4 in 0..255.
-struct ZTextureGlsl { std::string globals, reference, depth; };
+struct ZTextureGlsl {
+    std::string globals, reference, depth;
+};
 ZTextureGlsl z_texture_glsl(const ZTextureProgram&, const std::string& texel);
 
 struct DepthSnapshot {
@@ -59,8 +61,7 @@ struct DepthResult {
     explicit operator bool() const { return static_cast<bool>(status); }
 };
 // Z24 codes. With a Z texture, incoming is z_texture_depth's result.
-DepthResult evaluate_depth(const DepthSnapshot&, std::uint32_t incoming,
-                           std::uint32_t stored, bool alpha_pass);
+DepthResult evaluate_depth(const DepthSnapshot&, std::uint32_t incoming, std::uint32_t stored, bool alpha_pass);
 inline constexpr unsigned depth_glsl_version = 1;
 // uvec3 gx_depth(uint incoming, uint stored, bool alpha, uvec2 controls) returns color accepted, depth write
 // and the resulting code. controls: z_mode and pixel_control, without bit 6 (early Z) under a Z texture.

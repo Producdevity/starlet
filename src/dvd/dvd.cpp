@@ -39,7 +39,7 @@ struct DiscState {
     std::vector<std::uint8_t> fst;
     std::unique_ptr<disc::FileTable> table;
     std::vector<Entry> entries;
-    std::unordered_map<u32, u32> entry_at;  // By disc offset.
+    std::unordered_map<u32, u32> entry_at; // By disc offset.
     DVDDiskID id{};
 };
 
@@ -77,7 +77,7 @@ std::optional<u32> entry_of(const DVDFileInfo* file) {
 
 struct Request {
     DVDCommandBlock* block;
-    DVDFileInfo* file;  // Null for a disc change.
+    DVDFileInfo* file; // Null for a disc change.
     int disc;
     u32 entry;
     void* address;
@@ -226,7 +226,8 @@ void initialize(const std::vector<Disc>& list) {
                 }
             }
             if (d.entries[i].host_path.empty())
-                throw std::runtime_error("the installed disc " + std::to_string(discs.size() + 1) + " lacks " + relative);
+                throw std::runtime_error("the installed disc " + std::to_string(discs.size() + 1) + " lacks " +
+                                         relative);
             if (e.length && !d.entry_at.count(u32(e.offset))) d.entry_at[u32(e.offset)] = i;
         }
         largest = std::max(largest, d.fst.size());
@@ -425,5 +426,4 @@ BOOL DVDGetCurrentDir(char* path, u32 maxLength) {
     std::memcpy(path, out.c_str(), out.size() + 1);
     return TRUE;
 }
-
 }

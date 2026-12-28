@@ -25,6 +25,7 @@ public:
         const auto* p = subview(at, 4).data_;
         return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3];
     }
+
 private:
     const std::uint8_t* data_ = nullptr;
     std::size_t size_ = 0;
@@ -38,11 +39,14 @@ public:
         decoder_.decode(input.data(), input.size(), width, height, planes);
     }
     void reset() { decoder_.reset(); }
+
 private:
     starlet::thp::VideoDecoder decoder_;
 };
 constexpr unsigned thp_audio_sample_limit = starlet::thp::audio_sample_limit;
-inline auto read_thp_header(assets::ByteView b, std::uint64_t file_bytes) { return starlet::thp::read_header(b.data(), b.size(), file_bytes); }
+inline auto read_thp_header(assets::ByteView b, std::uint64_t file_bytes) {
+    return starlet::thp::read_header(b.data(), b.size(), file_bytes);
+}
 inline auto read_thp_components(assets::ByteView b) { return starlet::thp::read_components(b.data(), b.size()); }
 inline auto read_thp_video_info(assets::ByteView b) { return starlet::thp::read_video_info(b.data(), b.size()); }
 inline auto read_thp_audio_info(assets::ByteView b) { return starlet::thp::read_audio_info(b.data(), b.size()); }

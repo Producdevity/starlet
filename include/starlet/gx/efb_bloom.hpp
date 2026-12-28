@@ -8,7 +8,7 @@ namespace starlet::gx {
 // Super Mario Galaxy's bloom (BloomEffect::postDraw): a 4x4 downsample masked by luminance, a 12-tap blur at
 // 160x114 and a 36-tap blur of that at 80x57, both added to the scene.
 struct EfbBloom {
-    std::uint8_t threshold = 128; // Luminance a downsampled texel must exceed.
+    std::uint8_t threshold = 128;                      // Luminance a downsampled texel must exceed.
     std::uint8_t level1_weight = 0, level2_weight = 0; // Per tap, 0..255.
     std::uint8_t intensity = 0;
     // Texture coordinate offsets of the taps; t grows downwards.

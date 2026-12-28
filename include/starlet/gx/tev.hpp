@@ -11,12 +11,35 @@
 namespace starlet::gx {
 
 enum class TevColorInput : std::uint8_t {
-    prev_rgb, prev_alpha, reg0_rgb, reg0_alpha, reg1_rgb, reg1_alpha, reg2_rgb, reg2_alpha,
-    texture_rgb, texture_alpha, raster_rgb, raster_alpha, one, half, konst, zero
+    prev_rgb,
+    prev_alpha,
+    reg0_rgb,
+    reg0_alpha,
+    reg1_rgb,
+    reg1_alpha,
+    reg2_rgb,
+    reg2_alpha,
+    texture_rgb,
+    texture_alpha,
+    raster_rgb,
+    raster_alpha,
+    one,
+    half,
+    konst,
+    zero
 };
 enum class TevAlphaInput : std::uint8_t { prev, reg0, reg1, reg2, texture, raster, konst, zero };
 enum class TevOperation : std::uint8_t {
-    add = 0, subtract = 1, r8_gt = 8, r8_eq, gr16_gt, gr16_eq, bgr24_gt, bgr24_eq, rgb8_gt, rgb8_eq
+    add = 0,
+    subtract = 1,
+    r8_gt = 8,
+    r8_eq,
+    gr16_gt,
+    gr16_eq,
+    bgr24_gt,
+    bgr24_eq,
+    rgb8_gt,
+    rgb8_eq
 };
 enum class TevBias : std::uint8_t { zero, add_half, subtract_half };
 enum class TevScale : std::uint8_t { one, two, four, half };
@@ -32,7 +55,7 @@ struct TevKonstSelection {
     std::uint8_t component = 0;
 };
 
-template<class Input> struct TevEquation {
+template <class Input> struct TevEquation {
     std::array<Input, 4> inputs{};
     TevOperation operation = TevOperation::add;
     TevBias bias = TevBias::zero;
@@ -55,7 +78,11 @@ struct TevStage {
 };
 
 // constant_texture: the stage reads TevPipeline::disabled_texture.
-struct TevInputUse { bool texture = false; std::uint8_t raster_mask = 0; bool constant_texture = false; };
+struct TevInputUse {
+    bool texture = false;
+    std::uint8_t raster_mask = 0;
+    bool constant_texture = false;
+};
 // For a validated stage. An alpha equation that compares colors ignores its A and B inputs.
 TevInputUse tev_input_use(const TevStage&);
 
@@ -91,7 +118,14 @@ struct TevMaterial {
     const std::uint64_t state_revision;
 };
 
-enum class TevError { none, unsupported_state, invalid_pipeline, invalid_uniform, missing_input, unsupported_arithmetic };
+enum class TevError {
+    none,
+    unsupported_state,
+    invalid_pipeline,
+    invalid_uniform,
+    missing_input,
+    unsupported_arithmetic
+};
 struct TevStatus {
     TevError error = TevError::none;
     std::string message;

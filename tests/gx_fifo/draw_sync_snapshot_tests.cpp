@@ -143,7 +143,8 @@ int guest_main() {
             "the snapshot reads back the pixels read last time with a margin");
     require(peeked.size() == 2 && peeked[0] == peeked[1] && renderer.snapshot_peeks == 2 && renderer.live_peeks == 2,
             "the callback reads the snapshot, not the live EFB");
-    require(interrupts == std::vector<std::string>{"token 16", "token 17", "token 17", "done"}, "interrupts in command order");
+    require(interrupts == std::vector<std::string>{"token 16", "token 17", "token 17", "done"},
+            "interrupts in command order");
     interrupts.clear();
     peeked.clear();
 

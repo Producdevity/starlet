@@ -53,7 +53,7 @@ struct Record {
 // 3 /dir/x.bin
 std::vector<std::uint8_t> table() {
     const Record records[] = {
-        {true, "", 0, 7}, {false, "b.bin", 0x1000, 4}, {true, "dir", 0, 6}, {false, "x.bin", 0x2000, 4},
+        {true, "", 0, 7},    {false, "b.bin", 0x1000, 4},    {true, "dir", 0, 6},         {false, "x.bin", 0x2000, 4},
         {true, "Sub", 2, 6}, {false, "deep.bin", 0x3000, 4}, {false, "c.szs", 0x4000, 4},
     };
     std::vector<std::uint8_t> fst(sizeof records / sizeof *records * 12);
@@ -93,7 +93,8 @@ int async_reads() {
         alignas(32) static u8 buffer[32];
         DVDFastOpen(1, &file);
         DVDReadAsyncPrio(&file, buffer, 32, 0, [](s32, DVDFileInfo*) { ++async_callbacks; }, 2);
-        while (DVDGetDriveStatus() != DVD_STATE_END) {}
+        while (DVDGetDriveStatus() != DVD_STATE_END) {
+        }
         if (file.cb.state != DVD_STATE_END) ++unfinished;
     }
     expect(unfinished == 0, "an idle drive has no block still busy");
@@ -112,7 +113,8 @@ int main() {
     }
     {
         const auto fst = table();
-        std::ofstream(root + "/sys/fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
+        std::ofstream(root + "/sys/fst.bin", std::ios::binary)
+            .write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
         std::vector<char> boot(0x440, 0);
         std::memcpy(boot.data(), "GTST01", 6);
         std::ofstream(root + "/sys/boot.bin", std::ios::binary).write(boot.data(), std::streamsize(boot.size()));
@@ -165,12 +167,14 @@ int main() {
     std::string seen;
     char root_name[] = "/";
     expect(DVDOpenDir(root_name, &listing) == TRUE, "DVDOpenDir(/)");
-    while (DVDReadDir(&listing, &item)) seen += std::to_string(item.entryNum) + (item.isDir ? "d" : "") + item.name + " ";
+    while (DVDReadDir(&listing, &item))
+        seen += std::to_string(item.entryNum) + (item.isDir ? "d" : "") + item.name + " ";
     expect(seen == "1b.bin 2ddir 6c.szs ", "the root lists its own entries");
     DVDCloseDir(&listing);
     seen.clear();
     expect(DVDFastOpenDir(2, &listing) == TRUE, "DVDFastOpenDir(2)");
-    while (DVDReadDir(&listing, &item)) seen += std::to_string(item.entryNum) + (item.isDir ? "d" : "") + item.name + " ";
+    while (DVDReadDir(&listing, &item))
+        seen += std::to_string(item.entryNum) + (item.isDir ? "d" : "") + item.name + " ";
     expect(seen == "3x.bin 4dSub ", "a directory lists its files and subdirectories");
     expect(DVDFastOpenDir(1, &listing) == FALSE, "a file is not a directory");
     char missing[] = "/missing";

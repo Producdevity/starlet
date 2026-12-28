@@ -15,7 +15,7 @@ constexpr std::size_t block_size = 8192;
 constexpr std::size_t entry_size = 64;
 constexpr std::size_t name_size = 32;
 constexpr int max_files = 127;
-constexpr int system_blocks = 5;  // ID, two directories, two allocation tables.
+constexpr int system_blocks = 5; // ID, two directories, two allocation tables.
 constexpr std::uint32_t no_address = 0xFFFFFFFF;
 
 // The SDK's CARD_RESULT_* values.
@@ -51,12 +51,12 @@ public:
     Entry() { bytes.fill(0xFF); }
     std::array<std::uint8_t, entry_size> bytes;
 
-    std::string game() const;     // 4 characters.
-    std::string company() const;  // 2 characters.
+    std::string game() const;    // 4 characters.
+    std::string company() const; // 2 characters.
     std::string name() const;
     bool in_use() const { return bytes[0] != 0xFF; }
-    bool same_file(const Entry& other) const;  // Game, company and name.
-    bool name_is(const char* name) const;      // __CARDCompareFileName
+    bool same_file(const Entry& other) const; // Game, company and name.
+    bool name_is(const char* name) const;     // __CARDCompareFileName
 
     std::uint8_t banner_format() const { return bytes[0x07]; }
     std::uint32_t time() const { return u32(0x28); }
@@ -66,11 +66,11 @@ public:
     std::uint8_t permission() const { return bytes[0x34]; }
     std::uint8_t copy_times() const { return bytes[0x35]; }
     std::uint16_t first_block() const { return u16(0x36); }
-    std::uint16_t length() const { return u16(0x38); }  // In blocks.
+    std::uint16_t length() const { return u16(0x38); } // In blocks.
     std::uint32_t comment_address() const { return u32(0x3C); }
 
     void set_owner(const char game[4], const char company[2]);
-    void set_name(const char* name);  // Truncated to 32 bytes, NUL-padded.
+    void set_name(const char* name); // Truncated to 32 bytes, NUL-padded.
     void set_banner_format(std::uint8_t v) { bytes[0x07] = v; }
     void set_time(std::uint32_t v) { put32(0x28, v); }
     void set_icon_address(std::uint32_t v) { put32(0x2C, v); }
@@ -85,9 +85,13 @@ public:
 private:
     std::uint16_t u16(std::size_t at) const { return std::uint16_t(bytes[at] << 8 | bytes[at + 1]); }
     std::uint32_t u32(std::size_t at) const {
-        return std::uint32_t(bytes[at]) << 24 | std::uint32_t(bytes[at + 1]) << 16 | std::uint32_t(bytes[at + 2]) << 8 | bytes[at + 3];
+        return std::uint32_t(bytes[at]) << 24 | std::uint32_t(bytes[at + 1]) << 16 | std::uint32_t(bytes[at + 2]) << 8 |
+               bytes[at + 3];
     }
-    void put16(std::size_t at, std::uint16_t v) { bytes[at] = std::uint8_t(v >> 8); bytes[at + 1] = std::uint8_t(v); }
+    void put16(std::size_t at, std::uint16_t v) {
+        bytes[at] = std::uint8_t(v >> 8);
+        bytes[at + 1] = std::uint8_t(v);
+    }
     void put32(std::size_t at, std::uint32_t v) {
         for (int i = 0; i < 4; ++i) bytes[at + i] = std::uint8_t(v >> (24 - 8 * i));
     }
@@ -95,7 +99,7 @@ private:
 
 struct File {
     Entry entry;
-    std::vector<std::uint8_t> data;  // entry.length() blocks.
+    std::vector<std::uint8_t> data; // entry.length() blocks.
 };
 
 std::vector<std::uint8_t> write_gci(const File&);
@@ -107,7 +111,7 @@ std::string gci_name(const Entry&);
 void checksum(const std::uint8_t* bytes, std::size_t length, std::uint16_t& sum, std::uint16_t& inverse);
 
 struct Identity {
-    std::array<std::uint8_t, 12> flash_id{};  // The slot's, from SRAM.
+    std::array<std::uint8_t, 12> flash_id{}; // The slot's, from SRAM.
     std::uint64_t format_time = 0;           // OSTime ticks.
     std::uint32_t counter_bias = 0;          // From SRAM.
     std::uint32_t language = 0;              // From SRAM.
@@ -129,13 +133,14 @@ std::uint32_t card_time_now();
 std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Identity&, const std::vector<File>&);
 
 struct Parsed {
-    Result result = broken;  // ready, broken, encoding, or no_card for an unformatted image.
+    Result result = broken; // ready, broken, encoding, or no_card for an unformatted image.
     std::array<std::uint8_t, 32> serial{};
     std::uint16_t size_mbits = 0;
     Encoding encoding = Encoding::ansi;
     std::vector<File> files;
 };
 // Verifies the image as CARDCheck does; one valid copy of the directory and of the FAT is enough.
-Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array<std::uint8_t, 12>& flash_id, Encoding console);
+Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array<std::uint8_t, 12>& flash_id,
+                   Encoding console);
 
 }

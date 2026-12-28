@@ -8,7 +8,10 @@
 namespace starlet::card {
 namespace {
 
-void put16(std::uint8_t* p, std::uint16_t v) { p[0] = std::uint8_t(v >> 8); p[1] = std::uint8_t(v); }
+void put16(std::uint8_t* p, std::uint16_t v) {
+    p[0] = std::uint8_t(v >> 8);
+    p[1] = std::uint8_t(v);
+}
 void put32(std::uint8_t* p, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) p[i] = std::uint8_t(v >> (24 - 8 * i));
 }
@@ -40,7 +43,8 @@ bool checksummed(const std::uint8_t* block, std::size_t length, std::size_t at) 
 }
 
 bool valid_size(int size_mbits) {
-    return size_mbits == 4 || size_mbits == 8 || size_mbits == 16 || size_mbits == 32 || size_mbits == 64 || size_mbits == 128;
+    return size_mbits == 4 || size_mbits == 8 || size_mbits == 16 || size_mbits == 32 || size_mbits == 64 ||
+           size_mbits == 128;
 }
 
 std::string Entry::game() const { return std::string(reinterpret_cast<const char*>(bytes.data()), 4); }
@@ -162,7 +166,8 @@ std::uint32_t card_time_now() {
     return std::uint32_t(std::int64_t(now) + local.tm_gmtoff - unix_time_2000);
 }
 
-std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Identity& id, const std::vector<File>& files) {
+std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Identity& id,
+                                                     const std::vector<File>& files) {
     if (!valid_size(size_mbits) || files.size() > std::size_t(max_files)) return std::nullopt;
     const int blocks = blocks_for(size_mbits);
     std::size_t needed = 0;
@@ -193,7 +198,8 @@ std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Ident
         std::memcpy(directory.data() + i * entry_size, e.bytes.data(), entry_size);
         for (std::uint16_t n = 0; n < e.length(); ++n, ++block) {
             put16(fat.data() + 2 * block, n + 1 < e.length() ? std::uint16_t(block + 1) : fat_chain_end);
-            std::memcpy(image.data() + std::size_t(block) * block_size, files[i].data.data() + std::size_t(n) * block_size, block_size);
+            std::memcpy(image.data() + std::size_t(block) * block_size,
+                        files[i].data.data() + std::size_t(n) * block_size, block_size);
         }
     }
     put16(fat.data() + fat_free, std::uint16_t(blocks - system_blocks - needed));
@@ -215,7 +221,8 @@ std::optional<std::vector<std::uint8_t>> build_image(int size_mbits, const Ident
     return image;
 }
 
-Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array<std::uint8_t, 12>& flash_id, Encoding console) {
+Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array<std::uint8_t, 12>& flash_id,
+                   Encoding console) {
     Parsed out;
     if (size < std::size_t(blocks_for(4)) * block_size || size % block_size != 0) return out;
     if (std::all_of(image, image + size, [](std::uint8_t b) { return b == 0xFF; })) {
@@ -238,15 +245,19 @@ Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array
         if (ok[0] && ok[1]) return std::int16_t(be16(c[0] + code_at) - be16(c[1] + code_at)) < 0 ? c[1] : c[0];
         return ok[0] ? c[0] : ok[1] ? c[1] : nullptr;
     };
-    const std::uint8_t* dir = newer_valid_copy(1, [](const std::uint8_t* d) { return checksummed(d, dir_sum, dir_sum); }, dir_check_code);
-    const std::uint8_t* fat = newer_valid_copy(3, [&](const std::uint8_t* f) {
-        std::uint16_t sum, inverse;
-        checksum(f + fat_check_code, block_size - 4, sum, inverse);
-        if (be16(f) != sum || be16(f + 2) != inverse) return false;
-        int free_count = 0;
-        for (int b = system_blocks; b < blocks; ++b) free_count += be16(f + 2 * b) == 0;
-        return free_count == be16(f + fat_free);
-    }, fat_check_code);
+    const std::uint8_t* dir =
+        newer_valid_copy(1, [](const std::uint8_t* d) { return checksummed(d, dir_sum, dir_sum); }, dir_check_code);
+    const std::uint8_t* fat = newer_valid_copy(
+        3,
+        [&](const std::uint8_t* f) {
+            std::uint16_t sum, inverse;
+            checksum(f + fat_check_code, block_size - 4, sum, inverse);
+            if (be16(f) != sum || be16(f + 2) != inverse) return false;
+            int free_count = 0;
+            for (int b = system_blocks; b < blocks; ++b) free_count += be16(f + 2 * b) == 0;
+            return free_count == be16(f + fat_free);
+        },
+        fat_check_code);
     if (!dir || !fat) return out;
 
     for (int i = 0; i < max_files; ++i) {
@@ -256,7 +267,8 @@ Parsed parse_image(const std::uint8_t* image, std::size_t size, const std::array
         std::uint16_t b = file.entry.first_block();
         for (std::uint16_t n = 0; n < file.entry.length(); ++n) {
             if (b < system_blocks || b >= blocks) return out;
-            file.data.insert(file.data.end(), image + std::size_t(b) * block_size, image + std::size_t(b + 1) * block_size);
+            file.data.insert(file.data.end(), image + std::size_t(b) * block_size,
+                             image + std::size_t(b + 1) * block_size);
             b = be16(fat + 2 * b);
         }
         out.files.push_back(std::move(file));

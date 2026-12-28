@@ -2,8 +2,8 @@
 namespace Common {
 class Event {
 public:
-  void Set() {}
-  void Wait() {}
-  void Reset() {}
+    void Set() {}
+    void Wait() {}
+    void Reset() {}
 };
 }

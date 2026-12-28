@@ -24,8 +24,7 @@ struct WiiMemory {
     }
 };
 
-template <class Memory>
-struct Accelerator {
+template <class Memory> struct Accelerator {
     Memory memory;
     std::uint32_t start = 0, end = 0, current = 0;
     std::uint16_t format = 0, pred_scale = 0;

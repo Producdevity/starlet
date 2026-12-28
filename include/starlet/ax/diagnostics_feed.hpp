@@ -16,9 +16,9 @@ void running_voice(int index, const starlet::sdk::AXPB& pb, bool started, std::s
 void stopped_voice(int index);
 // Since the AI opened.
 struct OutputTotals {
-    std::uint64_t gaps = 0;         // device requests the output ring could not fill
+    std::uint64_t gaps = 0; // device requests the output ring could not fill
     std::uint64_t gap_frames = 0;
-    std::uint64_t replays = 0;      // blocks played twice, because the next one came too late
+    std::uint64_t replays = 0; // blocks played twice, because the next one came too late
 };
 
 // aux_a and aux_b hold L, R and S of 160 samples each, or are null without a callback.

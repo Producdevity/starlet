@@ -8,7 +8,7 @@ struct LinePointSetup {
     std::array<float, 6> projection{}; // XF 0x1020..0x1025.
     bool orthographic = false;
     float viewport_x = 0, viewport_y = 0; // XF 0x101a and 0x101b: half the size in pixels; GX's y is negative.
-    float size = 0; // in pixels
+    float size = 0;                       // in pixels
     // Per input coordinate: the change that offsets its generated S (elements 0 and 1) and T (2 and 3).
     std::array<std::array<float, 4>, 8> offsets{};
 };

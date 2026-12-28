@@ -83,7 +83,8 @@ int guest_main() {
         token(1);
         token(2);
         GXDrawDone();
-        require(interrupts == std::vector<std::string>{"token 1", "token 2", "done"}, "interrupts follow every command before them");
+        require(interrupts == std::vector<std::string>{"token 1", "token 2", "done"},
+                "interrupts follow every command before them");
         require(renderer.idle == before + 3, "the draw done waits for the GPU thread to run every command");
         token(3);
         gx_fifo::note_efb_poke();
@@ -93,8 +94,9 @@ int guest_main() {
         VIFlush();
     }
     if (mode == "off") require(renderer.calls == 0 && !renderer.ahead, "frame_ahead is off by default");
-    else require(renderer.calls == 1 && renderer.ahead && renderer.before_commands && renderer.on_gpu_thread,
-                 "frame_ahead reaches the renderer once, on the GPU thread, before any command");
+    else
+        require(renderer.calls == 1 && renderer.ahead && renderer.before_commands && renderer.on_gpu_thread,
+                "frame_ahead reaches the renderer once, on the GPU thread, before any command");
     require(gx_fifo::gpu_failure()[0] == 0, "no command stream failure");
     return 0;
 }
@@ -105,7 +107,8 @@ int main(int argc, char** argv) {
     mode = argc > 1 ? argv[1] : "";
     require(mode == "setup" || mode == "env" || mode == "off", "mode: setup, env or off");
     const char* ahead = std::getenv("STARLET_GX_FRAME_AHEAD");
-    require((mode == "env") == (ahead && std::strcmp(ahead, "1") == 0), "env mode runs under STARLET_GX_FRAME_AHEAD=1, the others without");
+    require((mode == "env") == (ahead && std::strcmp(ahead, "1") == 0),
+            "env mode runs under STARLET_GX_FRAME_AHEAD=1, the others without");
     constexpr std::size_t arena_size = 16 * 1024 * 1024;
     arena = static_cast<std::uint8_t*>(os::map_fixed(0x10000000, arena_size, "test arena"));
     os::set_memory_map({0x10000000});

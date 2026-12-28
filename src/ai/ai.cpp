@@ -70,8 +70,9 @@ struct Capture {
         auto le32 = [](std::uint8_t* p, std::uint32_t v) {
             for (int i = 0; i < 4; ++i) p[i] = std::uint8_t(v >> (8 * i));
         };
-        std::uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
-                              0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+        std::uint8_t h[44] = {'R', 'I', 'F', 'F', 0,  0, 0,   0,   'W', 'A', 'V', 'E', 'f', 'm', 't',
+                              ' ', 16,  0,   0,   0,  1, 0,   2,   0,   0,   0,   0,   0,   0,   0,
+                              0,   0,   4,   0,   16, 0, 'd', 'a', 't', 'a', 0,   0,   0,   0};
         le32(h + 4, 36 + bytes);
         le32(h + 24, rate);
         le32(h + 28, rate * 4);
@@ -133,7 +134,8 @@ void pull(void*, std::int16_t* out, std::size_t frames) noexcept {
             const auto start = Clock::now();
             ++s.stats.waits;
             s.programmed.wait_for(lock, late_wait, [&] { return s.fresh || !s.running; });
-            s.stats.wait_us += std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+            s.stats.wait_us +=
+                std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
             if (!s.running) break;
             if (!s.fresh) ++s.stats.repeats;
         }
@@ -204,7 +206,9 @@ void init_dma(const void* data, std::uint32_t bytes) {
     program(data, bytes, std::uint32_t(reinterpret_cast<std::uintptr_t>(data)));
 }
 
-void init_dma(const void* data, std::uint32_t bytes, std::uint32_t start_address) { program(data, bytes, start_address); }
+void init_dma(const void* data, std::uint32_t bytes, std::uint32_t start_address) {
+    program(data, bytes, start_address);
+}
 
 void set_capture(const char* path) {
     if (state.initialized) fail("the capture is set after AIInit");

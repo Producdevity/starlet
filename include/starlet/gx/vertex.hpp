@@ -16,8 +16,16 @@ struct ExpandedVertex {
 
 enum class Topology { triangles, lines, points };
 enum class VertexError {
-    none, invalid_input, invalid_layout, unsupported_layout, invalid_primitive,
-    partial_primitive, partially_disabled_primitive, memory_read, storage_limit, read_limit
+    none,
+    invalid_input,
+    invalid_layout,
+    unsupported_layout,
+    invalid_primitive,
+    partial_primitive,
+    partially_disabled_primitive,
+    memory_read,
+    storage_limit,
+    read_limit
 };
 
 struct VertexLimits {
@@ -29,8 +37,13 @@ struct VertexLimits {
 
 class VertexSnapshot;
 struct VertexResult;
-struct VertexCacheLimits { std::size_t bytes = 64 * 1024 * 1024, entries = 4096; };
-struct VertexCacheStats { std::uint64_t hits = 0, misses = 0, evictions = 0, invalidations = 0; std::size_t bytes = 0, entries = 0; };
+struct VertexCacheLimits {
+    std::size_t bytes = 64 * 1024 * 1024, entries = 4096;
+};
+struct VertexCacheStats {
+    std::uint64_t hits = 0, misses = 0, evictions = 0, invalidations = 0;
+    std::size_t bytes = 0, entries = 0;
+};
 // For one thread. A hit compares every byte read. Draws whose arrays have no array_view are not cached.
 // Snapshots can outlive eviction.
 class VertexCache {
@@ -40,6 +53,7 @@ public:
     VertexCache(const VertexCache&) = delete;
     VertexCache& operator=(const VertexCache&) = delete;
     VertexCacheStats stats() const;
+
 private:
     friend VertexResult capture_vertices(const State&, const Draw&, MemoryReader&, VertexLimits, VertexCache*);
     struct Impl;
@@ -82,8 +96,7 @@ private:
 };
 
 // Call inside CommandSink::draw. Absent attributes are zero, which is not the hardware's default.
-VertexResult capture_vertices(const State& state, const Draw& draw, MemoryReader& memory,
-                              VertexLimits limits = {});
+VertexResult capture_vertices(const State& state, const Draw& draw, MemoryReader& memory, VertexLimits limits = {});
 VertexResult capture_vertices(const State&, const Draw&, MemoryReader&, VertexLimits, VertexCache*);
 // The XF keeps the last vertex's normal, binormal and tangent for later draws without them. Returns the float
 // count: 3, 9, or 0 without a normal or readable array.

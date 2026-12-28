@@ -57,7 +57,9 @@ void RenderThread::submit(bool wake_worker) {
 void RenderThread::wake() {
     if (!worker_blocked_.load()) return;
     // Once the lock has been free, a blocked worker waits on wake_. Notifying outside the lock saves it a second block.
-    { std::lock_guard<std::mutex> lock(mutex_); }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+    }
     wake_.notify_one();
 }
 
@@ -98,7 +100,9 @@ void RenderThread::work() {
         frame_end = run_();
         completed_.fetch_add(1);
         if (caller_blocked_.load()) {
-            { std::lock_guard<std::mutex> lock(mutex_); }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+            }
             done_.notify_all();
         }
     }

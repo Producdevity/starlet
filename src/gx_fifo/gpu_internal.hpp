@@ -24,11 +24,11 @@ bool gpu_idle();
 void gpu_call_function(const std::function<void()>& call);
 void gpu_post_function(std::function<void()> call);
 // In host memory: a guest thread may call while its game heap is gone.
-template<class F> void gpu_call(F&& call) {
+template <class F> void gpu_call(F&& call) {
     os::host_allocation_scope host;
     gpu_call_function(std::function<void()>(std::forward<F>(call)));
 }
-template<class F> void gpu_post(F&& call) {
+template <class F> void gpu_post(F&& call) {
     os::host_allocation_scope host;
     gpu_post_function(std::function<void()>(std::forward<F>(call)));
 }

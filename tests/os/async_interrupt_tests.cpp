@@ -42,8 +42,8 @@ void expect(bool condition, const char* what) {
     ++failures;
 }
 
-volatile int flag = 0;      // Set only by interrupt handlers.
-volatile int release = 0;   // Ends a bounded spin; set by a host thread.
+volatile int flag = 0;    // Set only by interrupt handlers.
+volatile int release = 0; // Ends a bounded spin; set by a host thread.
 volatile int seen = 0;
 volatile int woken_ran = 0;
 volatile int seen_errno = 0;
@@ -140,7 +140,9 @@ void arm() {
     raise_after(5, set_flag);
 }
 
-bool within(int milliseconds) { return std::chrono::steady_clock::now() - armed < std::chrono::milliseconds(milliseconds); }
+bool within(int milliseconds) {
+    return std::chrono::steady_clock::now() - armed < std::chrono::milliseconds(milliseconds);
+}
 
 int saved_stderr = -1;
 std::FILE* captured = nullptr;
@@ -187,9 +189,7 @@ bool opt_in() {
     return starlet::os::enable_async_interrupts(20);
 }
 
-void check_spin(const char* what) {
-    expect(flag == 1 && within(2000), what);
-}
+void check_spin(const char* what) { expect(flag == 1 && within(2000), what); }
 
 void check_deferred(const char* what) {
     expect(seen == 0, what);
@@ -203,7 +203,7 @@ void check_threads() {
         arm();
         OSCreateThread(&thread, entry, nullptr, stack + sizeof stack, sizeof stack, 20, 0);
         OSResumeThread(&thread);
-        OSJoinThread(&thread, nullptr);  // The thread spins while this one sleeps.
+        OSJoinThread(&thread, nullptr); // The thread spins while this one sleeps.
         check_spin("a spinning thread of its own takes the interrupt");
     }
 }
@@ -215,13 +215,16 @@ OSThreadQueue woken_queue;
 void arm_hand_over() {
     woken_ran = 0;
     OSInitThreadQueue(&woken_queue);
-    OSCreateThread(&woken, [](void*) -> void* {
-        OSSleepThread(&woken_queue);
-        errno = 5;
-        woken_ran = 1;
-        return nullptr;
-    }, nullptr, woken_stack + sizeof woken_stack, sizeof woken_stack, 10, 0);
-    OSResumeThread(&woken);  // Runs at once and sleeps.
+    OSCreateThread(
+        &woken,
+        [](void*) -> void* {
+            OSSleepThread(&woken_queue);
+            errno = 5;
+            woken_ran = 1;
+            return nullptr;
+        },
+        nullptr, woken_stack + sizeof woken_stack, sizeof woken_stack, 10, 0);
+    OSResumeThread(&woken); // Runs at once and sleeps.
     flag = 0;
     armed = std::chrono::steady_clock::now();
     raise_after(5, [] {
@@ -257,7 +260,8 @@ void check_log(const std::string& log) {
     expect(outside == 0, "only in guest code");
     expect(repeated == 0, "once per program counter");
     int stalls = 0;
-    for (std::size_t at = log.find("[os] no safe point in 1 s"); at != std::string::npos; at = log.find("[os] no safe point in 1 s", at + 1))
+    for (std::size_t at = log.find("[os] no safe point in 1 s"); at != std::string::npos;
+         at = log.find("[os] no safe point in 1 s", at + 1))
         ++stalls;
     expect(stalls == 1, "one report of the stall without a safe point");
     expect(log.find(": running host code\n  pc ") != std::string::npos, "it names why and where");

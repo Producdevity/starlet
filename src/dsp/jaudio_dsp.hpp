@@ -21,21 +21,21 @@ public:
     // ends the recording (undefer).
     struct Synthesis {
         struct Mix {
-            std::uint32_t samples;   // index of 80 samples in `samples`
+            std::uint32_t samples; // index of 80 samples in `samples`
             std::uint16_t bus;
             std::int16_t gain;
             std::int32_t delta;
         };
         struct Resample {
-            std::uint32_t raw, out;   // indices in `samples`: raw is a copy of the raw buffer
+            std::uint32_t raw, out; // indices in `samples`: raw is a copy of the raw buffer
             std::uint16_t phase, pitch;
         };
         bool frame = false, prepared = false, finished = false;
-        std::uint16_t fx[0x40] = {};   // frame: effect parameters, outputs and level
+        std::uint16_t fx[0x40] = {}; // frame: effect parameters, outputs and level
         std::uint32_t left = 0, right = 0;
         std::int16_t level = 0;
         bool coefs_taken = false;
-        std::int16_t coefs[0x100] = {};   // the resampling table, with the first Resample
+        std::int16_t coefs[0x100] = {}; // the resampling table, with the first Resample
         std::vector<Resample> resamples;
         std::vector<Mix> mixes;
         std::vector<std::int16_t> samples;

@@ -11,10 +11,10 @@ namespace starlet::disc {
 
 struct FstEntry {
     std::string name;
-    std::uint32_t parent = 0;  // index of the containing directory
-    std::uint32_t next = 0;    // first index after this entry and everything inside it
+    std::uint32_t parent = 0; // index of the containing directory
+    std::uint32_t next = 0;   // first index after this entry and everything inside it
     std::uint32_t length = 0;
-    std::uint64_t offset = 0;  // in the game volume, in bytes
+    std::uint64_t offset = 0; // in the game volume, in bytes
     bool directory = false;
 };
 

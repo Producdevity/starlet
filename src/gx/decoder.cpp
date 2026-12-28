@@ -2,7 +2,8 @@
 
 #if defined(STARLET_GX_TRACE)
 #include "trace/recorder.hpp"
-#define STARLET_GX_TRACE_DECODER(...) ::starlet::gx::trace::DecoderCall starlet_trace_call(tap_.get(), *this, __VA_ARGS__)
+#define STARLET_GX_TRACE_DECODER(...)                                                                                  \
+    ::starlet::gx::trace::DecoderCall starlet_trace_call(tap_.get(), *this, __VA_ARGS__)
 #define STARLET_GX_TRACE_DECODER_RESULT(value) starlet_trace_call.result(value)
 #else
 #define STARLET_GX_TRACE_DECODER(...) ((void)0)
@@ -27,19 +28,27 @@ constexpr std::uint8_t bp_load_tlut = 0x65, bp_invalidate_textures = 0x66, bp_wr
 // 0x00, 0x10 and 0x20 control performance counters.
 bool supported_cp(std::uint8_t address) {
     return address == 0x00 || address == 0x10 || address == 0x20 || address == 0x30 || address == 0x40 ||
-           address == 0x50 || address == 0x60 ||
-           (address >= 0x70 && address <= 0x97 && (address & 15) < 8) ||
+           address == 0x50 || address == 0x60 || (address >= 0x70 && address <= 0x97 && (address & 15) < 8) ||
            (address >= 0xa0 && address <= 0xbf);
 }
 bool triangles(std::uint8_t opcode) {
     switch (opcode & 0xf8) {
-    case 0x80: case 0x90: case 0x98: case 0xa0: return true;
+    case 0x80:
+    case 0x90:
+    case 0x98:
+    case 0xa0: return true;
     default: return false;
     }
 }
 bool primitive(std::uint8_t opcode) {
     switch (opcode & 0xf8) {
-    case 0x80: case 0x90: case 0x98: case 0xa0: case 0xa8: case 0xb0: case 0xb8: return true;
+    case 0x80:
+    case 0x90:
+    case 0x98:
+    case 0xa0:
+    case 0xa8:
+    case 0xb0:
+    case 0xb8: return true;
     default: return false;
     }
 }
@@ -63,7 +72,8 @@ Decoder::Decoder(MemoryReader& memory, CommandSink& sink, Limits limits, EfbLayo
         const bool special = a == bp_load_tlut || a == bp_invalidate_textures || a == bp_write_mask;
         const bool stream = !limits_.host_opcodes.test(0x61);
         if (stream && limits_.dropped_bp.test(a)) fast_bp_[a] = FastBp::dropped;
-        else if (stream && !limits_.filtered_bp.test(a) && !special) fast_bp_[a] = notify_bp_[a] ? FastBp::observed : FastBp::plain;
+        else if (stream && !limits_.filtered_bp.test(a) && !special)
+            fast_bp_[a] = notify_bp_[a] ? FastBp::observed : FastBp::plain;
         plain_cp_[a] = !limits_.host_opcodes.test(0x08) && supported_cp(static_cast<std::uint8_t>(a));
     }
 }
@@ -94,7 +104,8 @@ bool Decoder::read_memory(std::uint32_t address, std::uint8_t* destination, std:
 bool Decoder::load_palette(std::uint32_t control) {
     const auto offset = std::size_t{control & 0x3ff} * 512;
     const auto size = std::size_t{(control >> 10) & 0x7ff} * 32;
-    if (size > State::palette_bytes - offset || state_.palette_generation_ == std::numeric_limits<std::uint64_t>::max()) {
+    if (size > State::palette_bytes - offset ||
+        state_.palette_generation_ == std::numeric_limits<std::uint64_t>::max()) {
         return fail(Error::invalid_input, "GX TLUT load exceeds palette memory or generation range");
     }
     std::vector<std::uint8_t> bytes(size);
@@ -102,14 +113,15 @@ bool Decoder::load_palette(std::uint32_t control) {
         if (palette_source_->size < size || (size && !palette_source_->data))
             return fail(Error::invalid_input, "host TLUT is smaller than its load");
         std::copy_n(palette_source_->data, size, bytes.data());
-    } else if (size && !read_memory((state_.bp_[0x64] & (limits_.wii ? 0xffffffu : 0x1fffffu)) << 5, bytes.data(), size)) {
+    } else if (size &&
+               !read_memory((state_.bp_[0x64] & (limits_.wii ? 0xffffffu : 0x1fffffu)) << 5, bytes.data(), size)) {
         return false;
     }
     const auto generation = ++state_.palette_generation_;
     for (std::size_t copied = 0; copied < size;) {
         const auto block_index = (offset + copied) / 512;
         auto block = state_.palette_[block_index] ? std::make_shared<PaletteBlock>(*state_.palette_[block_index])
-                                                : std::make_shared<PaletteBlock>();
+                                                  : std::make_shared<PaletteBlock>();
         const auto count = std::min<std::size_t>(size - copied, 512);
         std::copy_n(bytes.data() + copied, count, block->bytes.data());
         block->valid_chunks |= static_cast<std::uint16_t>((1u << (count / 32)) - 1u);
@@ -178,13 +190,21 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
     ++counts_.lists;
     counts_.list_bytes += size;
     // A list's commands are stream commands even when inject called it.
-    struct Stream { bool& injecting; bool was = injecting; ~Stream() { injecting = was; } } stream{injecting_};
+    struct Stream {
+        bool& injecting;
+        bool was = injecting;
+        ~Stream() { injecting = was; }
+    } stream{injecting_};
     injecting_ = false;
     // Parsed in place, so that draw_source and native_generation recognize the bytes.
-    if (size) if (const auto borrowed = memory_.begin_borrow(address, size); borrowed.data) {
-        struct End { MemoryReader& memory; ~End() { memory.end_borrow(); } } end{memory_};
-        return parse_list(borrowed, depth, budget);
-    }
+    if (size)
+        if (const auto borrowed = memory_.begin_borrow(address, size); borrowed.data) {
+            struct End {
+                MemoryReader& memory;
+                ~End() { memory.end_borrow(); }
+            } end{memory_};
+            return parse_list(borrowed, depth, budget);
+        }
     std::vector<std::uint8_t> bytes(size);
     if (size && !read_memory(address, bytes.data(), size)) {
         return false;
@@ -196,8 +216,12 @@ bool Decoder::execute_list(std::uint32_t address, std::size_t size, unsigned dep
 Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining, unsigned depth, Budget& budget,
                                     std::size_t& consumed) {
     const bool stream = depth == 0;
-    const bool room = budget.commands < limits_.max_commands && (!stream || limits_.max_expanded_bytes - budget.bytes >= 6);
-    const auto charge = [&](std::size_t size) { ++budget.commands; if (stream) budget.bytes += size; };
+    const bool room =
+        budget.commands < limits_.max_commands && (!stream || limits_.max_expanded_bytes - budget.bytes >= 6);
+    const auto charge = [&](std::size_t size) {
+        ++budget.commands;
+        if (stream) budget.bytes += size;
+    };
     if (p[0] == 0x61 && room && remaining >= 5 && fast_bp_[p[1]] != FastBp::none && state_.bp_mask_ == 0xffffff) {
         std::size_t most = std::min(remaining / 5, limits_.max_commands - budget.commands);
         if (stream) most = std::min(most, (limits_.max_expanded_bytes - budget.bytes) / 5);
@@ -220,7 +244,8 @@ Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining
                 if (!tev || (value & 0x800000)) ++state_.bp_state_revision_;
             }
             if (kind == FastBp::observed) {
-                if (!sink_.bp_write(state_, address, value)) fail(Error::sink_rejected, "GX sink rejected BP operation");
+                if (!sink_.bp_write(state_, address, value))
+                    fail(Error::sink_rejected, "GX sink rejected BP operation");
                 if (!status_) return Fast::failed;
             }
         } while (run < most && p[run * 5] == 0x61 && fast_bp_[p[run * 5 + 1]] != FastBp::none);
@@ -245,7 +270,8 @@ Decoder::Fast Decoder::fast_command(const std::uint8_t* p, std::size_t remaining
     if (p[0] == 0x10 && room && fast_xf_ && remaining >= 5 && p[1] == 0 && p[2] < 16) {
         const std::size_t count = std::size_t{p[2]} + 1, size = 5 + count * 4;
         const auto address = be16(p + 3);
-        if (remaining >= size && address + count <= State::xf_words && (!stream || limits_.max_expanded_bytes - budget.bytes >= size)) {
+        if (remaining >= size && address + count <= State::xf_words &&
+            (!stream || limits_.max_expanded_bytes - budget.bytes >= size)) {
             apply_xf(address, p + 5, count);
             charge(size);
             ++counts_.fast_xf;
@@ -322,7 +348,7 @@ void Decoder::apply_xf(std::size_t address, const std::uint8_t* words, std::size
         ++state_.xf_memory_revision_;
         if (address + count > 0x500) ++state_.xf_post_light_revision_;
         state_.last_xf_memory_write_ = {state_.xf_memory_revision_, static_cast<std::uint16_t>(address),
-            static_cast<std::uint16_t>(std::min<std::size_t>(address + count, 0x1000))};
+                                        static_cast<std::uint16_t>(std::min<std::size_t>(address + count, 0x1000))};
     }
     if (register_changed) ++state_.xf_register_revision_;
 }
@@ -333,7 +359,10 @@ bool Decoder::parse_list(ByteView bytes, unsigned depth, Budget& budget) {
         std::size_t fast = 0;
         const auto applied = fast_command(bytes.data + offset, bytes.size - offset, depth, budget, fast);
         if (applied == Fast::failed) return false;
-        if (applied == Fast::applied) { offset += fast; continue; }
+        if (applied == Fast::applied) {
+            offset += fast;
+            continue;
+        }
         std::size_t consumed = 5;
         Parse result;
         if (!bp_command(bytes.data + offset, bytes.size - offset, depth, budget, result))
@@ -403,7 +432,8 @@ Decoder::Parse Decoder::host_command(ByteView input, std::size_t& consumed, unsi
         fail(Error::truncated_command, "GX host command extends past its feed");
         return Parse::failed;
     }
-    if (++budget.commands > limits_.max_commands || (depth == 0 && consumed > limits_.max_expanded_bytes - budget.bytes)) {
+    if (++budget.commands > limits_.max_commands ||
+        (depth == 0 && consumed > limits_.max_expanded_bytes - budget.bytes)) {
         fail(Error::work_limit, "GX command work limit exceeded");
         return Parse::failed;
     }
@@ -412,7 +442,9 @@ Decoder::Parse Decoder::host_command(ByteView input, std::size_t& consumed, unsi
 }
 
 void Decoder::set_texture_extent(std::uint8_t map, TextureExtent extent) {
-    STARLET_GX_TRACE_DECODER(trace::Op::texture_extent, {}, std::uint32_t{map} | std::uint32_t{extent.width} << 4 | std::uint32_t{extent.height} << 18);
+    STARLET_GX_TRACE_DECODER(trace::Op::texture_extent, {},
+                             std::uint32_t{map} | std::uint32_t{extent.width} << 4 |
+                                 std::uint32_t{extent.height} << 18);
     if (map >= 8 || extent.width > 8192 || extent.height > 8192 || (!extent.width != !extent.height))
         throw std::invalid_argument("invalid host texture extent");
     auto& current = state_.texture_extents_[map];
@@ -484,7 +516,8 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
                         bytes > input.size - consumed || consumed + bytes > limits_.max_command_bytes)
                         break;
                     if (runs_.empty()) runs_.push_back({static_cast<std::uint8_t>(opcode & 0xf8), vertex_count, 0});
-                    runs_.push_back({static_cast<std::uint8_t>(next & 0xf8), count, static_cast<std::uint32_t>(consumed)});
+                    runs_.push_back(
+                        {static_cast<std::uint8_t>(next & 0xf8), count, static_cast<std::uint32_t>(consumed)});
                     total += count;
                     consumed += bytes;
                 }
@@ -502,7 +535,8 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
         return Parse::incomplete;
     }
     budget.commands += runs_.empty() ? 1 : runs_.size();
-    if (budget.commands > limits_.max_commands || (depth == 0 && consumed > limits_.max_expanded_bytes - budget.bytes)) {
+    if (budget.commands > limits_.max_commands ||
+        (depth == 0 && consumed > limits_.max_expanded_bytes - budget.bytes)) {
         fail(Error::work_limit, "GX command work limit exceeded");
         return Parse::failed;
     }
@@ -537,15 +571,15 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
         const auto destination = word & 0xfff;
         const auto count = ((word >> 12) & 15) + 1;
         const auto array = 12 + (opcode - 0x20) / 8;
-        const std::uint64_t source = std::uint64_t{state_.cp_[0xa0 + array]} +
-                                     std::uint64_t{word >> 16} * (state_.cp_[0xb0 + array] & 0xff);
+        const std::uint64_t source =
+            std::uint64_t{state_.cp_[0xa0 + array]} + std::uint64_t{word >> 16} * (state_.cp_[0xb0 + array] & 0xff);
         std::array<std::uint8_t, 64> bytes{};
         if (destination + count > 0x1000) {
             ok = fail(Error::invalid_xf_range, "GX indexed XF transfer exceeds matrix memory");
         } else if (source > std::numeric_limits<std::uint32_t>::max()) {
             ok = fail(Error::memory_read, "GX indexed XF address overflow");
-        } else if (!memory_.copy_indexed_xf(static_cast<std::uint8_t>(array), static_cast<std::uint32_t>(source), bytes.data(),
-                                            count * 4)) {
+        } else if (!memory_.copy_indexed_xf(static_cast<std::uint8_t>(array), static_cast<std::uint32_t>(source),
+                                            bytes.data(), count * 4)) {
             ok = fail(Error::memory_read, "GX memory range is unavailable");
         } else {
             bool changed = false;
@@ -585,7 +619,8 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
         const auto vertex_at = [&](std::size_t n) {
             if (draw.runs) {
                 for (std::size_t r = 0; r < draw.run_count; ++r) {
-                    if (n <= draw.runs[r].vertex_count) return draw.vertices.data + draw.runs[r].offset + (n - 1) * draw.layout.stride;
+                    if (n <= draw.runs[r].vertex_count)
+                        return draw.vertices.data + draw.runs[r].offset + (n - 1) * draw.layout.stride;
                     n -= draw.runs[r].vertex_count;
                 }
             }
@@ -594,8 +629,8 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
         if (!sink_.draw(state_, draw, memory_)) {
             ok = fail(Error::sink_rejected, "GX sink rejected draw");
         } else if (status_ && draw.vertex_count) {
-            const auto matrix_bytes = static_cast<std::size_t>(std::count(
-                draw.layout.matrix_indices.begin(), draw.layout.matrix_indices.end(), true));
+            const auto matrix_bytes = static_cast<std::size_t>(
+                std::count(draw.layout.matrix_indices.begin(), draw.layout.matrix_indices.end(), true));
             for (std::size_t n = draw.total_vertices(); matrix_bytes && n > 0; --n) {
                 const auto* vertex = vertex_at(n);
                 const auto mode = draw.layout.position.mode;
@@ -611,7 +646,10 @@ Decoder::Parse Decoder::command(ByteView input, std::size_t& consumed, unsigned 
                         state_.matrix_indices_[m] = value;
                     }
                 }
-                if (changed) { ++state_.revision_; ++state_.matrix_index_revision_; }
+                if (changed) {
+                    ++state_.revision_;
+                    ++state_.matrix_index_revision_;
+                }
                 break;
             }
         }
@@ -635,7 +673,14 @@ Status Decoder::feed(ByteView bytes) try {
     feeding_ = true;
     Budget budget;
     budget_ = &budget;
-    struct Guard { bool& active; Budget*& budget; ~Guard() { active = false; budget = nullptr; } } guard{feeding_, budget_};
+    struct Guard {
+        bool& active;
+        Budget*& budget;
+        ~Guard() {
+            active = false;
+            budget = nullptr;
+        }
+    } guard{feeding_, budget_};
     std::size_t offset = 0;
     while (offset < bytes.size || !pending_.empty()) {
         if (!pending_.empty() && pending_required_ > pending_.size() + (bytes.size - offset)) {
@@ -646,12 +691,15 @@ Status Decoder::feed(ByteView bytes) try {
             std::size_t fast = 0;
             const auto applied = fast_command(bytes.data + offset, bytes.size - offset, 0, budget, fast);
             if (applied == Fast::failed) break;
-            if (applied == Fast::applied) { offset += fast; continue; }
+            if (applied == Fast::applied) {
+                offset += fast;
+                continue;
+            }
         }
         std::size_t consumed = 5;
         const bool buffered = !pending_.empty();
-        const auto input = buffered ? ByteView{pending_.data(), pending_.size()}
-                                    : ByteView{bytes.data + offset, bytes.size - offset};
+        const auto input =
+            buffered ? ByteView{pending_.data(), pending_.size()} : ByteView{bytes.data + offset, bytes.size - offset};
         Parse result;
         if (!bp_command(input.data, input.size, 0, budget, result)) result = command(input, consumed, 0, budget);
         if (result == Parse::failed) {
@@ -699,8 +747,15 @@ Status Decoder::inject(ByteView bytes) try {
     Budget local;
     auto& budget = budget_ ? *budget_ : local;
     struct Guard {
-        bool& feeding; bool& injecting; bool& callback; bool was_feeding, was_injecting, was_callback;
-        ~Guard() { feeding = was_feeding; injecting = was_injecting; callback = was_callback; }
+        bool& feeding;
+        bool& injecting;
+        bool& callback;
+        bool was_feeding, was_injecting, was_callback;
+        ~Guard() {
+            feeding = was_feeding;
+            injecting = was_injecting;
+            callback = was_callback;
+        }
     } guard{feeding_, injecting_, host_callback_, feeding_, injecting_, host_callback_};
     feeding_ = injecting_ = true;
     host_callback_ = false;
@@ -725,8 +780,8 @@ Status Decoder::inject(ByteView bytes) try {
 
 Status Decoder::load_tlut(std::uint32_t control, ByteView palette) {
     STARLET_GX_TRACE_DECODER(trace::Op::load_tlut, palette, control);
-    const std::uint8_t command[5] = {0x61, bp_load_tlut, static_cast<std::uint8_t>(control >> 16), static_cast<std::uint8_t>(control >> 8),
-                                     static_cast<std::uint8_t>(control)};
+    const std::uint8_t command[5] = {0x61, bp_load_tlut, static_cast<std::uint8_t>(control >> 16),
+                                     static_cast<std::uint8_t>(control >> 8), static_cast<std::uint8_t>(control)};
     struct Guard {
         const ByteView*& source;
         ~Guard() { source = nullptr; }
@@ -737,7 +792,8 @@ Status Decoder::load_tlut(std::uint32_t control, ByteView palette) {
 
 bool Decoder::extend_pending(ByteView bytes) {
     STARLET_GX_TRACE_DECODER(trace::Op::extend, bytes);
-    if (!status_ || feeding_ || pending_.empty() || !bytes.data || pending_required_ <= pending_.size() + bytes.size) return false;
+    if (!status_ || feeding_ || pending_.empty() || !bytes.data || pending_required_ <= pending_.size() + bytes.size)
+        return false;
     pending_.insert(pending_.end(), bytes.data, bytes.data + bytes.size);
     STARLET_GX_TRACE_DECODER_RESULT(true);
     return true;
@@ -789,7 +845,10 @@ Status Decoder::call_display_list(ByteView bytes, bool owned) try {
         return status_;
     }
     feeding_ = true;
-    struct Guard { bool& active; ~Guard() { active = false; } } guard{feeding_};
+    struct Guard {
+        bool& active;
+        ~Guard() { active = false; }
+    } guard{feeding_};
     Budget budget{1, 9};
     if (charge_list(bytes.size, 1, budget)) {
         if (owned) {
@@ -813,7 +872,7 @@ Status Decoder::write_u16(std::uint16_t value) {
 }
 Status Decoder::write_u32(std::uint32_t value) {
     const std::uint8_t bytes[] = {static_cast<std::uint8_t>(value >> 24), static_cast<std::uint8_t>(value >> 16),
-                                static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)};
+                                  static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)};
     return feed({bytes, sizeof(bytes)});
 }
 Status Decoder::write_f32(float value) {

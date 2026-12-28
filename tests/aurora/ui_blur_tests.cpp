@@ -6,7 +6,9 @@
 
 using namespace aurora::starlet_backend::ui_blur;
 namespace {
-void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
 bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
 
 // Values from RmlUi's GL3 SigmaToParameters: halve once per doubling of sigma past 3.

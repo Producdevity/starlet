@@ -48,7 +48,8 @@ std::vector<u8> read_bytes(const std::string& path) {
     std::vector<u8> bytes;
     if (FILE* f = std::fopen(path.c_str(), "rb")) {
         u8 chunk[4096];
-        for (std::size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) bytes.insert(bytes.end(), chunk, chunk + n);
+        for (std::size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;)
+            bytes.insert(bytes.end(), chunk, chunk + n);
         std::fclose(f);
     }
     return bytes;
@@ -155,28 +156,23 @@ void fresh_card() {
 
 // As the SDK's CARDCreate fills it.
 const u8 created_header[0x40] = {
-    'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x00,
-    'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0,              // Time, checked separately.
-    0xFF, 0xFF, 0xFF, 0xFF,  // No icon.
-    0x00, 0x00, 0x00, 0x01,  // Icon formats, speeds.
-    0x04, 0x00,              // Public, never copied.
-    0x00, 0x05, 0x00, 0x1B,  // First block, 27 blocks.
+    'G',  'P',  'V',  'E',  '0',  '1',  0xFF, 0x00, 'P', 'i', 'k', 'm', 'i', 'n', '2',
+    '_',  'S',  'a',  'v',  'e',  'D',  'a',  't',  'a', 0,   0,   0,   0,   0,   0,
+    0,    0,    0,    0,    0,    0,    0,    0,    0,   0,   0,   0,   0,   0, // Time, checked separately.
+    0xFF, 0xFF, 0xFF, 0xFF,                                                     // No icon.
+    0x00, 0x00, 0x00, 0x01,                                                     // Icon formats, speeds.
+    0x04, 0x00,                                                                 // Public, never copied.
+    0x00, 0x05, 0x00, 0x1B,                                                     // First block, 27 blocks.
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 };
 
 // As Pikmin 2's MemoryCard::Mgr::doSetCardStat leaves it.
 const u8 status_header[0x40] = {
-    'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x05,
-    'P', 'i', 'k', 'm', 'i', 'n', '2', '_', 'S', 'a', 'v', 'e', 'D', 'a', 't', 'a',
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0,
-    0x00, 0x00, 0x00, 0x00,  // Icon at 0.
-    0x00, 0x05, 0x00, 0x0F,  // Two C8 icons, slow.
-    0x04, 0x00,
-    0x00, 0x05, 0x00, 0x1B,
-    0xFF, 0xFF, 0x00, 0x00, 0x18, 0x00,  // Comment at 0x1800.
+    'G',  'P',  'V',  'E',  '0',  '1',  0xFF, 0x05, 'P',  'i',  'k',  'm',  'i',  'n',  '2',  '_',
+    'S',  'a',  'v',  'e',  'D',  'a',  't',  'a',  0,    0,    0,    0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    0x00, 0x00, 0x00, 0x00, // Icon at 0.
+    0x00, 0x05, 0x00, 0x0F,                                                 // Two C8 icons, slow.
+    0x04, 0x00, 0x00, 0x05, 0x00, 0x1B, 0xFF, 0xFF, 0x00, 0x00, 0x18, 0x00, // Comment at 0x1800.
 };
 
 bool header_is(const std::vector<u8>& gci, const u8* expected) {
@@ -222,7 +218,8 @@ void create_write_read() {
     expect_result(CARDGetStatus(0, info.fileNo, &stat), CARD_RESULT_READY, "get status");
     expect(stat.length == 0x36000 && std::strcmp(stat.fileName, save_name) == 0, "status name and length");
     expect(std::memcmp(stat.gameName, "GPVE", 4) == 0 && std::memcmp(stat.company, "01", 2) == 0, "status owner");
-    expect(stat.iconAddr == 0xFFFFFFFF && stat.commentAddr == 0xFFFFFFFF && stat.offsetData == 0, "status without icon");
+    expect(stat.iconAddr == 0xFFFFFFFF && stat.commentAddr == 0xFFFFFFFF && stat.offsetData == 0,
+           "status without icon");
     expect(recent(stat.time), "status time");
 
     CARDSetIconAddress(&stat, 0);
@@ -333,15 +330,13 @@ void rename_safe_writes() {
 
 // A file copied from another card.
 const u8 handmade_header[0x40] = {
-    'G', 'P', 'V', 'E', '0', '1', 0xFF, 0x05,
-    'H', 'a', 'n', 'd', 'm', 'a', 'd', 'e',
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0x1A, 0x2B, 0x3C, 0x4D,  // Time.
-    0x00, 0x00, 0x00, 0x00,  // Icon at 0.
-    0x00, 0x05, 0x00, 0x0F,
-    0x04, 0x02,              // Public, copied twice.
-    0x01, 0x23,              // First block on the card it came from.
-    0x00, 0x02,              // Two blocks.
+    'G',  'P',  'V',  'E',  '0',  '1',  0xFF, 0x05, 'H', 'a', 'n',  'd',  'm',  'a',  'd',
+    'e',  0,    0,    0,    0,    0,    0,    0,    0,   0,   0,    0,    0,    0,    0,
+    0,    0,    0,    0,    0,    0,    0,    0,    0,   0,   0x1A, 0x2B, 0x3C, 0x4D, // Time.
+    0x00, 0x00, 0x00, 0x00,                                                           // Icon at 0.
+    0x00, 0x05, 0x00, 0x0F, 0x04, 0x02,                                               // Public, copied twice.
+    0x01, 0x23, // First block on the card it came from.
+    0x00, 0x02, // Two blocks.
     0xFF, 0xFF, 0x00, 0x00, 0x18, 0x00,
 };
 
@@ -397,9 +392,11 @@ void gci_round_trip() {
     if (after.size() == handmade.size()) {
         expect(std::memcmp(after.data(), handmade.data(), 0x28) == 0, "header bytes 0x00-0x27 round trip");
         expect(recent(be32(after.data() + 0x28)), "a write stamps the time");
-        expect(std::memcmp(after.data() + 0x2C, handmade.data() + 0x2C, 0x0A) == 0, "header bytes 0x2C-0x35 round trip");
+        expect(std::memcmp(after.data() + 0x2C, handmade.data() + 0x2C, 0x0A) == 0,
+               "header bytes 0x2C-0x35 round trip");
         expect(after[0x36] == u8(start >> 8) && after[0x37] == u8(start), "first block is this card's");
-        expect(std::memcmp(after.data() + 0x38, handmade.data() + 0x38, 0x08) == 0, "header bytes 0x38-0x3F round trip");
+        expect(std::memcmp(after.data() + 0x38, handmade.data() + 0x38, 0x08) == 0,
+               "header bytes 0x38-0x3F round trip");
         expect(std::memcmp(after.data() + 0x40, handmade.data() + 0x40, 0x2000) == 0, "unwritten block kept");
         expect(std::memcmp(after.data() + 0x2040, buffer, 0x2000) == 0, "written block");
     }

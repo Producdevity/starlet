@@ -16,7 +16,7 @@ constexpr std::uint64_t kDefaultReplyNs = 20000;
 std::map<std::string, Service*> services;
 Service* files = nullptr;
 std::unique_ptr<Handle> fds[kMaxFds];
-std::map<std::uint32_t, std::int32_t> results;   // By request address.
+std::map<std::uint32_t, std::int32_t> results; // By request address.
 Host* current = nullptr;
 Config running;
 std::uint64_t generation = 0;
@@ -80,9 +80,7 @@ Result dispatch(Request& r) {
         }
         return h.ioctlv(r);
     }
-    default:
-        log("IOS: unknown command %u\n", r.command);
-        return done(kEInval);
+    default: log("IOS: unknown command %u\n", r.command); return done(kEInval);
     }
 }
 

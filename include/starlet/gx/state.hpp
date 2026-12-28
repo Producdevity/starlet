@@ -102,12 +102,21 @@ public:
     std::uint64_t xf_post_light_revision() const { return xf_post_light_revision_; }
     std::uint64_t matrix_index_revision() const { return matrix_index_revision_; }
     // The words [first, end) whose write advanced xf_memory_revision() to revision.
-    struct XfWrite { std::uint64_t revision = 0; std::uint16_t first = 0, end = 0; };
+    struct XfWrite {
+        std::uint64_t revision = 0;
+        std::uint16_t first = 0, end = 0;
+    };
     XfWrite last_xf_memory_write() const { return last_xf_memory_write_; }
     const TextureExtent& texture_extent(std::uint8_t map) const { return texture_extents_[map & 7]; }
     // In the order of direct_program_words.
-    const std::array<std::uint32_t, 96>& program_registers() const { sync_registers(); return program_registers_; }
-    std::uint64_t program_register_hash() const { sync_registers(); return fold_lanes(program_lanes_.data()); }
+    const std::array<std::uint32_t, 96>& program_registers() const {
+        sync_registers();
+        return program_registers_;
+    }
+    std::uint64_t program_register_hash() const {
+        sync_registers();
+        return fold_lanes(program_lanes_.data());
+    }
     struct DrawRegisters {
         std::array<std::uint32_t, 278> words{};
         // Four lanes each: words below 270, then the TEV colors.
@@ -116,7 +125,10 @@ public:
         std::uint64_t hash(bool batched, bool indirect = true) const;
         bool matches(const DrawRegisters&, bool batched, bool indirect = true) const;
     };
-    const DrawRegisters& draw_registers() const { sync_registers(); return draw_registers_; }
+    const DrawRegisters& draw_registers() const {
+        sync_registers();
+        return draw_registers_;
+    }
 
 private:
     friend class Decoder;
@@ -152,7 +164,8 @@ private:
     std::uint32_t bp_mask_ = 0x00ffffff;
     std::uint64_t palette_generation_ = 0;
     std::uint64_t revision_ = 0;
-    std::uint64_t bp_revision_ = 0, bp_state_revision_ = 0, cp_revision_ = 0, xf_memory_revision_ = 0, xf_register_revision_ = 0;
+    std::uint64_t bp_revision_ = 0, bp_state_revision_ = 0, cp_revision_ = 0, xf_memory_revision_ = 0,
+                  xf_register_revision_ = 0;
     std::uint64_t cp_layout_revision_ = 0, matrix_index_revision_ = 0, xf_post_light_revision_ = 0;
     XfWrite last_xf_memory_write_;
     std::array<TextureExtent, 8> texture_extents_{};

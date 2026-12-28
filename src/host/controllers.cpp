@@ -33,7 +33,8 @@ Gamepad sample(SDL_GameController* controller) {
     Gamepad pad;
     pad.connected = true;
     for (unsigned i = 0; i <= unsigned(Input::dpad_right); ++i)
-        if (SDL_GameControllerGetButton(controller, SDL_GameControllerButton(face_mapped(i)))) pad.buttons |= bit(Input(i));
+        if (SDL_GameControllerGetButton(controller, SDL_GameControllerButton(face_mapped(i))))
+            pad.buttons |= bit(Input(i));
     pad.left_x = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX);
     pad.left_y = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY);
     pad.right_x = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_RIGHTX);
@@ -42,7 +43,8 @@ Gamepad sample(SDL_GameController* controller) {
     pad.right_trigger = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
     // SDL can remap an open controller.
     pad.left_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_LEFTX) && bound(controller, SDL_CONTROLLER_AXIS_LEFTY);
-    pad.right_stick_bound = bound(controller, SDL_CONTROLLER_AXIS_RIGHTX) && bound(controller, SDL_CONTROLLER_AXIS_RIGHTY);
+    pad.right_stick_bound =
+        bound(controller, SDL_CONTROLLER_AXIS_RIGHTX) && bound(controller, SDL_CONTROLLER_AXIS_RIGHTY);
     return pad;
 }
 

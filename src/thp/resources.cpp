@@ -5,9 +5,8 @@
 
 namespace starlet::thp {
 namespace {
-void require(bool ok, const char *why) {
-    if (!ok)
-        throw Error(why);
+void require(bool ok, const char* why) {
+    if (!ok) throw Error(why);
 }
 std::int16_t signed16(const View& bytes, std::size_t at) {
     const auto word = bytes.be16(at);
@@ -108,8 +107,8 @@ sdk::THPAudioInfo read_audio_info(const std::uint8_t* data, std::size_t size) {
             "unsupported THP audio metadata");
     return info;
 }
-std::array<std::uint32_t, 16> read_frame_sizes(const std::uint8_t* data, std::size_t size, const sdk::THPFrameCompInfo &c,
-                                               unsigned tracks) {
+std::array<std::uint32_t, 16> read_frame_sizes(const std::uint8_t* data, std::size_t size,
+                                               const sdk::THPFrameCompInfo& c, unsigned tracks) {
     const View bytes(data, size);
     require(c.numComponents >= 1 && c.numComponents <= 2 && tracks <= 16, "invalid THP frame component metadata");
     bytes.check(0, 8 + std::size_t(c.numComponents) * 4);
@@ -126,7 +125,7 @@ std::array<std::uint32_t, 16> read_frame_sizes(const std::uint8_t* data, std::si
     }
     return sizes;
 }
-unsigned decode_audio(const std::uint8_t* record, std::size_t size, std::int16_t *output, std::size_t capacity,
+unsigned decode_audio(const std::uint8_t* record, std::size_t size, std::int16_t* output, std::size_t capacity,
                       unsigned max_samples, bool planar) {
     const View source(record, size);
     source.check(0, 80);

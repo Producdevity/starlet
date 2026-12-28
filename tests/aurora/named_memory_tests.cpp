@@ -8,7 +8,9 @@
 using namespace aurora::starlet_backend;
 
 namespace {
-void check(bool value, const char* what) { if (!value) throw std::runtime_error(what); }
+void check(bool value, const char* what) {
+    if (!value) throw std::runtime_error(what);
+}
 
 struct List {
     std::vector<std::uint8_t> bytes;
@@ -26,12 +28,14 @@ struct Named {
     void array(unsigned slot, const void* data, std::size_t size) {
         text += "a" + std::to_string(slot) + ":" + number(data) + "+" + std::to_string(size) + " ";
     }
-    void texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips) {
-        text += "t" + std::to_string(map) + ":" + number(data) + " " + std::to_string(width) + "x" + std::to_string(height) +
-                "/" + std::to_string(format) + (mips ? "m " : " ");
+    void texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format,
+                 bool mips) {
+        text += "t" + std::to_string(map) + ":" + number(data) + " " + std::to_string(width) + "x" +
+                std::to_string(height) + "/" + std::to_string(format) + (mips ? "m " : " ");
     }
     void mipmaps(unsigned map, std::uint32_t width, std::uint32_t height, std::uint32_t format) {
-        text += "m" + std::to_string(map) + ":" + std::to_string(width) + "x" + std::to_string(height) + "/" + std::to_string(format) + " ";
+        text += "m" + std::to_string(map) + ":" + std::to_string(width) + "x" + std::to_string(height) + "/" +
+                std::to_string(format) + " ";
     }
     void palette(const void* data, std::size_t size) { text += "p" + number(data) + "+" + std::to_string(size) + " "; }
     static std::string number(const void* data) { return std::to_string(reinterpret_cast<std::uintptr_t>(data)); }
@@ -47,12 +51,21 @@ std::string named(const std::vector<std::uint8_t>& bytes) {
 
 void state_commands_are_walked() {
     List list;
-    list.be(0x08, 1).be(0x50, 1).be(0x1234, 4);      // CP
+    list.be(0x08, 1).be(0x50, 1).be(0x1234, 4);        // CP
     list.be(0x10, 1).be(2, 2).be(0x1040, 2).be(0, 12); // XF, three words
-    list.be(0x61, 1).be(0x28000000, 4);               // BP
-    list.be(0x20, 1).be(0, 4).be(0, 1);               // Indexed XF, NOP
+    list.be(0x61, 1).be(0x28000000, 4);                // BP
+    list.be(0x20, 1).be(0, 4).be(0, 1);                // Indexed XF, NOP
     list.array(0, 4096, 120).array(11, 8192, 64);
-    list.be(GX_AURORA, 1).be(GX_AURORA_LOAD_TEXOBJ, 2).be(3, 1).be(12288, 8).be(64, 4).be(32, 4).be(14, 4).be(1, 4).be(1, 1).be(7, 8);
+    list.be(GX_AURORA, 1)
+        .be(GX_AURORA_LOAD_TEXOBJ, 2)
+        .be(3, 1)
+        .be(12288, 8)
+        .be(64, 4)
+        .be(32, 4)
+        .be(14, 4)
+        .be(1, 4)
+        .be(1, 1)
+        .be(7, 8);
     list.be(GX_AURORA, 1).be(GX_AURORA_LOAD_TLUT, 2).be(1, 1).be(16384, 8).be(2, 4).be(16, 2).be(7, 8);
     check(named(list.bytes) == "a0:4096+120 a11:8192+64 t3:12288 64x32/14m p16384+32 ", "every named range, in order");
 }
@@ -108,7 +121,8 @@ void a_cut_list_is_not_read_past_its_end() {
         check(got == (whole == 0 ? "" : whole == 1 ? "a1:4096+12 " : "a1:4096+12 a2:8192+12 "), "only whole commands");
     }
     for (std::size_t size = 0; size <= 67 && size <= list.bytes.size(); ++size) {
-        check(named({list.bytes.begin(), list.bytes.begin() + static_cast<std::ptrdiff_t>(size)}).empty(), "a cut XF load");
+        check(named({list.bytes.begin(), list.bytes.begin() + static_cast<std::ptrdiff_t>(size)}).empty(),
+              "a cut XF load");
     }
 }
 

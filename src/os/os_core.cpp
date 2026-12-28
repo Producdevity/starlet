@@ -49,13 +49,15 @@ ResetObserver reset_observer = nullptr;
 
 void mask_unprintable(char* text, bool keep_newlines) {
     for (char* c = text; *c; ++c)
-        if (static_cast<unsigned char>(*c) >= 0x7f || (static_cast<unsigned char>(*c) < 0x20 && !(keep_newlines && *c == '\n'))) *c = '?';
+        if (static_cast<unsigned char>(*c) >= 0x7f ||
+            (static_cast<unsigned char>(*c) < 0x20 && !(keep_newlines && *c == '\n')))
+            *c = '?';
 }
 
 using clock = std::chrono::steady_clock;
 const clock::time_point epoch = clock::now();
 constexpr std::int64_t ticks_per_second = 162000000 / 4;
-constexpr std::int64_t unix_time_2000 = 946684800;  // The console counts from 2000-01-01.
+constexpr std::int64_t unix_time_2000 = 946684800; // The console counts from 2000-01-01.
 
 std::int64_t to_ticks(clock::duration elapsed) {
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
@@ -93,11 +95,13 @@ public:
     }
     void cancel_tag(u32 tag) {
         std::lock_guard<std::mutex> lock(mutex_);
-        alarms_.erase(std::remove_if(alarms_.begin(), alarms_.end(), [&](OSAlarm* a) {
-            if (a->tag != tag) return false;
-            a->handler = nullptr;
-            return true;
-        }), alarms_.end());
+        alarms_.erase(std::remove_if(alarms_.begin(), alarms_.end(),
+                                     [&](OSAlarm* a) {
+                                         if (a->tag != tag) return false;
+                                         a->handler = nullptr;
+                                         return true;
+                                     }),
+                      alarms_.end());
     }
 
 private:
@@ -126,7 +130,8 @@ private:
             const OSTime fired = first->fire;
             if (first->period > 0) {
                 first->fire = fired + first->period;
-                auto at = std::find_if(alarms_.begin(), alarms_.end(), [&](OSAlarm* a) { return a->fire > first->fire; });
+                auto at =
+                    std::find_if(alarms_.begin(), alarms_.end(), [&](OSAlarm* a) { return a->fire > first->fire; });
                 alarms_.insert(at, first);
             }
             if (!handler) continue;
@@ -368,5 +373,4 @@ void OSResetSystem(int reset, u32 code, BOOL doForceMenu) {
 u32 OSGetResetCode() { return 0; }
 BOOL OSGetResetButtonState() { return FALSE; }
 BOOL OSGetResetSwitchState() { return FALSE; }
-
 }

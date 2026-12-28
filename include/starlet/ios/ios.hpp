@@ -15,8 +15,17 @@ namespace starlet::ios {
 // Bits as in the Wii Remote's input reports.
 namespace remote {
 enum : std::uint16_t {
-    kTwo = 0x0001, kOne = 0x0002, kB = 0x0004, kA = 0x0008, kMinus = 0x0010, kHome = 0x0080,
-    kLeft = 0x0100, kRight = 0x0200, kDown = 0x0400, kUp = 0x0800, kPlus = 0x1000,
+    kTwo = 0x0001,
+    kOne = 0x0002,
+    kB = 0x0004,
+    kA = 0x0008,
+    kMinus = 0x0010,
+    kHome = 0x0080,
+    kLeft = 0x0100,
+    kRight = 0x0200,
+    kDown = 0x0400,
+    kUp = 0x0800,
+    kPlus = 0x1000,
 };
 }
 struct Remote {
@@ -54,8 +63,8 @@ struct Config {
     std::string nand;
     Title title;
     disc::DiscImage* disc = nullptr;
-    disc::GameVolume* volume = nullptr;   // the DATA partition
-    int verbosity = 0;                    // 1: every request, 2: and its arguments
+    disc::GameVolume* volume = nullptr; // the DATA partition
+    int verbosity = 0;                  // 1: every request, 2: and its arguments
     bool trace_bluetooth = false;
 };
 

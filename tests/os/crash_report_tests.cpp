@@ -48,7 +48,7 @@ enum class Order { report_only, nested_raise, nested_raise_siginfo, raise_after_
     starlet::os::set_fault_details(details);
     unblock = order == Order::nested_raise || order == Order::nested_raise_siginfo;
     if (order != Order::report_only) {
-        struct sigaction action {};
+        struct sigaction action{};
         if (order == Order::nested_raise_siginfo) {
             action.sa_sigaction = library_action;
             action.sa_flags = SA_SIGINFO;
@@ -140,7 +140,9 @@ template <class Child> std::string run_child(Child child, int& status) {
     return text;
 }
 
-std::string run(Order order, int& status) { return run_child([order] { fault(order); }, status); }
+std::string run(Order order, int& status) {
+    return run_child([order] { fault(order); }, status);
+}
 
 int failures = 0;
 
@@ -153,7 +155,8 @@ void expect(bool condition, const char* what, const std::string& report) {
 }
 
 int main() {
-    for (Order order : {Order::report_only, Order::nested_raise, Order::nested_raise_siginfo, Order::raise_after_return}) {
+    for (Order order :
+         {Order::report_only, Order::nested_raise, Order::nested_raise_siginfo, Order::raise_after_return}) {
         int status = 0;
         const std::string report = run(order, status);
         expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "the process ends with the signal", report);
@@ -176,12 +179,16 @@ int main() {
     for (bool overflowing : {false, true}) {
         int status = 0;
         const std::string report = run_child([overflowing] { fault_guest(overflowing); }, status);
-        expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "a guest thread's fault ends the process with the signal", report);
-        expect(report.find("crash_test: fatal signal 11 at 0x") != std::string::npos, "a guest thread's fault is reported", report);
-        expect(report.find("  on guest thread guest16, OSThread 0x") != std::string::npos, "the report names the guest thread", report);
+        expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV,
+               "a guest thread's fault ends the process with the signal", report);
+        expect(report.find("crash_test: fatal signal 11 at 0x") != std::string::npos,
+               "a guest thread's fault is reported", report);
+        expect(report.find("  on guest thread guest16, OSThread 0x") != std::string::npos,
+               "the report names the guest thread", report);
         const auto pc = report.find("  pc ");
         const char* function = overflowing ? "8overflow" : "14fault_on_guest";
-        expect(pc != std::string::npos && report.find(function, pc) < report.find('\n', pc), "pc names the guest's function", report);
+        expect(pc != std::string::npos && report.find(function, pc) < report.find('\n', pc),
+               "pc names the guest's function", report);
         expect(report.find("  at ") != std::string::npos, "a backtrace on the guest stack", report);
     }
 #if defined(__aarch64__)
@@ -189,10 +196,14 @@ int main() {
         int status = 0;
         const std::string report = run_child([] { abort_in_async_handler(); }, status);
         if (report.find("asynchronous interrupts stay off") == std::string::npos) {
-            expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "an abort in an asynchronous interrupt ends the process", report);
-            expect(report.find("crash_test: fatal signal 6 sent by process ") != std::string::npos, "the abort is reported", report);
-            expect(report.find("raised again") == std::string::npos, "the interrupt's signal frame is not taken for a fault", report);
-            expect(report.find("guest16, OSThread 0x") != std::string::npos && report.find(", in an interrupt handler") != std::string::npos,
+            expect(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT,
+                   "an abort in an asynchronous interrupt ends the process", report);
+            expect(report.find("crash_test: fatal signal 6 sent by process ") != std::string::npos,
+                   "the abort is reported", report);
+            expect(report.find("raised again") == std::string::npos,
+                   "the interrupt's signal frame is not taken for a fault", report);
+            expect(report.find("guest16, OSThread 0x") != std::string::npos &&
+                       report.find(", in an interrupt handler") != std::string::npos,
                    "the report names the interrupted thread and the handler", report);
         }
     }

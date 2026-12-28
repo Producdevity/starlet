@@ -36,8 +36,9 @@ extern std::atomic<bool> hold_readbacks, readback_held;
 
 extern "C" {
 starlet::sdk::u32 ARInit(starlet::sdk::u32* stack_index_addr, starlet::sdk::u32 num_entries);
-void ARQPostRequest(starlet::sdk::ARQRequest* task, starlet::sdk::u32 owner, starlet::sdk::u32 type, starlet::sdk::u32 priority,
-                    starlet::sdk::u32 source, starlet::sdk::u32 dest, starlet::sdk::u32 length, starlet::sdk::ARQCallback callback);
+void ARQPostRequest(starlet::sdk::ARQRequest* task, starlet::sdk::u32 owner, starlet::sdk::u32 type,
+                    starlet::sdk::u32 priority, starlet::sdk::u32 source, starlet::sdk::u32 dest,
+                    starlet::sdk::u32 length, starlet::sdk::ARQCallback callback);
 }
 
 using namespace starlet;
@@ -80,7 +81,10 @@ void copy_to(std::uint8_t* destination) {
 // The fake's readback pattern.
 std::array<std::uint8_t, copy_bytes> stored() {
     gx::TextureCopy p;
-    p.width = 16; p.height = 8; p.format = 6; p.stride = 256;
+    p.width = 16;
+    p.height = 8;
+    p.format = 6;
+    p.stride = 256;
     std::vector<std::uint8_t> pixels(16 * 8 * 4);
     for (std::size_t i = 0; i < pixels.size(); ++i) pixels[i] = std::uint8_t(i % 251);
     alignas(32) std::array<std::uint8_t, copy_bytes> out{};
@@ -107,7 +111,10 @@ std::atomic<unsigned> game_allocations{0};
 os::GameHeap gone_heap() {
     os::GameHeap heap;
     heap.ready = [] { return heap_gone.load(); };
-    heap.allocate = [](std::size_t size) -> void* { ++game_allocations; return std::malloc(size ? size : 1); };
+    heap.allocate = [](std::size_t size) -> void* {
+        ++game_allocations;
+        return std::malloc(size ? size : 1);
+    };
     heap.release = [](void* pointer) { std::free(pointer); };
     return heap;
 }
@@ -141,7 +148,8 @@ int guest_main() {
     require(all(x, copy_bytes, 0x5a) && stats().dma_overwritten == 1 && !renderer->resident_in(x, copy_bytes),
             "a DMA writing over a resident copy drops it");
     aram_dma(ARQ_TYPE_MRAM_TO_ARAM, physical(x), 0x300000, copy_bytes);
-    require(stats().materialized == 1 && all(aram + 0x300000, copy_bytes, 0x5a), "the dropped copy is never materialized");
+    require(stats().materialized == 1 && all(aram + 0x300000, copy_bytes, 0x5a),
+            "the dropped copy is never materialized");
 
     copy_to(x);
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(x + 256), 64);
@@ -187,8 +195,12 @@ int guest_main() {
     std::atomic<bool> finished{false}, timed_out{false};
     std::thread watchdog([&finished, &timed_out] {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!finished && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!finished) { timed_out = true; fake::hold_readbacks = false; }
+        while (!finished && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!finished) {
+            timed_out = true;
+            fake::hold_readbacks = false;
+        }
     });
     constexpr int rounds = 100000;
     const auto start = std::chrono::steady_clock::now();
@@ -216,13 +228,15 @@ int guest_main() {
         while (!fake::readback_held) std::this_thread::yield();
         os::raise_interrupt([&handled] { handled = true; });
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!handled && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!handled && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         handled_while_waiting = handled.load();
         fake::hold_readbacks = false;
     });
     os::before_dma_read(z, copy_bytes);
     raiser.join();
-    require(handled_while_waiting, "an interrupt raised while a guest thread waits for the GPU thread runs during the wait");
+    require(handled_while_waiting,
+            "an interrupt raised while a guest thread waits for the GPU thread runs during the wait");
 
     // The GPU thread is held in a read while the game copies to w and v and frees both; v gets a new copy afterwards.
     auto* w = arena + (4u << 20);
@@ -256,7 +270,8 @@ int guest_main() {
     heap_gone = true;
     aram_dma(ARAM_DIR_ARAM_TO_MRAM, 0x200000, physical(z), copy_bytes);
     heap_gone = false;
-    require(game_allocations == 0 && stats().dma_overwritten == overwritten + 1 && !renderer->resident_in(z, copy_bytes),
+    require(game_allocations == 0 && stats().dma_overwritten == overwritten + 1 &&
+                !renderer->resident_in(z, copy_bytes),
             "a transfer over a resident copy allocates nothing from the game's heap");
     require(gx_fifo::gpu_failure()[0] == 0, "no command stream failure");
     return 0;
@@ -284,7 +299,8 @@ void make_disc() {
                 mkdir((disc_root + "/files").c_str(), 0755) == 0,
             "temporary disc folder");
     const auto fst = one_file_table();
-    std::ofstream(disc_root + "/sys/fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
+    std::ofstream(disc_root + "/sys/fst.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
     std::vector<char> boot(0x440, 0);
     std::memcpy(boot.data(), "GTST01", 6);
     std::ofstream(disc_root + "/sys/boot.bin", std::ios::binary).write(boot.data(), std::streamsize(boot.size()));

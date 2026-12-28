@@ -61,7 +61,7 @@ struct CARDFileInfo {
 struct CARDStat {
     char fileName[CARD_FILENAME_MAX];
     u32 length;
-    u32 time;  // Seconds since 2000-01-01, local time.
+    u32 time; // Seconds since 2000-01-01, local time.
     u8 gameName[4];
     u8 company[2];
     u8 bannerFormat;
@@ -82,9 +82,13 @@ inline void CARDSetBannerFormat(CARDStat* s, u8 f) { s->bannerFormat = u8((s->ba
 inline u8 CARDGetIconAnim(const CARDStat* s) { return u8(s->bannerFormat & 4); }
 inline void CARDSetIconAnim(CARDStat* s, u8 f) { s->bannerFormat = u8((s->bannerFormat & ~4) | f); }
 inline u16 CARDGetIconFormat(const CARDStat* s, int n) { return u16((s->iconFormat >> (2 * n)) & 3); }
-inline void CARDSetIconFormat(CARDStat* s, int n, u16 f) { s->iconFormat = u16((s->iconFormat & ~(3 << (2 * n))) | (f << (2 * n))); }
+inline void CARDSetIconFormat(CARDStat* s, int n, u16 f) {
+    s->iconFormat = u16((s->iconFormat & ~(3 << (2 * n))) | (f << (2 * n)));
+}
 inline u16 CARDGetIconSpeed(const CARDStat* s, int n) { return u16((s->iconSpeed >> (2 * n)) & 3); }
-inline void CARDSetIconSpeed(CARDStat* s, int n, u16 f) { s->iconSpeed = u16((s->iconSpeed & ~(3 << (2 * n))) | (f << (2 * n))); }
+inline void CARDSetIconSpeed(CARDStat* s, int n, u16 f) {
+    s->iconSpeed = u16((s->iconSpeed & ~(3 << (2 * n))) | (f << (2 * n)));
+}
 inline void CARDSetIconAddress(CARDStat* s, u32 a) { s->iconAddr = a; }
 inline void CARDSetCommentAddress(CARDStat* s, u32 a) { s->commentAddr = a; }
 inline u32 CARDGetCommentAddress(const CARDStat* s) { return s->commentAddr; }
@@ -101,14 +105,16 @@ starlet::sdk::s32 CARDMountAsync(starlet::sdk::s32 chan, void* workArea, starlet
                                  starlet::sdk::CARDCallback attachCallback);
 starlet::sdk::s32 CARDMount(starlet::sdk::s32 chan, void* workArea, starlet::sdk::CARDCallback detachCallback);
 starlet::sdk::s32 CARDUnmount(starlet::sdk::s32 chan);
-starlet::sdk::s32 CARDCheckExAsync(starlet::sdk::s32 chan, starlet::sdk::s32* xferBytes, starlet::sdk::CARDCallback callback);
+starlet::sdk::s32 CARDCheckExAsync(starlet::sdk::s32 chan, starlet::sdk::s32* xferBytes,
+                                   starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDCheckAsync(starlet::sdk::s32 chan, starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDCheck(starlet::sdk::s32 chan);
 starlet::sdk::s32 CARDFormatAsync(starlet::sdk::s32 chan, starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDFormat(starlet::sdk::s32 chan);
 // CARD_RESULT_BUSY while a request runs, then its result.
 starlet::sdk::s32 CARDGetResultCode(starlet::sdk::s32 chan);
-starlet::sdk::s32 CARDFreeBlocks(starlet::sdk::s32 chan, starlet::sdk::s32* byteNotUsed, starlet::sdk::s32* filesNotUsed);
+starlet::sdk::s32 CARDFreeBlocks(starlet::sdk::s32 chan, starlet::sdk::s32* byteNotUsed,
+                                 starlet::sdk::s32* filesNotUsed);
 starlet::sdk::s32 CARDGetSerialNo(starlet::sdk::s32 chan, starlet::sdk::u64* serialNo);
 starlet::sdk::s32 CARDGetSectorSize(starlet::sdk::s32 chan, starlet::sdk::u32* size);
 starlet::sdk::s32 CARDOpen(starlet::sdk::s32 chan, const char* fileName, starlet::sdk::CARDFileInfo* fileInfo);
@@ -116,13 +122,16 @@ starlet::sdk::s32 CARDFastOpen(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo,
 starlet::sdk::s32 CARDClose(starlet::sdk::CARDFileInfo* fileInfo);
 starlet::sdk::s32 CARDCreateAsync(starlet::sdk::s32 chan, const char* fileName, starlet::sdk::u32 size,
                                   starlet::sdk::CARDFileInfo* fileInfo, starlet::sdk::CARDCallback callback);
-starlet::sdk::s32 CARDCreate(starlet::sdk::s32 chan, const char* fileName, starlet::sdk::u32 size, starlet::sdk::CARDFileInfo* fileInfo);
-starlet::sdk::s32 CARDReadAsync(starlet::sdk::CARDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length, starlet::sdk::s32 offset,
-                                starlet::sdk::CARDCallback callback);
-starlet::sdk::s32 CARDRead(starlet::sdk::CARDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length, starlet::sdk::s32 offset);
+starlet::sdk::s32 CARDCreate(starlet::sdk::s32 chan, const char* fileName, starlet::sdk::u32 size,
+                             starlet::sdk::CARDFileInfo* fileInfo);
+starlet::sdk::s32 CARDReadAsync(starlet::sdk::CARDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length,
+                                starlet::sdk::s32 offset, starlet::sdk::CARDCallback callback);
+starlet::sdk::s32 CARDRead(starlet::sdk::CARDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length,
+                           starlet::sdk::s32 offset);
 starlet::sdk::s32 CARDWriteAsync(starlet::sdk::CARDFileInfo* fileInfo, const void* addr, starlet::sdk::s32 length,
                                  starlet::sdk::s32 offset, starlet::sdk::CARDCallback callback);
-starlet::sdk::s32 CARDWrite(starlet::sdk::CARDFileInfo* fileInfo, const void* addr, starlet::sdk::s32 length, starlet::sdk::s32 offset);
+starlet::sdk::s32 CARDWrite(starlet::sdk::CARDFileInfo* fileInfo, const void* addr, starlet::sdk::s32 length,
+                            starlet::sdk::s32 offset);
 starlet::sdk::s32 CARDGetStatus(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo, starlet::sdk::CARDStat* stat);
 starlet::sdk::s32 CARDSetStatusAsync(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo, starlet::sdk::CARDStat* stat,
                                      starlet::sdk::CARDCallback callback);
@@ -133,9 +142,11 @@ starlet::sdk::s32 CARDSetAttributesAsync(starlet::sdk::s32 chan, starlet::sdk::s
 starlet::sdk::s32 CARDSetAttributes(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo, starlet::sdk::u8 attr);
 starlet::sdk::s32 CARDDeleteAsync(starlet::sdk::s32 chan, const char* fileName, starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDDelete(starlet::sdk::s32 chan, const char* fileName);
-starlet::sdk::s32 CARDFastDeleteAsync(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo, starlet::sdk::CARDCallback callback);
+starlet::sdk::s32 CARDFastDeleteAsync(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo,
+                                      starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDFastDelete(starlet::sdk::s32 chan, starlet::sdk::s32 fileNo);
-starlet::sdk::s32 CARDRenameAsync(starlet::sdk::s32 chan, const char* oldName, const char* newName, starlet::sdk::CARDCallback callback);
+starlet::sdk::s32 CARDRenameAsync(starlet::sdk::s32 chan, const char* oldName, const char* newName,
+                                  starlet::sdk::CARDCallback callback);
 starlet::sdk::s32 CARDRename(starlet::sdk::s32 chan, const char* oldName, const char* newName);
 }
 #endif

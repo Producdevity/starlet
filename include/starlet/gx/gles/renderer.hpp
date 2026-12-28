@@ -33,7 +33,8 @@ struct GlesLimits {
 struct GlesStats {
     std::uint64_t draws = 0, submissions = 0, shader_compiles = 0, texture_uploads = 0;
     std::size_t texture_bytes = 0;
-    std::uint64_t display_copies = 0, texture_copies = 0, presentations = 0, format_conversions = 0, late_depth_snapshots = 0, blooms = 0;
+    std::uint64_t display_copies = 0, texture_copies = 0, presentations = 0, format_conversions = 0,
+                  late_depth_snapshots = 0, blooms = 0;
     // live_peeks and peek_waits wait for queued GL work. region_misses: peeks outside a snapshot's read-back region.
     std::uint64_t peeks = 0, live_peeks = 0, peek_waits = 0, refused_snapshots = 0, region_misses = 0;
     std::uint64_t invalidations = 0;
@@ -54,8 +55,13 @@ struct GlesStats {
 // Requires a current GLES 3.1 context owned by the constructing thread, kept alive through destruction. The frontend
 // owns the window, events and swap. After a failure during GL work only stats and destruction remain available,
 // because driver state cannot be rolled back. Validation failures before it are recoverable.
-class GlesRenderer : public GpuCompletionBackend, public EfbClearBackend, public DisplayCopyBackend, public TextureCopyBackend, public EfbPeekBackend,
-                     public EfbBloomBackend, public EfbAlphaFillBackend {
+class GlesRenderer : public GpuCompletionBackend,
+                     public EfbClearBackend,
+                     public DisplayCopyBackend,
+                     public TextureCopyBackend,
+                     public EfbPeekBackend,
+                     public EfbBloomBackend,
+                     public EfbAlphaFillBackend {
 public:
     explicit GlesRenderer(GlesLimits = {});
     ~GlesRenderer();
@@ -138,7 +144,8 @@ public:
     // write-backs into it land; nothing is read back. Without an EFB clear nothing is rendered: resident copies of the
     // range are dropped and lookups read memory. With one, the copy is kept resident too. Without the direct path, a
     // plain copy.
-    void copy_texture_known(const TextureCopy&, std::uint8_t*, std::size_t, std::uint32_t token, const std::uint8_t* contents);
+    void copy_texture_known(const TextureCopy&, std::uint8_t*, std::size_t, std::uint32_t token,
+                            const std::uint8_t* contents);
     void release_resident(std::uint32_t token, std::size_t bytes) override;
     // Direct path, owner thread, after the GX commands that precede a host transfer (starlet::os::before_dma_read and
     // before_dma_write). Before a read, resident copies with bytes in the range are materialized, waiting for the GL
@@ -183,6 +190,7 @@ public:
     // Owner thread. Starts the direct path if no draw has yet.
     GlesProgramBuilderStats program_builder();
     void build_programs_in_background();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

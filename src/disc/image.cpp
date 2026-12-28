@@ -51,7 +51,7 @@ bool ends_with_lower(const std::string& text, const char* suffix) {
 int open_file(const std::string& path, std::uint64_t& size) {
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) throw DiscError("cannot open " + path + ": " + std::strerror(errno));
-    struct stat info {};
+    struct stat info{};
     if (::fstat(fd, &info) || !S_ISREG(info.st_mode)) {
         ::close(fd);
         throw DiscError(path + " is not a file");
@@ -126,8 +126,13 @@ void JunkGenerator::generate(std::uint8_t* output, std::size_t bytes) {
 }
 
 struct WiaImage::State {
-    struct Group { std::uint32_t offset4 = 0, size = 0, packed = 0; };
-    struct Raw { std::uint64_t offset = 0, size = 0; std::uint32_t group = 0, groups = 0; };
+    struct Group {
+        std::uint32_t offset4 = 0, size = 0, packed = 0;
+    };
+    struct Raw {
+        std::uint64_t offset = 0, size = 0;
+        std::uint32_t group = 0, groups = 0;
+    };
 
     int fd = -1;
     std::uint64_t file_size = 0, disc_size = 0;
@@ -153,7 +158,8 @@ struct WiaImage::State {
         read_at(fd, offset, output, size);
     }
 
-    std::size_t decompress(const std::uint8_t* data, std::size_t size, std::size_t limit, std::vector<std::uint8_t>& output) {
+    std::size_t decompress(const std::uint8_t* data, std::size_t size, std::size_t limit,
+                           std::vector<std::uint8_t>& output) {
         if (ZSTD_isError(ZSTD_DCtx_reset(zstd, ZSTD_reset_session_only))) throw DiscError("Zstandard reset failed");
         // A frame that fills the limit exactly needs one spare byte to finish.
         const auto capacity = limit + 1;
@@ -190,7 +196,8 @@ struct WiaImage::State {
         if (stored > expected * 2 + 0x1000) throw DiscError("disc image table is damaged");
         std::vector<std::uint8_t> bytes(stored), decoded;
         read_file(offset, bytes.data(), bytes.size());
-        if (decompress(bytes.data(), bytes.size(), expected, decoded) != expected) throw DiscError("disc image table is truncated");
+        if (decompress(bytes.data(), bytes.size(), expected, decoded) != expected)
+            throw DiscError("disc image table is truncated");
         decoded.resize(expected);
         return decoded;
     }
@@ -204,7 +211,8 @@ struct WiaImage::State {
         const bool compressed = compression != compression_none && (!rvz || entry.size >> 31);
         const std::size_t stored = rvz ? entry.size & 0x7fffffff : entry.size;
         const std::size_t lists = partition ? std::max<std::size_t>(chunk_size / hash_block, 1) : 0;
-        const std::size_t bound = std::max<std::size_t>(expected, entry.packed) * 2 + lists * max_exception_list + 0x10000;
+        const std::size_t bound =
+            std::max<std::size_t>(expected, entry.packed) * 2 + lists * max_exception_list + 0x10000;
         cached_index = ~0u;
         cached.resize(expected);
         if (!stored) {
@@ -265,17 +273,19 @@ struct WiaImage::State {
             if (offset < header.size()) {
                 const auto take = std::min<std::size_t>(size, header.size() - offset);
                 std::memcpy(output, header.data() + offset, take);
-                offset += take; output += take; size -= take;
+                offset += take;
+                output += take;
+                size -= take;
                 continue;
             }
-            const auto found = std::find_if(raw.begin(), raw.end(), [&](const Raw& r) {
-                return offset >= r.offset && offset - r.offset < r.size;
-            });
+            const auto found = std::find_if(
+                raw.begin(), raw.end(), [&](const Raw& r) { return offset >= r.offset && offset - r.offset < r.size; });
             if (found == raw.end()) {
                 for (const auto& p : partitions)
                     for (const auto& d : p.data)
                         if (offset >= d.first_sector * sector && offset - d.first_sector * sector < d.sectors * sector)
-                            throw DiscError("disc offset " + hex(offset) + " holds Wii partition data; read it by partition");
+                            throw DiscError("disc offset " + hex(offset) +
+                                            " holds Wii partition data; read it by partition");
                 throw DiscError("the disc image does not store disc offset " + hex(offset));
             }
             const auto relative = offset - found->offset;
@@ -283,23 +293,28 @@ struct WiaImage::State {
             if (index >= found->groups) throw DiscError("disc image raw data group is missing");
             const auto start = index * chunk_size;
             const auto expected = static_cast<std::size_t>(std::min<std::uint64_t>(chunk_size, found->size - start));
-            const auto& data = group(found->group + static_cast<std::uint32_t>(index), false, found->offset + start, expected);
+            const auto& data =
+                group(found->group + static_cast<std::uint32_t>(index), false, found->offset + start, expected);
             const auto within = static_cast<std::size_t>(relative - start);
             const auto take = std::min<std::size_t>(size, expected - within);
             std::memcpy(output, data.data() + within, take);
-            offset += take; output += take; size -= take;
+            offset += take;
+            output += take;
+            size -= take;
         }
     }
 
     std::uint64_t partition_size(std::size_t partition) const {
-        if (partition >= partitions.size()) throw DiscError("no partition " + std::to_string(partition) + " in the disc image");
+        if (partition >= partitions.size())
+            throw DiscError("no partition " + std::to_string(partition) + " in the disc image");
         const auto& p = partitions[partition];
         return (std::uint64_t{p.data[0].sectors} + p.data[1].sectors) * sector_data;
     }
 
     void read_partition(std::size_t partition, std::uint64_t offset, std::uint8_t* output, std::size_t size) {
         const auto total = partition_size(partition);
-        if (offset > total || size > total - offset) throw DiscError("read past the end of the partition data at " + hex(offset));
+        if (offset > total || size > total - offset)
+            throw DiscError("read past the end of the partition data at " + hex(offset));
         const auto& p = partitions[partition];
         const auto sectors_per_group = std::max<std::uint64_t>(chunk_size / sector, 1);
         while (size) {
@@ -325,7 +340,9 @@ struct WiaImage::State {
             const auto within = static_cast<std::size_t>(offset - start);
             const auto take = std::min<std::size_t>(size, bytes.size() - within);
             std::memcpy(output, bytes.data() + within, take);
-            offset += take; output += take; size -= take;
+            offset += take;
+            output += take;
+            size -= take;
         }
     }
 
@@ -365,8 +382,8 @@ WiaImage::WiaImage(const std::string& path) : state_(std::make_unique<State>()) 
     if (be32(head + 8) > 0x01000000) throw DiscError("disc image needs a newer reader");
     const auto disc_struct = be32(head + 0x0c);
     s.disc_size = be64(head + 0x24);
-    if (disc_struct < 0xdc || disc_struct > 0x1000 || be64(head + 0x2c) != s.file_size || s.disc_size < s.header.size() ||
-        s.disc_size > max_disc)
+    if (disc_struct < 0xdc || disc_struct > 0x1000 || be64(head + 0x2c) != s.file_size ||
+        s.disc_size < s.header.size() || s.disc_size > max_disc)
         throw DiscError("disc image size fields are inconsistent (incomplete copy?)");
     std::vector<std::uint8_t> disc(disc_struct);
     s.read_file(0x48, disc.data(), disc.size());
@@ -379,8 +396,10 @@ WiaImage::WiaImage(const std::string& path) : state_(std::make_unique<State>()) 
     if (s.compression != compression_none && s.compression != compression_zstd)
         throw DiscError("the disc image uses " + compression_name(s.compression) +
                         " compression; convert it with Dolphin to RVZ with Zstandard or no compression");
-    if (s.compression == compression_zstd && !(s.zstd = ZSTD_createDCtx())) throw DiscError("cannot allocate the Zstandard decoder");
-    const bool small = s.rvz && s.chunk_size >= sector && s.chunk_size < hash_block && !(s.chunk_size & (s.chunk_size - 1));
+    if (s.compression == compression_zstd && !(s.zstd = ZSTD_createDCtx()))
+        throw DiscError("cannot allocate the Zstandard decoder");
+    const bool small =
+        s.rvz && s.chunk_size >= sector && s.chunk_size < hash_block && !(s.chunk_size & (s.chunk_size - 1));
     if (!small && (!s.chunk_size || s.chunk_size % hash_block || s.chunk_size > max_chunk))
         throw DiscError("disc image chunk size " + hex(s.chunk_size) + " is not supported");
     std::memcpy(s.header.data(), disc.data() + 0x10, s.header.size());
@@ -389,21 +408,24 @@ WiaImage::WiaImage(const std::string& path) : state_(std::make_unique<State>()) 
     if ((!s.wii && part_count) || part_count > 16 || part_size > 0x100) throw DiscError("damaged partition table");
     const auto raw_count = be32(disc.data() + 0xb4), group_count = be32(disc.data() + 0xc4);
     if (!raw_count || raw_count > 0x10000) throw DiscError("damaged raw data table");
-    if (group_count > s.disc_size / s.chunk_size + raw_count + 2 * part_count + 1) throw DiscError("damaged group table");
+    if (group_count > s.disc_size / s.chunk_size + raw_count + 2 * part_count + 1)
+        throw DiscError("damaged group table");
 
     if (part_count) {
         std::vector<std::uint8_t> parts(std::size_t{part_count} * part_size);
         s.read_file(be64(disc.data() + 0x98), parts.data(), parts.size());
-        if (!digest_matches(parts.data(), parts.size(), disc.data() + 0xa0)) throw DiscError("partition table is damaged");
+        if (!digest_matches(parts.data(), parts.size(), disc.data() + 0xa0))
+            throw DiscError("partition table is damaged");
         for (std::uint32_t i = 0; i < part_count; ++i) {
             std::uint8_t entry[0x30] = {};
-            std::memcpy(entry, parts.data() + std::size_t{i} * part_size, std::min<std::size_t>(part_size, sizeof entry));
+            std::memcpy(entry, parts.data() + std::size_t{i} * part_size,
+                        std::min<std::size_t>(part_size, sizeof entry));
             WiaPartition partition;
             for (unsigned d = 0; d < 2; ++d) {
                 const auto* p = entry + 0x10 + d * 0x10;
                 const WiaPartitionData data{be32(p), be32(p + 4), be32(p + 8), be32(p + 12)};
-                if ((std::uint64_t{data.first_sector} + data.sectors) * sector > s.disc_size || data.group > group_count ||
-                    data.groups > group_count - data.group)
+                if ((std::uint64_t{data.first_sector} + data.sectors) * sector > s.disc_size ||
+                    data.group > group_count || data.groups > group_count - data.group)
                     throw DiscError("partition table is damaged");
                 partition.data[d] = data;
             }
@@ -428,7 +450,8 @@ WiaImage::WiaImage(const std::string& path) : state_(std::make_unique<State>()) 
     }
 
     const std::size_t group_bytes = s.rvz ? 12 : 8;
-    const auto groups = s.table(be64(disc.data() + 0xc8), be32(disc.data() + 0xd0), std::size_t{group_count} * group_bytes);
+    const auto groups =
+        s.table(be64(disc.data() + 0xc8), be32(disc.data() + 0xd0), std::size_t{group_count} * group_bytes);
     s.groups.reserve(group_count);
     for (std::uint32_t i = 0; i < group_count; ++i) {
         const auto* p = groups.data() + std::size_t{i} * group_bytes;
@@ -487,7 +510,8 @@ GameVolume::GameVolume(DiscImage& image) : image_(image) {
     if (be32(header + 0x18) != wii_magic) throw DiscError("not a GameCube or Wii disc image");
     auto* wia = dynamic_cast<WiaImage*>(&image);
     if (!wia || !wia->wii())
-        throw DiscError("this Wii disc image is a plain copy, which keeps the game encrypted; convert it to RVZ with Dolphin");
+        throw DiscError(
+            "this Wii disc image is a plain copy, which keeps the game encrypted; convert it to RVZ with Dolphin");
     partition_ = wia->data_partition();
     wia_ = wia;
 }

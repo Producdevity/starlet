@@ -6,7 +6,7 @@
 namespace starlet::dvd {
 
 struct Disc {
-    std::string sys;                  // the folder of boot.bin and fst.bin
+    std::string sys; // the folder of boot.bin and fst.bin
     // Searched in order for each FST path. A later disc usually lists its own files first, then the first disc's.
     std::vector<std::string> roots;
 };

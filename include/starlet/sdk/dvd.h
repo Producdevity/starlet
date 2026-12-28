@@ -81,7 +81,8 @@ starlet::sdk::BOOL DVDCloseDir(starlet::sdk::DVDDir* dir);
 starlet::sdk::BOOL DVDChangeDir(char* dirName);
 starlet::sdk::BOOL DVDGetCurrentDir(char* path, starlet::sdk::u32 maxLength);
 starlet::sdk::BOOL DVDReadAsyncPrio(starlet::sdk::DVDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length,
-                                    starlet::sdk::s32 offset, starlet::sdk::DVDCallback callback, starlet::sdk::s32 prio);
+                                    starlet::sdk::s32 offset, starlet::sdk::DVDCallback callback,
+                                    starlet::sdk::s32 prio);
 starlet::sdk::s32 DVDReadPrio(starlet::sdk::DVDFileInfo* fileInfo, void* addr, starlet::sdk::s32 length,
                               starlet::sdk::s32 offset, starlet::sdk::s32 prio);
 starlet::sdk::s32 DVDGetCommandBlockStatus(const starlet::sdk::DVDCommandBlock* block);

@@ -50,7 +50,8 @@ void note_write(const void* pointer, std::size_t size);
 const void* texture_data(const void* data, std::size_t size);
 // Game thread, as the command that names the memory is written. use_texture takes the pointer texture_data returned.
 void use_array(unsigned slot, const void* data, std::size_t size);
-void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format, bool mips);
+void use_texture(unsigned map, const void* data, std::uint32_t width, std::uint32_t height, std::uint32_t format,
+                 bool mips);
 void use_palette(const void* data, std::size_t size);
 void use_copy_destination(const void* data);
 void drop_copy_destination(const void* data);
@@ -76,19 +77,19 @@ enum { AURORA_STARLET_OPTION_TOGGLE = 0, AURORA_STARLET_OPTION_CHOICE = 1 };
 // One row of the overlay menu. Strings are copied. The first option of a page creates it; add a page's options
 // together, before the first presented frame. key and page_key use a-z, 0-9, _ and -, at most 32 characters.
 typedef struct aurora_starlet_option {
-  const char* page_key;
-  const char* page_label;
-  int type;
-  const char* key;
-  const char* label;
-  const char* help;
-  int default_value; // 0 or 1, or a choice's index; a saved value replaces it
-  const char* const* choices;
-  unsigned choice_count;
-  // Runs when the option registers and on every change, on the GL thread or the main thread, with the overlay locked.
-  // Return 0 to accept the value.
-  int (*on_change)(int value, void* user);
-  void* user;
+    const char* page_key;
+    const char* page_label;
+    int type;
+    const char* key;
+    const char* label;
+    const char* help;
+    int default_value; // 0 or 1, or a choice's index; a saved value replaces it
+    const char* const* choices;
+    unsigned choice_count;
+    // Runs when the option registers and on every change, on the GL thread or the main thread, with the overlay locked.
+    // Return 0 to accept the value.
+    int (*on_change)(int value, void* user);
+    void* user;
 } aurora_starlet_option;
 // Any thread. False when the overlay is not built in.
 int aurora_starlet_overlay_option(const aurora_starlet_option* option);

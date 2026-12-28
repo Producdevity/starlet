@@ -17,23 +17,21 @@ std::array<std::uint8_t, 4> rgb(int y, int u_twice, int v_twice) {
              byte(std::max(0, 1164 * l + 2017 * u + 1000) / 2000), 255}};
 }
 } // namespace
-std::size_t display_copy_bytes(const DisplayCopy &p) {
+std::size_t display_copy_bytes(const DisplayCopy& p) {
     const int efb_width = EfbLayout::width, efb_height = p.efb.height;
     if (!p.efb.valid() || p.x < 0 || p.y < 0 || p.width <= 0 || p.height <= 0 || p.x > efb_width || p.y > efb_height ||
         p.width > efb_width - p.x || p.height > efb_height - p.y || (p.x & 1) || (p.width & 1) ||
         p.stride < std::size_t(p.width) * 2 || p.stride > 2048 || (p.stride & 31) || p.filter[0] > 126 ||
         p.filter[1] > 189 || p.filter[2] > 126)
         throw std::invalid_argument("invalid native display-copy geometry/filter");
-    if ((!p.clamp_top && !p.y && p.filter[0]) ||
-        (!p.clamp_bottom && p.y + p.height == efb_height && p.filter[2]))
+    if ((!p.clamp_top && !p.y && p.filter[0]) || (!p.clamp_bottom && p.y + p.height == efb_height && p.filter[2]))
         throw std::runtime_error("display filter samples outside EFB without clamp");
     return (std::size_t(p.height) - 1) * p.stride + std::size_t(p.width) * 2;
 }
-DisplayCopy plan_display_copy(const State &state, DisplayCopyRegisters r, bool clear) {
-    if ((r.source >> 24) != 0x49 || (r.size >> 24) != 0x4a || (r.stride >> 24) != 0x4d ||
-        (r.source & 0x00f00000) || (r.size & 0x00f00000) || (r.stride & 0x00fffc00) || (r.command & ~3u) ||
-        state.bp(0x4e) != 256 || (state.bp(0) & (1u << 9)) || (state.bp(0x43) & 7) > 1 ||
-        (state.bp(0x43) & 0x38))
+DisplayCopy plan_display_copy(const State& state, DisplayCopyRegisters r, bool clear) {
+    if ((r.source >> 24) != 0x49 || (r.size >> 24) != 0x4a || (r.stride >> 24) != 0x4d || (r.source & 0x00f00000) ||
+        (r.size & 0x00f00000) || (r.stride & 0x00fffc00) || (r.command & ~3u) || state.bp(0x4e) != 256 ||
+        (state.bp(0) & (1u << 9)) || (state.bp(0x43) & 7) > 1 || (state.bp(0x43) & 0x38))
         throw std::runtime_error("unsupported native display-copy scale/gamma/field/format");
     DisplayCopy p;
     p.efb = state.efb();
@@ -49,16 +47,16 @@ DisplayCopy plan_display_copy(const State &state, DisplayCopyRegisters r, bool c
     p.filter = {{(a & 63) + ((a >> 6) & 63), ((a >> 12) & 63) + ((a >> 18) & 63) + (b & 63),
                  ((b >> 6) & 63) + ((b >> 12) & 63)}};
     display_copy_bytes(p);
-    if (clear) p.clear = plan_copy_clear(state,{p.x,p.efb.height-p.y-p.height,p.width,p.height});
+    if (clear) p.clear = plan_copy_clear(state, {p.x, p.efb.height - p.y - p.height, p.width, p.height});
     return p;
 }
-void validate_framebuffer(const FramebufferView &f) {
+void validate_framebuffer(const FramebufferView& f) {
     if (!f.bytes.data || !f.width || f.width > EfbLayout::width || (f.width & 1) || !f.height ||
         f.height > EfbLayout::rows || f.stride < std::size_t(f.width) * 2 || f.stride > 2048 || (f.stride & 31) ||
         f.bytes.size < (std::size_t(f.height) - 1) * f.stride + std::size_t(f.width) * 2)
         throw std::invalid_argument("invalid native YUYV framebuffer view");
 }
-std::vector<std::uint8_t> copy_display_reference(const DisplayCopy &p, ByteView rgba) {
+std::vector<std::uint8_t> copy_display_reference(const DisplayCopy& p, ByteView rgba) {
     auto size = display_copy_bytes(p);
     const int efb_width = EfbLayout::width, efb_height = p.efb.height;
     if (!rgba.data || rgba.size != std::size_t(efb_width) * efb_height * 4)
@@ -69,17 +67,13 @@ std::vector<std::uint8_t> copy_display_reference(const DisplayCopy &p, ByteView 
         x = std::clamp(x, p.x, p.x + p.width - 1);
         for (int tap = -1; tap <= 1; ++tap) {
             auto row = y + tap;
-            if (p.clamp_top)
-                row = std::max(row, p.y);
-            if (p.clamp_bottom)
-                row = std::min(row, p.y + p.height - 1);
+            if (p.clamp_top) row = std::max(row, p.y);
+            if (p.clamp_bottom) row = std::min(row, p.y + p.height - 1);
             row = std::clamp(row, 0, efb_height - 1);
             auto at = (std::size_t(efb_height - 1 - row) * efb_width + x) * 4;
-            for (unsigned c = 0; c < 3; ++c)
-                v[c] += rgba.data[at + c] * p.filter[tap + 1];
+            for (unsigned c = 0; c < 3; ++c) v[c] += rgba.data[at + c] * p.filter[tap + 1];
         }
-        for (auto &c : v)
-            c = std::min(255, c / 64);
+        for (auto& c : v) c = std::min(255, c / 64);
         return yuv(v);
     };
     for (int y = 0; y < p.height; ++y)
@@ -94,15 +88,14 @@ std::vector<std::uint8_t> copy_display_reference(const DisplayCopy &p, ByteView 
         }
     return result;
 }
-std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView &f) {
+std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView& f) {
     validate_framebuffer(f);
     std::vector<std::uint8_t> result(std::size_t(f.width) * f.height * 4);
     for (unsigned y = 0; y < f.height; ++y)
         for (unsigned x = 0; x < f.width; ++x) {
-            auto *p = f.bytes.data + y * f.stride + (x / 2) * 4;
-            auto *next = x / 2 + 1 < f.width / 2 ? p + 4 : p;
-            auto c =
-                rgb(p[(x & 1) * 2], (x & 1) ? p[1] + next[1] : 2 * p[1], (x & 1) ? p[3] + next[3] : 2 * p[3]);
+            auto* p = f.bytes.data + y * f.stride + (x / 2) * 4;
+            auto* next = x / 2 + 1 < f.width / 2 ? p + 4 : p;
+            auto c = rgb(p[(x & 1) * 2], (x & 1) ? p[1] + next[1] : 2 * p[1], (x & 1) ? p[3] + next[3] : 2 * p[3]);
             std::copy(c.begin(), c.end(), result.begin() + (std::size_t(y) * f.width + x) * 4);
         }
     return result;

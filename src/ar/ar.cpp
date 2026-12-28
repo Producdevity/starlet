@@ -39,7 +39,8 @@ void transfer(u32 type, u32 main, u32 aram, u32 length) {
     auto* host = static_cast<std::uint8_t*>(hardware_to_native(main, length));
     if (!host) {
         char message[128];
-        std::snprintf(message, sizeof message, "ARAM DMA %s main memory 0x%08x (0x%x bytes, ARAM 0x%x) outside the game's memory",
+        std::snprintf(message, sizeof message,
+                      "ARAM DMA %s main memory 0x%08x (0x%x bytes, ARAM 0x%x) outside the game's memory",
                       type == ARAM_DIR_MRAM_TO_ARAM ? "from" : "to", main, length, aram);
         OSPanic(__FILE__, __LINE__, "%s", message);
     }
@@ -154,5 +155,4 @@ void ARQPostRequest(ARQRequest* task, u32 owner, u32 type, u32 priority, u32 sou
         if (task->callback) task->callback(static_cast<u32>(reinterpret_cast<std::uintptr_t>(task)));
     });
 }
-
 }

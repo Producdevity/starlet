@@ -17,7 +17,9 @@ LinePointResult expand_lines_points(std::uint8_t primitive, const std::uint8_t* 
     LinePointResult result;
     const auto& p = setup.projection;
     const std::size_t stride = format.stride;
-    struct Eye { float x, y, z, w; };
+    struct Eye {
+        float x, y, z, w;
+    };
     const auto eye = [&](std::uint32_t v) {
         Eye e;
         std::memcpy(&e, records + v * stride, 12);

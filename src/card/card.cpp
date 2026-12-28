@@ -17,8 +17,8 @@ namespace starlet::card {
 namespace {
 
 constexpr const char* identity_name = "card.txt";
-constexpr std::size_t segment = 512;  // CARD_SEG_SIZE
-constexpr std::uint32_t read_size = 512;  // CARD_READ_SIZE
+constexpr std::size_t segment = 512;     // CARD_SEG_SIZE
+constexpr std::uint32_t read_size = 512; // CARD_READ_SIZE
 constexpr std::uint32_t comment_size = 64;
 constexpr std::uint8_t attr_public = 0x04;
 constexpr std::uint8_t attr_mask = 0x1C;
@@ -36,7 +36,7 @@ bool make_folders(const std::string& path) {
         if (partial.empty()) continue;
         if (mkdir(partial.c_str(), 0755) != 0 && errno != EEXIST) return false;
     }
-    struct stat info {};
+    struct stat info{};
     return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
@@ -47,7 +47,7 @@ bool read_file(const std::string& path, std::vector<std::uint8_t>& out, int& err
         error = errno;
         return false;
     }
-    struct stat info {};
+    struct stat info{};
     if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
         error = errno ? errno : EINVAL;
         close(fd);
@@ -108,10 +108,10 @@ int replace_file(const std::string& folder, const std::string& name, const std::
         unlink(temporary.c_str());
         return error;
     }
-    unlink((path + ".tmp").c_str());  // Left by v0.4.2 or older.
+    unlink((path + ".tmp").c_str()); // Left by v0.4.2 or older.
     const int dir = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir >= 0) {
-        fsync(dir);  // Makes the rename durable. exFAT refuses it.
+        fsync(dir); // Makes the rename durable. exFAT refuses it.
         close(dir);
     }
     return 0;
@@ -136,7 +136,8 @@ void finish_writes(const std::string& folder, const std::function<void(const std
     while (const dirent* item = readdir(dir)) {
         const std::string name = item->d_name;
         const std::size_t mark = name.rfind(temporary_mark);
-        if (mark != std::string::npos && mark > 0 && mark + std::strlen(temporary_mark) + 8 == name.size()) names.push_back(name);
+        if (mark != std::string::npos && mark > 0 && mark + std::strlen(temporary_mark) + 8 == name.size())
+            names.push_back(name);
     }
     closedir(dir);
     for (const std::string& name : names) {
@@ -171,8 +172,10 @@ std::uint64_t now_os_time() {
     std::tm local{};
     localtime_r(&now, &local);
     // Sub-second ticks give two formats in one second different serials.
-    const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
-                            std::chrono::system_clock::now().time_since_epoch()).count() % 1000000;
+    const auto micros =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count() %
+        1000000;
     return os_time(std::int64_t(now), local.tm_gmtoff) + std::uint64_t(micros) * 40500000u / 1000000u;
 }
 
@@ -180,7 +183,9 @@ std::uint64_t now_os_time() {
 
 Region region_of(char c) {
     switch (c) {
-    case 'J': case 'K': case 'W': return Region::japan;
+    case 'J':
+    case 'K':
+    case 'W': return Region::japan;
     case 'E': return Region::usa;
     default: return Region::europe;
     }
@@ -274,7 +279,8 @@ Result Folder::load_files(std::vector<Stored>& out) {
             report("skipping " + full + ": not a GCI file (directory entry and its blocks)");
             continue;
         }
-        const auto twin = std::find_if(out.begin(), out.end(), [&](const Stored& s) { return s.file.entry.same_file(file->entry); });
+        const auto twin =
+            std::find_if(out.begin(), out.end(), [&](const Stored& s) { return s.file.entry.same_file(file->entry); });
         if (twin != out.end()) {
             report("skipping " + full + ": the card already holds this file as " + twin->host_name);
             continue;
@@ -327,7 +333,8 @@ Result Folder::move_aside(const std::vector<std::string>& names, const char* pre
 Result Folder::remove(const Stored& s) { return move_aside({s.host_name}, "removed"); }
 
 void Folder::discard(const Stored& s) {
-    if (unlink((path_ + "/" + s.host_name).c_str()) != 0) report("cannot delete " + path_ + "/" + s.host_name + ": " + error_text(errno));
+    if (unlink((path_ + "/" + s.host_name).c_str()) != 0)
+        report("cannot delete " + path_ + "/" + s.host_name + ": " + error_text(errno));
 }
 
 Result Folder::format(Identity& id) {
@@ -351,7 +358,8 @@ std::vector<std::uint8_t> Folder::image() {
     std::vector<File> files;
     for (auto& s : stored) files.push_back(s.file);
     auto built = build_image(size_mbits_, id, files);
-    return built ? std::move(*built) : std::vector<std::uint8_t>(std::size_t(blocks_for(size_mbits_)) * block_size, 0xFF);
+    return built ? std::move(*built)
+                 : std::vector<std::uint8_t>(std::size_t(blocks_for(size_mbits_)) * block_size, 0xFF);
 }
 
 Result Folder::store_image(const std::uint8_t* image, std::size_t size) {
@@ -363,14 +371,17 @@ Result Folder::store_image(const std::uint8_t* image, std::size_t size) {
     if (load_files(stored) != ready) return io_error;
     std::vector<std::string> gone;
     for (const Stored& s : stored)
-        if (std::none_of(parsed.files.begin(), parsed.files.end(), [&](const File& f) { return f.entry.same_file(s.file.entry); }))
+        if (std::none_of(parsed.files.begin(), parsed.files.end(),
+                         [&](const File& f) { return f.entry.same_file(s.file.entry); }))
             gone.push_back(s.host_name);
     Result result = move_aside(gone, "removed");
     for (const File& f : parsed.files) {
-        auto old = std::find_if(stored.begin(), stored.end(), [&](const Stored& s) { return s.file.entry.same_file(f.entry); });
+        auto old = std::find_if(stored.begin(), stored.end(),
+                                [&](const Stored& s) { return s.file.entry.same_file(f.entry); });
         Stored s{f, old != stored.end() ? old->host_name : std::string()};
         s.file.entry.set_first_block(old != stored.end() ? old->file.entry.first_block() : f.entry.first_block());
-        if (old != stored.end() && old->file.data == s.file.data && old->file.entry.bytes == s.file.entry.bytes) continue;
+        if (old != stored.end() && old->file.data == s.file.data && old->file.entry.bytes == s.file.entry.bytes)
+            continue;
         if (save(s) != ready) result = io_error;
     }
     const std::uint64_t format_time = [&] {
@@ -395,7 +406,8 @@ Result Folder::import_image(const std::uint8_t* image, std::size_t size) {
     if (load_files(stored) != ready) return io_error;
     Result result = ready;
     for (const File& f : parsed.files) {
-        auto old = std::find_if(stored.begin(), stored.end(), [&](const Stored& s) { return s.file.entry.same_file(f.entry); });
+        auto old = std::find_if(stored.begin(), stored.end(),
+                                [&](const Stored& s) { return s.file.entry.same_file(f.entry); });
         Stored s{f, old != stored.end() ? old->host_name : std::string()};
         if (save(s) != ready) result = io_error;
     }
@@ -476,7 +488,9 @@ Result Card::serial(std::uint64_t& out) const {
 Result Card::writable(int file_no) const {
     if (file_no < 0 || file_no >= max_files || !files_[file_no]) return no_file;
     const Entry& e = files_[file_no]->stored.file.entry;
-    return std::memcmp(e.bytes.data(), game_, 4) == 0 && std::memcmp(e.bytes.data() + 4, company_, 2) == 0 ? ready : no_permission;
+    return std::memcmp(e.bytes.data(), game_, 4) == 0 && std::memcmp(e.bytes.data() + 4, company_, 2) == 0
+               ? ready
+               : no_permission;
 }
 
 // __CARDIsReadable
@@ -552,7 +566,8 @@ Result Card::seek(FileInfo& info, std::int32_t length, std::int32_t offset) cons
     const std::int64_t size = std::int64_t(h.stored.file.data.size());
     if (size <= offset || size < std::int64_t(offset) + length) return limit;
     std::int32_t last = offset;
-    if (length > 0) last = std::max(offset, std::int32_t(std::uint32_t(offset + length - 1) & ~std::uint32_t(block_size - 1)));
+    if (length > 0)
+        last = std::max(offset, std::int32_t(std::uint32_t(offset + length - 1) & ~std::uint32_t(block_size - 1)));
     info.offset = last;
     info.block = h.blocks[std::size_t(last) / block_size];
     return ready;
@@ -606,9 +621,7 @@ void Card::icon_offsets(const Entry& e, Stat& stat) {
         offset += 2 * 96 * 32;
         stat.offset_banner_tlut = no_address;
         break;
-    default:
-        stat.offset_banner = stat.offset_banner_tlut = no_address;
-        break;
+    default: stat.offset_banner = stat.offset_banner_tlut = no_address; break;
     }
     bool palette = false;
     for (int i = 0; i < 8; ++i) {
@@ -622,9 +635,7 @@ void Card::icon_offsets(const Entry& e, Stat& stat) {
             stat.offset_icon[i] = offset;
             offset += 2 * 32 * 32;
             break;
-        default:
-            stat.offset_icon[i] = no_address;
-            break;
+        default: stat.offset_icon[i] = no_address; break;
         }
     }
     if (palette) {

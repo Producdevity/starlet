@@ -10,7 +10,9 @@ struct Texture {};
 
 using namespace aurora::starlet_backend::rmlui;
 namespace {
-void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void check(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
 
 Filter opacity(float value) {
     Filter filter;
@@ -322,14 +324,16 @@ void flatten_matches_effects_off() {
         check(flat->commands[i].layer == 0 && !draw_at(*flat, i).clip, "unclipped, in the window");
         check(draw_at(*flat, i).tint == draw_at(*expected, i).tint, "with the same colours");
     }
-    check(flat->saved_layers.size() == 1 && flat->saved_layers[0].draws.size() == expected->saved_layers[0].draws.size(),
+    check(flat->saved_layers.size() == 1 &&
+              flat->saved_layers[0].draws.size() == expected->saved_layers[0].draws.size(),
           "the box-shadow draws into its texture");
 }
 
 void clip_depth_counts_intersections() {
     const auto step = [](ClipOperation operation) { return ClipStep{operation, nullptr, {}, nullptr}; };
     check(clip_depth({step(ClipOperation::Set)}) == 1, "set");
-    check(clip_depth({step(ClipOperation::SetInverse), step(ClipOperation::Intersect), step(ClipOperation::Intersect)}) == 3,
+    check(clip_depth(
+              {step(ClipOperation::SetInverse), step(ClipOperation::Intersect), step(ClipOperation::Intersect)}) == 3,
           "each intersection adds one");
     check(clip_depth({step(ClipOperation::Set), step(ClipOperation::Intersect), step(ClipOperation::Set)}) == 1,
           "set starts over");

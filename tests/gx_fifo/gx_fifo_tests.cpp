@@ -50,7 +50,8 @@ public:
     }
     std::uint32_t peek_color(int x, int y) override { return 0xff000000u | std::uint32_t(x << 8 | y); }
     bool present(const gx::FramebufferView& frame, int, int, bool black) override {
-        add(black ? std::string("present black") : "present " + std::to_string(frame.width) + "x" + std::to_string(frame.height));
+        add(black ? std::string("present black")
+                  : "present " + std::to_string(frame.width) + "x" + std::to_string(frame.height));
         return true;
     }
     std::vector<std::uint8_t> readback() override { return {}; }

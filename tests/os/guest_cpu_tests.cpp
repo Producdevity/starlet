@@ -72,7 +72,8 @@ void messages_block() {
     OSInitMessageQueue(&queue, messages, 1);
     OSCreateThread(&thread_c, echo, nullptr, stack_c + sizeof stack_c, sizeof stack_c, 20, 0);
     OSResumeThread(&thread_c);
-    for (char c : std::string("xyz")) OSSendMessage(&queue, reinterpret_cast<OSMessage>(std::uintptr_t(c)), OS_MESSAGE_BLOCK);
+    for (char c : std::string("xyz"))
+        OSSendMessage(&queue, reinterpret_cast<OSMessage>(std::uintptr_t(c)), OS_MESSAGE_BLOCK);
     OSJoinThread(&thread_c, nullptr);
     expect(trace == "xyz", "message order");
     expect(!OSReceiveMessage(&queue, nullptr, OS_MESSAGE_NOBLOCK), "empty queue does not block");
@@ -91,12 +92,12 @@ void mutex_and_condition() {
     OSInitCond(&cond);
     shared = 0;
     OSCreateThread(&thread_a, waiter, nullptr, stack_a + sizeof stack_a, sizeof stack_a, 10, 0);
-    OSResumeThread(&thread_a);  // Runs at once and waits on the condition.
+    OSResumeThread(&thread_a); // Runs at once and waits on the condition.
     OSLockMutex(&mutex);
     expect(mutex.count == 1, "mutex taken after the waiter released it");
     shared = 1;
     OSSignalCond(&cond);
-    OSUnlockMutex(&mutex);  // The waiter outranks this thread and finishes now.
+    OSUnlockMutex(&mutex); // The waiter outranks this thread and finishes now.
     expect(shared == 2, "condition wakes the waiter");
     OSJoinThread(&thread_a, nullptr);
 }
@@ -167,13 +168,23 @@ void stacks_return() {
     static int ran = 0;
     ran = 0;
     for (int i = 0; i < 200; ++i) {
-        OSCreateThread(&thread_c, [](void*) -> void* { ++ran; return nullptr; }, nullptr,
-                       stack_c + sizeof stack_c, sizeof stack_c, 5, OS_THREAD_ATTR_DETACH);
+        OSCreateThread(
+            &thread_c,
+            [](void*) -> void* {
+                ++ran;
+                return nullptr;
+            },
+            nullptr, stack_c + sizeof stack_c, sizeof stack_c, 5, OS_THREAD_ATTR_DETACH);
         OSResumeThread(&thread_c);
     }
     for (int i = 0; i < 100; ++i) {
-        OSCreateThread(&thread_a, [](void*) -> void* { ++ran; return nullptr; }, nullptr,
-                       stack_a + sizeof stack_a, sizeof stack_a, 5, 0);
+        OSCreateThread(
+            &thread_a,
+            [](void*) -> void* {
+                ++ran;
+                return nullptr;
+            },
+            nullptr, stack_a + sizeof stack_a, sizeof stack_a, 5, 0);
         OSResumeThread(&thread_a);
         OSJoinThread(&thread_a, nullptr);
     }
@@ -196,7 +207,7 @@ void preempting_messages() {
     OSInitMessageQueue(&queue, messages, 4);
     shared = 0;
     OSCreateThread(&thread_a, answer, nullptr, stack_a + sizeof stack_a, sizeof stack_a, 15, 0);
-    OSResumeThread(&thread_a);  // Runs at once and sleeps on the empty queue.
+    OSResumeThread(&thread_a); // Runs at once and sleeps on the empty queue.
     starlet::os::set_switch_trace(record_switch);
     OSSendMessage(&queue, reinterpret_cast<OSMessage>(std::uintptr_t{1}), OS_MESSAGE_BLOCK);
     starlet::os::set_switch_trace(nullptr);
@@ -302,11 +313,14 @@ void interrupts_in_place() {
     trace.clear();
     switches.clear();
     OSInitThreadQueue(&alarm_waiters);
-    OSCreateThread(&thread_b, [](void*) -> void* {
-        OSSleepThread(&alarm_waiters);
-        return note_woken(nullptr);
-    }, nullptr, stack_b + sizeof stack_b, sizeof stack_b, 10, 0);
-    OSResumeThread(&thread_b);  // Runs at once and sleeps.
+    OSCreateThread(
+        &thread_b,
+        [](void*) -> void* {
+            OSSleepThread(&alarm_waiters);
+            return note_woken(nullptr);
+        },
+        nullptr, stack_b + sizeof stack_b, sizeof stack_b, 10, 0);
+    OSResumeThread(&thread_b); // Runs at once and sleeps.
     static std::thread::id handler_thread;
     static OSThread* handler_current = nullptr;
     static bool handler_in_interrupt = false;
@@ -417,20 +431,26 @@ void interrupts_wake_the_cpu() {
 void priority_preemption() {
     trace.clear();
     OSInitThreadQueue(&alarm_waiters);
-    OSCreateThread(&thread_b, [](void*) -> void* {
-        OSSleepThread(&alarm_waiters);
-        trace += 'H';
-        return nullptr;
-    }, nullptr, stack_b + sizeof stack_b, sizeof stack_b, 5, 0);
-    OSResumeThread(&thread_b);  // Runs at once and sleeps.
-    OSCreateThread(&thread_c, [](void*) -> void* {
-        trace += 'L';
-        std::thread([] { starlet::os::raise_interrupt([] { OSWakeupThread(&alarm_waiters); }); }).join();
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-        while (trace.find('H') == std::string::npos && std::chrono::steady_clock::now() < until) OSGetTime();
-        trace += 'l';
-        return nullptr;
-    }, nullptr, stack_c + sizeof stack_c, sizeof stack_c, 20, 0);
+    OSCreateThread(
+        &thread_b,
+        [](void*) -> void* {
+            OSSleepThread(&alarm_waiters);
+            trace += 'H';
+            return nullptr;
+        },
+        nullptr, stack_b + sizeof stack_b, sizeof stack_b, 5, 0);
+    OSResumeThread(&thread_b); // Runs at once and sleeps.
+    OSCreateThread(
+        &thread_c,
+        [](void*) -> void* {
+            trace += 'L';
+            std::thread([] { starlet::os::raise_interrupt([] { OSWakeupThread(&alarm_waiters); }); }).join();
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (trace.find('H') == std::string::npos && std::chrono::steady_clock::now() < until) OSGetTime();
+            trace += 'l';
+            return nullptr;
+        },
+        nullptr, stack_c + sizeof stack_c, sizeof stack_c, 20, 0);
     OSResumeThread(&thread_c);
     trace += 'm';
     OSJoinThread(&thread_c, nullptr);
@@ -477,7 +497,10 @@ void switch_callback_sees_switches() {
 
 // JKRThreadSwitch's callback: one pass over the threads' records that saves the current heap of the thread that leaves
 // and restores the heap of the one that comes. Here a heap is the number of the thread that owns it.
-struct HeapRecord { OSThread* thread; int own, saved; };
+struct HeapRecord {
+    OSThread* thread;
+    int own, saved;
+};
 HeapRecord heap_records[3];
 int current_heap = 0;
 

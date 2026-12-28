@@ -14,17 +14,28 @@
 namespace starlet::gx::sync_stats {
 namespace {
 using clock = std::chrono::steady_clock;
-long long now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch()).count(); }
-struct Entry { unsigned long long count = 0; double ms = 0, max_ms = 0; };
+long long now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now().time_since_epoch()).count();
+}
+struct Entry {
+    unsigned long long count = 0;
+    double ms = 0, max_ms = 0;
+};
 struct State {
     std::mutex mutex;
     std::map<std::pair<std::string, std::string>, Entry> entries;
     std::map<std::string, unsigned long long> counters;
     std::map<std::string, std::string> states;
     long long last = 0;
-    bool on = [] { const char* v = std::getenv("STARLET_GX_SYNC_STATS"); return v && v[0] == '1'; }();
+    bool on = [] {
+        const char* v = std::getenv("STARLET_GX_SYNC_STATS");
+        return v && v[0] == '1';
+    }();
 };
-State& st() { static State s; return s; }
+State& st() {
+    static State s;
+    return s;
+}
 thread_local const char* current_context = nullptr;
 
 void report(State& s, long long now) {
@@ -33,8 +44,8 @@ void report(State& s, long long now) {
     std::fprintf(stderr, "\n");
     for (const auto& t : s.states) std::fprintf(stderr, "syncstats: state %s\n", t.second.c_str());
     for (const auto& e : s.entries)
-        std::fprintf(stderr, "syncstats: %-34s %-14s n=%llu total_ms=%.1f max_ms=%.1f\n", e.first.first.c_str(), e.first.second.c_str(),
-                     e.second.count, e.second.ms, e.second.max_ms);
+        std::fprintf(stderr, "syncstats: %-34s %-14s n=%llu total_ms=%.1f max_ms=%.1f\n", e.first.first.c_str(),
+                     e.first.second.c_str(), e.second.count, e.second.ms, e.second.max_ms);
     std::fflush(stderr);
     s.entries.clear();
     s.counters.clear();
@@ -44,12 +55,18 @@ void report(State& s, long long now) {
 
 bool enabled() { return st().on; }
 
-Context::Context(const char* cause) : previous(current_context) { if (st().on) current_context = cause; }
-Context::~Context() { if (st().on) current_context = previous; }
+Context::Context(const char* cause) : previous(current_context) {
+    if (st().on) current_context = cause;
+}
+Context::~Context() {
+    if (st().on) current_context = previous;
+}
 const char* context(const char* fallback) { return current_context ? current_context : fallback; }
 
 Wait::Wait(const char* c) : cause(c), start(st().on ? now_ns() : 0) {}
-Wait::~Wait() { if (start) note(cause, double(now_ns() - start) / 1e6); }
+Wait::~Wait() {
+    if (start) note(cause, double(now_ns() - start) / 1e6);
+}
 
 namespace {
 long long cpu_ns() {
@@ -82,9 +99,11 @@ void presented() {
     const long long now = now_ns();
     if (last) {
         const double ms = double(now - last) / 1e6;
-        const char* bucket = ms < 25 ? "present interval <=1 retrace" : ms < 41.7 ? "present interval 2 retraces"
-                             : ms < 58.4 ? "present interval 3 retraces" : ms < 75 ? "present interval 4 retraces"
-                             : "present interval 5+ retraces";
+        const char* bucket = ms < 25     ? "present interval <=1 retrace"
+                             : ms < 41.7 ? "present interval 2 retraces"
+                             : ms < 58.4 ? "present interval 3 retraces"
+                             : ms < 75   ? "present interval 4 retraces"
+                                         : "present interval 5+ retraces";
         note(bucket, ms);
     }
     last = now;

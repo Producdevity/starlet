@@ -57,7 +57,7 @@ struct alignas(16) TransformUniforms {
     std::array<TransformVector, 32> normal{};
     std::array<TransformVector, 64> post{};
     std::array<TransformVector, 2> projection{}; // XF 0x1020..0x1025, then two zeros.
-    std::array<TransformVector, 2> ambient{}; // 0..255.
+    std::array<TransformVector, 2> ambient{};    // 0..255.
     std::array<TransformVector, 2> material{};
     std::array<TransformLight, 8> lights{};
     // Normal, binormal and tangent last received by the XF; see latest_normal.
@@ -77,8 +77,13 @@ struct TransformSnapshot {
     const std::uint64_t state_revision;
 };
 enum class TransformError {
-    none, state_mismatch, unsupported_state, missing_input, invalid_matrix,
-    invalid_input, unsupported_arithmetic
+    none,
+    state_mismatch,
+    unsupported_state,
+    missing_input,
+    invalid_matrix,
+    invalid_input,
+    unsupported_arithmetic
 };
 struct TransformStatus {
     TransformError error = TransformError::none;
@@ -121,7 +126,7 @@ struct TransformOutput {
     std::array<float, 3> normal{}; // Zero without lighting.
     TransformVector gx_clip{};
     TransformVector gles_clip{};
-    std::array<TransformVector, 2> colors{}; // 0..1; set for computed_colors only.
+    std::array<TransformVector, 2> colors{};         // 0..1; set for computed_colors only.
     std::array<std::array<float, 3>, 8> texcoords{}; // S, T and Q, undivided.
 };
 struct TransformEvaluation {
@@ -129,14 +134,15 @@ struct TransformEvaluation {
     TransformOutput output;
     explicit operator bool() const { return static_cast<bool>(status); }
 };
-TransformEvaluation evaluate_transform(const TransformPipeline&, const TransformUniforms&,
-                                       const ExpandedVertex&, TransformArithmetic);
+TransformEvaluation evaluate_transform(const TransformPipeline&, const TransformUniforms&, const ExpandedVertex&,
+                                       TransformArithmetic);
 // The snapshot must outlive the evaluator.
 class TransformEvaluator {
 public:
     TransformEvaluator(const TransformSnapshot&, TransformArithmetic);
     const TransformStatus& status() const { return status_; }
     TransformEvaluation evaluate(const ExpandedVertex&) const;
+
 private:
     const TransformSnapshot& snapshot_;
     TransformStatus status_;
@@ -145,8 +151,7 @@ private:
 // Fails for a clip-disabled vertex whose clip or screen position is not finite.
 TransformStatus validate_transform_clipping(const TransformPipeline&, const TransformOutput&);
 // Diagnostic: fails on degenerate or overflowing arithmetic.
-TransformStatus validate_transform_vertices(const TransformSnapshot&, const VertexSnapshot&,
-                                            TransformArithmetic);
+TransformStatus validate_transform_vertices(const TransformSnapshot&, const VertexSnapshot&, TransformArithmetic);
 struct TransformShader {
     TransformStatus status;
     std::vector<std::uint8_t> key; // Leaves out uniforms and matrix indices.

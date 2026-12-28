@@ -24,7 +24,8 @@ bool decode_z_texture(std::uint32_t bp_f4, std::uint32_t bp_f5, ZTexture& out) {
     out = {op, type, bp_f4 & depth_code_max};
     return true;
 }
-std::uint32_t z_texture_depth(const ZTexture& texture, const std::array<std::uint8_t, 4>& texel, std::uint32_t reference) {
+std::uint32_t z_texture_depth(const ZTexture& texture, const std::array<std::uint8_t, 4>& texel,
+                              std::uint32_t reference) {
     const std::uint32_t r = texel[0], g = texel[1], b = texel[2], a = texel[3];
     const std::uint32_t z = texture.type == 0 ? a : texture.type == 1 ? (a << 8 | r) : (r << 16 | g << 8 | b);
     return (z + texture.bias + (texture.op == 1 ? reference : 0)) & depth_code_max;
@@ -39,8 +40,9 @@ ZTextureGlsl z_texture_glsl(const ZTextureProgram& program, const std::string& t
             "    highp float gxZQuad=gl_FragCoord.z+dFdx(gl_FragCoord.z)*(floor(gl_FragCoord.x*0.5)*2.0+1.0-gl_FragCoord.x)"
             "+dFdy(gl_FragCoord.z)*(floor(gl_FragCoord.y*0.5)*2.0+1.0-gl_FragCoord.y);\n"
             "    highp uint gxZReference=min(uint(clamp(gxZQuad,0.0,1.0)*16777216.0+0.5),16777215u);\n";
-    const char* z = program.type == 0 ? "gxZTexel.a" : program.type == 1 ? "(gxZTexel.a<<8u|gxZTexel.r)"
-                                                                       : "(gxZTexel.r<<16u|gxZTexel.g<<8u|gxZTexel.b)";
+    const char* z = program.type == 0   ? "gxZTexel.a"
+                    : program.type == 1 ? "(gxZTexel.a<<8u|gxZTexel.r)"
+                                        : "(gxZTexel.r<<16u|gxZTexel.g<<8u|gxZTexel.b)";
     glsl.depth = "    highp uvec4 gxZTexel=uvec4(" + texel + ");\n    highp uint gxZ=(" + z + "+uGxZBias" +
                  (program.op == 1 ? "+gxZReference" : "") + ")&16777215u;\n";
     if (program.depth) glsl.depth += "    gl_FragDepth=float(gxZ)/16777216.0;\n";
@@ -48,8 +50,7 @@ ZTextureGlsl z_texture_glsl(const ZTextureProgram& program, const std::string& t
 }
 DepthCapture capture_depth(const State& state) {
     const auto z = state.bp(0x40), control = state.bp(0x43);
-    if ((z & ~0x1fu) || (control & ~0x7fu))
-        return {{DepthError::unsupported_state, "reserved depth state bits"}, {}};
+    if ((z & ~0x1fu) || (control & ~0x7fu)) return {{DepthError::unsupported_state, "reserved depth state bits"}, {}};
     if ((control & 7) > 1 || (control & 0x38) || (state.bp(0) & ((1u << 9) | (1u << 19))))
         return {{DepthError::unsupported_state, "depth requires non-AA linear Z24 without Z freeze"}, {}};
     ZTexture texture;
@@ -57,8 +58,7 @@ DepthCapture capture_depth(const State& state) {
         return {{DepthError::unsupported_state, "reserved Z-texture state"}, {}};
     return {{}, std::make_shared<const DepthSnapshot>(DepthSnapshot{z, control, state.revision(), texture})};
 }
-DepthResult evaluate_depth(const DepthSnapshot& state, std::uint32_t incoming,
-                           std::uint32_t stored, bool alpha_pass) {
+DepthResult evaluate_depth(const DepthSnapshot& state, std::uint32_t incoming, std::uint32_t stored, bool alpha_pass) {
     if (incoming > depth_code_max || stored > depth_code_max)
         return {{DepthError::invalid_input, "depth input is not a canonical Z24 code"}, {}};
     const bool enabled = state.z_mode & 1;

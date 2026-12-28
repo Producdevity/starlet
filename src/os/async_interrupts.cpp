@@ -57,7 +57,9 @@ public:
         Dl_info module{};
         if (!dladdr(reinterpret_cast<void*>(address), &module) || !module.dli_fname) return text("unknown module");
         const char* file = std::strrchr(module.dli_fname, '/');
-        return text(file ? file + 1 : module.dli_fname).text("+").hex(address - reinterpret_cast<std::uintptr_t>(module.dli_fbase));
+        return text(file ? file + 1 : module.dli_fname)
+            .text("+")
+            .hex(address - reinterpret_cast<std::uintptr_t>(module.dli_fbase));
     }
     void write() {
         buffer_[used_++] = '\n';
@@ -74,7 +76,8 @@ private:
 bool in_guest_code(std::uintptr_t address) {
     const int count = range_count.load(std::memory_order_acquire);
     for (int i = 0; i < count; ++i)
-        if (address >= range_begin[i].load(std::memory_order_relaxed) && address < range_end[i].load(std::memory_order_relaxed))
+        if (address >= range_begin[i].load(std::memory_order_relaxed) &&
+            address < range_end[i].load(std::memory_order_relaxed))
             return true;
     return false;
 }
@@ -112,7 +115,7 @@ struct Stall {
     std::atomic<std::uint64_t> time;
     std::atomic<const char*> reason;
     std::atomic<std::uint64_t> name[2];
-    std::atomic<std::uintptr_t> words[2 + stall_frames];  // pc, lr, then return addresses.
+    std::atomic<std::uintptr_t> words[2 + stall_frames]; // pc, lr, then return addresses.
     std::atomic<int> count;
 };
 Stall stall;
@@ -155,7 +158,8 @@ bool read_stall(StallCopy& out) {
         if (!sequence || (sequence & 1)) continue;
         out.time = stall.time.load(std::memory_order_relaxed);
         out.reason = stall.reason.load(std::memory_order_relaxed);
-        const std::uint64_t name[2] = {stall.name[0].load(std::memory_order_relaxed), stall.name[1].load(std::memory_order_relaxed)};
+        const std::uint64_t name[2] = {stall.name[0].load(std::memory_order_relaxed),
+                                       stall.name[1].load(std::memory_order_relaxed)};
         std::memcpy(out.name, name, sizeof name);
         out.name[16] = 0;
         out.count = std::min(stall.count.load(std::memory_order_relaxed), 2 + stall_frames);
@@ -175,8 +179,15 @@ void note_taken(std::uintptr_t pc, const char* name) {
         if (taken_at[i] == pc) return;
     if (taken_count == int(sizeof taken_at / sizeof taken_at[0])) return;
     taken_at[taken_count++] = pc;
-    Line().text("[os] took interrupts asynchronously in guest thread ").text(name).text(" at PC ").hex(pc).text(" (")
-        .location(pc).text(")").write();
+    Line()
+        .text("[os] took interrupts asynchronously in guest thread ")
+        .text(name)
+        .text(" at PC ")
+        .hex(pc)
+        .text(" (")
+        .location(pc)
+        .text(")")
+        .write();
 }
 
 void on_signal(int, siginfo_t*, void* context) {
@@ -211,8 +222,12 @@ bool report_stall(std::uint64_t since) {
         if (reported[i] == copy.words[0]) return true;
     if (reported_count == int(sizeof reported / sizeof reported[0])) return true;
     reported[reported_count++] = copy.words[0];
-    Line().text("[os] no safe point in 1 s to take pending interrupts in guest thread ").text(copy.name)
-        .text(": ").text(copy.reason).write();
+    Line()
+        .text("[os] no safe point in 1 s to take pending interrupts in guest thread ")
+        .text(copy.name)
+        .text(": ")
+        .text(copy.reason)
+        .write();
     report_frames("  pc ", &copy.words[0], 1);
     report_frames("  lr ", &copy.words[1], 1);
     report_frames("  frame ", &copy.words[2], std::size_t(copy.count - 2));
@@ -267,12 +282,9 @@ bool thread_cpu_ns(pid_t thread, std::uint64_t& ns) {
 bool add_guest_code(const void* begin, const void* end) {
     const auto first = reinterpret_cast<std::uintptr_t>(begin), last = reinterpret_cast<std::uintptr_t>(end);
     const std::uintptr_t starlet_code[] = {
-        reinterpret_cast<std::uintptr_t>(&checkpoint),
-        reinterpret_cast<std::uintptr_t>(&raise_interrupt),
-        reinterpret_cast<std::uintptr_t>(&add_guest_code),
-        reinterpret_cast<std::uintptr_t>(&OSSleepThread),
-        reinterpret_cast<std::uintptr_t>(&report_text),
-        fiber::entry_return_address(),
+        reinterpret_cast<std::uintptr_t>(&checkpoint),     reinterpret_cast<std::uintptr_t>(&raise_interrupt),
+        reinterpret_cast<std::uintptr_t>(&add_guest_code), reinterpret_cast<std::uintptr_t>(&OSSleepThread),
+        reinterpret_cast<std::uintptr_t>(&report_text),    fiber::entry_return_address(),
     };
     const char* refusal = first >= last ? "is empty" : nullptr;
     for (const std::uintptr_t code : starlet_code)
@@ -282,7 +294,15 @@ bool add_guest_code(const void* begin, const void* end) {
     const int count = range_count.load(std::memory_order_relaxed);
     if (!refusal && count == max_ranges) refusal = "is one range too many";
     if (refusal) {
-        Line().text("[os] guest code ").hex(first).text("-").hex(last).text(" ").text(refusal).text("; not registered").write();
+        Line()
+            .text("[os] guest code ")
+            .hex(first)
+            .text("-")
+            .hex(last)
+            .text(" ")
+            .text(refusal)
+            .text("; not registered")
+            .write();
         return false;
     }
     range_begin[count].store(first, std::memory_order_relaxed);
@@ -300,7 +320,7 @@ bool enable_async_interrupts(unsigned threshold) {
     std::lock_guard<std::mutex> lock(registering);
     static bool enabled = false;
     if (enabled) return true;
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = on_signal;
     action.sa_flags = SA_SIGINFO | SA_RESTART;
     sigemptyset(&action.sa_mask);

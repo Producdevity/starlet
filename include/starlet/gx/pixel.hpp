@@ -35,9 +35,10 @@ public:
     PixelPolicy policy() const { return policy_; }
     std::uint32_t assumptions() const { return assumptions_; }
     std::uint64_t state_revision() const { return revision_; }
-    const std::array<std::uint32_t,4>& words() const { return words_; } // BP 0x00, 0x41, 0x42 and 0x43.
+    const std::array<std::uint32_t, 4>& words() const { return words_; } // BP 0x00, 0x41, 0x42 and 0x43.
     // gx_pixel's controls.
-    std::array<std::uint32_t,4> uniforms() const { return {{words_[1],words_[2],words_[3]&7u,1}}; }
+    std::array<std::uint32_t, 4> uniforms() const { return {{words_[1], words_[2], words_[3] & 7u, 1}}; }
+
 private:
     friend PixelCapture capture_pixel(const State&, PixelPolicy);
     PixelSnapshot() = default;
@@ -46,7 +47,7 @@ private:
     PixelPolicy policy_ = PixelPolicy::documented_only;
     std::uint32_t assumptions_ = 0;
     std::uint64_t revision_ = 0;
-    std::array<std::uint32_t,4> words_{};
+    std::array<std::uint32_t, 4> words_{};
 };
 struct PixelCapture {
     PixelStatus status;
@@ -55,15 +56,15 @@ struct PixelCapture {
 };
 PixelCapture capture_pixel(const State&, PixelPolicy = PixelPolicy::documented_only);
 
-using PixelColor = std::array<std::uint8_t,4>;
+using PixelColor = std::array<std::uint8_t, 4>;
 struct PixelResult {
     PixelStatus status;
     PixelColor codes{};
     explicit operator bool() const { return static_cast<bool>(status); }
 };
 // source: RGBA8. destination: RGBA6 codes 0..63, or RGB8 with alpha 255. Coordinates have a top-left origin.
-PixelResult evaluate_pixel(const PixelSnapshot&, PixelColor source, PixelColor destination,
-                           int efb_x, int efb_y, bool color_accepted = true);
+PixelResult evaluate_pixel(const PixelSnapshot&, PixelColor source, PixelColor destination, int efb_x, int efb_y,
+                           bool color_accepted = true);
 
 inline constexpr unsigned pixel_glsl_version = 1;
 // evaluate_pixel as uvec4 gx_pixel(uvec4 source, uvec4 destination, ivec2 efb, bool accepted, uvec4 controls);

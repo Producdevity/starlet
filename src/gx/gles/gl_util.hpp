@@ -18,7 +18,8 @@ inline constexpr const char* fullscreen_vertex =
 
 inline void gl_check(const char* operation) {
     const auto error = glGetError();
-    if (error != GL_NO_ERROR) throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
+    if (error != GL_NO_ERROR)
+        throw std::runtime_error(std::string(operation) + ": GLES error " + std::to_string(error));
 }
 
 class RenderPass {
@@ -28,13 +29,25 @@ public:
         if (target != GL_READ_FRAMEBUFFER) bound_ = framebuffer;
         glBindFramebuffer(target, framebuffer);
     }
-    void draw_full_viewport() { glDrawArrays(GL_TRIANGLES, 0, 3); drawn(); }
-    void clear(GLbitfield buffers) { glClear(buffers); drawn(); }
-    void drawn() { if (!open_) { open_ = true; count(passes); } }
+    void draw_full_viewport() {
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        drawn();
+    }
+    void clear(GLbitfield buffers) {
+        glClear(buffers);
+        drawn();
+    }
+    void drawn() {
+        if (!open_) {
+            open_ = true;
+            count(passes);
+        }
+    }
     void end() { open_ = false; }
     bool open(GLuint framebuffer) const { return open_ && bound_ == framebuffer; }
     static void count(std::atomic<std::uint64_t>& counter) { counter.fetch_add(1, std::memory_order_relaxed); }
     std::atomic<std::uint64_t> passes{0}, switches_avoided{0};
+
 private:
     GLuint bound_ = 0;
     bool open_ = false;
@@ -62,37 +75,55 @@ inline GLenum min_filter(TextureMinFilter filter) {
 }
 
 inline GLenum blend_factor(unsigned value, bool source) {
-    const GLenum factors[] = {GL_ZERO, GL_ONE, static_cast<GLenum>(source ? GL_DST_COLOR : GL_SRC_COLOR),
-        static_cast<GLenum>(source ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR), GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-        GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
+    const GLenum factors[] = {GL_ZERO,
+                              GL_ONE,
+                              static_cast<GLenum>(source ? GL_DST_COLOR : GL_SRC_COLOR),
+                              static_cast<GLenum>(source ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR),
+                              GL_SRC_ALPHA,
+                              GL_ONE_MINUS_SRC_ALPHA,
+                              GL_DST_ALPHA,
+                              GL_ONE_MINUS_DST_ALPHA};
     if (value >= 8) throw std::runtime_error("invalid admitted blend factor");
     return factors[value];
 }
 
 // Applies to the bound 2D texture.
 inline void set_swizzle(GLint r, GLint g, GLint b, GLint a) {
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, r); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, g);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, b); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, a);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, r);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, g);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, b);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, a);
 }
 
 inline GLuint compile_shader(GLenum kind, const std::string& source) {
     const auto shader = glCreateShader(kind);
     if (!shader) throw std::runtime_error("GLES shader allocation failed");
-    const char* text = source.c_str(); glShaderSource(shader, 1, &text, nullptr); glCompileShader(shader);
-    GLint ok = 0; glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    const char* text = source.c_str();
+    glShaderSource(shader, 1, &text, nullptr);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[4096]{}; glGetShaderInfoLog(shader, sizeof log, nullptr, log); glDeleteShader(shader);
+        char log[4096]{};
+        glGetShaderInfoLog(shader, sizeof log, nullptr, log);
+        glDeleteShader(shader);
         throw std::runtime_error(std::string("GLES shader: ") + log);
     }
     return shader;
 }
 
-struct ShaderSource { GLenum kind; const std::string& text; };
+struct ShaderSource {
+    GLenum kind;
+    const std::string& text;
+};
 
-inline GLuint link_shaders(std::initializer_list<ShaderSource> sources, const std::function<void(GLuint)>& before_link = {}) {
+inline GLuint link_shaders(std::initializer_list<ShaderSource> sources,
+                           const std::function<void(GLuint)>& before_link = {}) {
     std::vector<GLuint> shaders;
     GLuint program = 0;
-    const auto delete_shaders = [&] { for (auto shader : shaders) glDeleteShader(shader); };
+    const auto delete_shaders = [&] {
+        for (auto shader : shaders) glDeleteShader(shader);
+    };
     try {
         for (const auto& source : sources) shaders.push_back(compile_shader(source.kind, source.text));
         program = glCreateProgram();
@@ -100,9 +131,11 @@ inline GLuint link_shaders(std::initializer_list<ShaderSource> sources, const st
         for (auto shader : shaders) glAttachShader(program, shader);
         if (before_link) before_link(program);
         glLinkProgram(program);
-        GLint ok = 0; glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        GLint ok = 0;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
         if (!ok) {
-            char log[4096]{}; glGetProgramInfoLog(program, sizeof log, nullptr, log);
+            char log[4096]{};
+            glGetProgramInfoLog(program, sizeof log, nullptr, log);
             throw std::runtime_error(std::string("GLES link: ") + log);
         }
     } catch (...) {

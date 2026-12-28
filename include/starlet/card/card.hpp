@@ -50,7 +50,7 @@ public:
     Result load_files(std::vector<Stored>&);
     // Replaces the file atomically. A new file gets Dolphin's name, numbered when taken.
     Result save(Stored&);
-    Result remove(const Stored&);  // Moves the file to removed-<time>/.
+    Result remove(const Stored&); // Moves the file to removed-<time>/.
     void discard(const Stored&);
     // Moves every GCI to formatted-<time>/ and writes a new identity.
     Result format(Identity&);
@@ -78,7 +78,7 @@ public:
     struct FileInfo {
         int file_no = -1;
         std::int32_t offset = 0;
-        std::uint16_t block = 0;  // CARDFileInfo::iBlock
+        std::uint16_t block = 0; // CARDFileInfo::iBlock
     };
     struct Stat {
         char file_name[name_size];
@@ -97,9 +97,9 @@ public:
     int size_mbits() const { return folder_->size_mbits(); }
     bool mounted() const { return mounted_; }
 
-    Result mount();  // ready, encoding or io_error.
+    Result mount(); // ready, encoding or io_error.
     void unmount();
-    Result check();  // ready or encoding.
+    Result check(); // ready or encoding.
     Result format();
     Result free_blocks(std::int32_t& bytes, std::int32_t& files) const;
     Result serial(std::uint64_t&) const;
@@ -134,11 +134,11 @@ private:
     Identity identity_;
     struct Held {
         Folder::Stored stored;
-        std::vector<std::uint16_t> blocks;  // In file order.
+        std::vector<std::uint16_t> blocks; // In file order.
     };
     bool allocate(std::uint16_t length, std::vector<std::uint16_t>& blocks) const;
-    std::vector<std::unique_ptr<Held>> files_;  // By file number.
-    std::vector<bool> used_;                    // By block number.
+    std::vector<std::unique_ptr<Held>> files_; // By file number.
+    std::vector<bool> used_;                   // By block number.
 };
 
 }

@@ -222,8 +222,7 @@ void insert_card_a() {
     auto storage = std::make_shared<sc::Folder>(folder, 0, console, state.size_mbits, [](const std::string& line) {
         std::fprintf(stderr, "starlet: card: %s\n", line.c_str());
     });
-    if (storage->ok())
-        slot.card = std::make_unique<sc::Card>(storage, disk.gameName, disk.company);
+    if (storage->ok()) slot.card = std::make_unique<sc::Card>(storage, disk.gameName, disk.company);
 }
 
 }
@@ -283,8 +282,11 @@ s32 CARDMountAsync(s32 channel, void*, CARDCallback detachCallback, CARDCallback
     slot.api_callback = attachCallback;
     slot.attached = true;
     OSRestoreInterrupts(enabled);
-    transfer(channel, [&slot] { return s32(slot.card->mount()); },
-             [&slot](s32 mounted) { if (mounted == CARD_RESULT_IOERROR || mounted == CARD_RESULT_NOCARD) slot.attached = false; });
+    transfer(
+        channel, [&slot] { return s32(slot.card->mount()); },
+        [&slot](s32 mounted) {
+            if (mounted == CARD_RESULT_IOERROR || mounted == CARD_RESULT_NOCARD) slot.attached = false;
+        });
     return CARD_RESULT_READY;
 }
 
@@ -297,7 +299,10 @@ s32 CARDUnmount(s32 channel) {
     Slot* slot = nullptr;
     const s32 result = acquire(channel, slot);
     if (result < 0) return result;
-    with_card(*slot, [](sc::Card& card) { card.unmount(); return 0; });
+    with_card(*slot, [](sc::Card& card) {
+        card.unmount();
+        return 0;
+    });
     slot->attached = false;
     slot->result = CARD_RESULT_NOCARD;
     return CARD_RESULT_READY;
@@ -446,7 +451,8 @@ s32 CARDWriteAsync(CARDFileInfo* fileInfo, const void* addr, s32 length, s32 off
     if (length > 0) starlet::os::before_dma_read(bytes, std::size_t(length));
     auto data = std::make_shared<std::vector<u8>>(bytes, bytes + (length > 0 ? length : 0));
     transfer(
-        chan, [slot, info, data, length, offset] { return s32(slot->card->write(*info, data->data(), length, offset)); },
+        chan,
+        [slot, info, data, length, offset] { return s32(slot->card->write(*info, data->data(), length, offset)); },
         [chan, info, fileInfo, length](s32 written) {
             report("CARDWrite", written);
             if (written != CARD_RESULT_READY) return;
@@ -506,7 +512,6 @@ s32 CARDSetStatus(s32 channel, s32 fileNo, CARDStat* state) {
     return result < 0 ? result : wait(channel);
 }
 
-
 s32 CARDCheckAsync(s32 channel, CARDCallback callback) {
     s32 xferBytes = 0;
     return CARDCheckExAsync(channel, &xferBytes, callback);
@@ -548,8 +553,9 @@ s32 CARDSetAttributesAsync(s32 channel, s32 fileNo, u8 attr, CARDCallback callba
     const s32 result = acquire(channel, slot);
     if (result < 0) return result;
     slot->api_callback = callback;
-    transfer(channel, [slot, fileNo, attr] { return s32(slot->card->set_attributes(fileNo, attr)); },
-             [](s32 set) { report("CARDSetAttributes", set); });
+    transfer(
+        channel, [slot, fileNo, attr] { return s32(slot->card->set_attributes(fileNo, attr)); },
+        [](s32 set) { report("CARDSetAttributes", set); });
     return CARD_RESULT_READY;
 }
 
@@ -580,8 +586,9 @@ s32 CARDFastDeleteAsync(s32 channel, s32 fileNo, CARDCallback callback) {
     const s32 result = acquire(channel, slot);
     if (result < 0) return result;
     slot->api_callback = callback;
-    transfer(channel, [slot, fileNo] { return s32(slot->card->erase(int(fileNo))); },
-             [](s32 deleted) { report("CARDFastDelete", deleted); });
+    transfer(
+        channel, [slot, fileNo] { return s32(slot->card->erase(int(fileNo))); },
+        [](s32 deleted) { report("CARDFastDelete", deleted); });
     return CARD_RESULT_READY;
 }
 
@@ -607,5 +614,4 @@ s32 CARDRename(s32 channel, const char* oldName, const char* newName) {
     const s32 result = CARDRenameAsync(channel, oldName, newName, nullptr);
     return result < 0 ? result : wait(channel);
 }
-
 }

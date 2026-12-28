@@ -42,7 +42,8 @@ void frame_event(char kind, std::uint32_t value) {
     if (!t) return;
     const std::size_t i = t->next.fetch_add(1, std::memory_order_relaxed);
     const auto now = std::chrono::steady_clock::now() - t->start;
-    t->events[i & (capacity - 1)] = {std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now).count()), value, kind};
+    t->events[i & (capacity - 1)] = {std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now).count()),
+                                     value, kind};
 }
 
 bool write_frame_trace(const char* path) {

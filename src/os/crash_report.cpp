@@ -91,8 +91,7 @@ void name_functions(const std::uintptr_t* addresses, std::size_t count) {
         }
         for (std::size_t i = 0; i < count; ++i) {
             if (!starts[i]) continue;
-            if (!read_at(fd, names[i], name_length - 1, off_t(strtab.sh_offset + best[i])))
-                names[i][0] = 0;
+            if (!read_at(fd, names[i], name_length - 1, off_t(strtab.sh_offset + best[i]))) names[i][0] = 0;
             names[i][name_length - 1] = 0;
         }
     }
@@ -270,7 +269,7 @@ void fatal_signal(int signal, siginfo_t* info, void* context) {
     report_guest_thread();
 #if defined(__aarch64__) && defined(__linux__)
     const auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext;
-    constexpr std::uint32_t missing_return_trap = 0xd42aa160u;  // brk #0x550b, from -fsanitize-trap=return
+    constexpr std::uint32_t missing_return_trap = 0xd42aa160u; // brk #0x550b, from -fsanitize-trap=return
     if (signal == SIGTRAP && *reinterpret_cast<const std::uint32_t*>(registers.pc) == missing_return_trap)
         report_text("  a decompiled function ended without returning its value\n");
     report_frame("  pc ", registers.pc);
@@ -319,25 +318,28 @@ void set_fault_details(void (*details)(const void* context)) { fault_details = d
 
 void install_fatal_signal_report(const char* program) {
     program_name = program;
-    dl_iterate_phdr([](dl_phdr_info* module, std::size_t, void*) {
-        for (int i = 0; i < module->dlpi_phnum; ++i) {
-            const auto& header = module->dlpi_phdr[i];
-            if (header.p_type != PT_NOTE) continue;
-            auto* note = reinterpret_cast<const unsigned char*>(module->dlpi_addr + header.p_vaddr);
-            const auto* end = note + header.p_memsz;
-            while (note + sizeof(ElfW(Nhdr)) <= end) {
-                const auto* entry = reinterpret_cast<const ElfW(Nhdr)*>(note);
-                const auto* desc = note + sizeof(*entry) + ((entry->n_namesz + 3) & ~3u);
-                if (entry->n_type == NT_GNU_BUILD_ID && entry->n_namesz == 4 && !std::memcmp(note + sizeof(*entry), "GNU", 4))
-                    for (unsigned j = 0; j < entry->n_descsz && j < 20; ++j)
-                        std::snprintf(build_id_text + 2 * j, 3, "%02x", desc[j]);
-                note = desc + ((entry->n_descsz + 3) & ~3u);
+    dl_iterate_phdr(
+        [](dl_phdr_info* module, std::size_t, void*) {
+            for (int i = 0; i < module->dlpi_phnum; ++i) {
+                const auto& header = module->dlpi_phdr[i];
+                if (header.p_type != PT_NOTE) continue;
+                auto* note = reinterpret_cast<const unsigned char*>(module->dlpi_addr + header.p_vaddr);
+                const auto* end = note + header.p_memsz;
+                while (note + sizeof(ElfW(Nhdr)) <= end) {
+                    const auto* entry = reinterpret_cast<const ElfW(Nhdr)*>(note);
+                    const auto* desc = note + sizeof(*entry) + ((entry->n_namesz + 3) & ~3u);
+                    if (entry->n_type == NT_GNU_BUILD_ID && entry->n_namesz == 4 &&
+                        !std::memcmp(note + sizeof(*entry), "GNU", 4))
+                        for (unsigned j = 0; j < entry->n_descsz && j < 20; ++j)
+                            std::snprintf(build_id_text + 2 * j, 3, "%02x", desc[j]);
+                    note = desc + ((entry->n_descsz + 3) & ~3u);
+                }
             }
-        }
-        return 1;  // The executable comes first.
-    }, nullptr);
+            return 1; // The executable comes first.
+        },
+        nullptr);
     void* warm[1];
-    backtrace(warm, 1);  // Loads the unwinder, which the handler cannot do safely.
+    backtrace(warm, 1); // Loads the unwinder, which the handler cannot do safely.
     install_signal_stack();
     struct sigaction action{};
     action.sa_sigaction = fatal_signal;

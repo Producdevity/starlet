@@ -6,10 +6,10 @@ namespace starlet::host {
 
 // In the order of SDL_GameControllerButton, then the triggers.
 enum class Input : std::uint8_t {
-    south,  // SDL A
-    east,   // SDL B
-    west,   // SDL X
-    north,  // SDL Y
+    south, // SDL A
+    east,  // SDL B
+    west,  // SDL X
+    north, // SDL Y
     back,
     guide,
     start,
@@ -28,10 +28,10 @@ constexpr std::uint32_t bit(Input input) { return 1u << unsigned(input); }
 
 struct Gamepad {
     bool connected = false;
-    std::uint32_t buttons = 0;  // bit(Input), south to dpad_right
+    std::uint32_t buttons = 0; // bit(Input), south to dpad_right
     // -32768..32767, positive right and down.
     std::int16_t left_x = 0, left_y = 0, right_x = 0, right_y = 0;
-    std::int16_t left_trigger = 0, right_trigger = 0;  // 0..32767
+    std::int16_t left_trigger = 0, right_trigger = 0; // 0..32767
     // muOS binds all four axes on every handheld, so a bound stick may be absent.
     bool left_stick_bound = false, right_stick_bound = false;
 };
@@ -39,17 +39,17 @@ bool pressed(const Gamepad& pad, Input input, std::int16_t trigger_threshold);
 
 struct StickResponse {
     enum class Shape : std::uint8_t {
-        radial,  // the dead zone and scaling apply to the stick's length
-        axial,   // they apply to each axis alone
+        radial, // the dead zone and scaling apply to the stick's length
+        axial,  // they apply to each axis alone
         // A GameCube controller's gate, then the console's octagonal clamp. Uses only range and the gate_ fields.
         gamecube,
     };
     Shape shape = Shape::radial;
-    int dead_zone = 0;     // raw deflection at or below this reads 0
-    bool rescale = false;  // values start at 0 at the dead zone's edge
-    float full = 32767;    // raw deflection that reads as 1
+    int dead_zone = 0;    // raw deflection at or below this reads 0
+    bool rescale = false; // values start at 0 at the dead zone's edge
+    float full = 32767;   // raw deflection that reads as 1
     bool circle = false;
-    int range = 0;         // the console's value for a deflection of 1
+    int range = 0;           // the console's value for a deflection of 1
     int gate_radius = 0;     // the controller's raw value at full deflection
     int gate_dead_zone = 15; // raw value each axis loses
     int gate_corner = 0;     // the console's value on each axis at a full diagonal

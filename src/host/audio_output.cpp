@@ -28,8 +28,8 @@ namespace {
 
 using Clock = AudioClock;
 
-constexpr Uint16 requested_device_frames = 512;  // Firmware often grants more.
-constexpr unsigned alsa_log_tick = 600;  // 3 s
+constexpr Uint16 requested_device_frames = 512; // Firmware often grants more.
+constexpr unsigned alsa_log_tick = 600;         // 3 s
 
 enum class Mode { closed, pull, push };
 
@@ -72,8 +72,8 @@ void write_wav_header(std::FILE* file, unsigned rate, std::uint64_t frames) {
         for (int i = 0; i < 4; ++i) p[i] = std::uint8_t(v >> (8 * i));
     };
     const std::uint32_t bytes = std::uint32_t(frames * 4);
-    std::uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
-                          0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+    std::uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16,  0,   0, 0, 1, 0,
+                          2,   0,   0,   0,   0, 0, 0, 0, 0,   0,   4,   0,   16,  0,   'd', 'a', 't', 'a', 0, 0, 0, 0};
     le32(h + 4, 36 + bytes);
     le32(h + 24, rate);
     le32(h + 28, rate * 4);
@@ -102,7 +102,7 @@ struct AudioOutput::Impl {
     std::atomic<unsigned> sample_rate{0}, device_frames{0}, ring_frames{0}, peak{0};
     std::atomic<std::uint64_t> frames{0}, nonzero{0}, underruns{0}, underrun_frames{0}, dropped_writes{0},
         dropped_frames{0}, late_requests{0}, late_request_us{0};
-    Clock::time_point last_request{};  // the consumer's
+    Clock::time_point last_request{}; // the consumer's
     mutable std::mutex error_mutex;
     std::string error;
     Probe probe;
@@ -122,7 +122,8 @@ struct AudioOutput::Impl {
             high = std::max(high, unsigned(value < 0 ? -value : value));
         }
         unsigned old = peak.load(std::memory_order_relaxed);
-        while (old < high && !peak.compare_exchange_weak(old, high, std::memory_order_relaxed)) {}
+        while (old < high && !peak.compare_exchange_weak(old, high, std::memory_order_relaxed)) {
+        }
         frames.fetch_add(count, std::memory_order_relaxed);
         nonzero.fetch_add(audible, std::memory_order_relaxed);
     }
@@ -132,8 +133,10 @@ struct AudioOutput::Impl {
         const auto allowed = std::chrono::microseconds(1875000ull * count / rate);
         if (last_request != Clock::time_point{} && now - last_request > allowed) {
             late_requests.fetch_add(1, std::memory_order_relaxed);
-            late_request_us.fetch_add(std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - last_request - allowed).count()),
-                                      std::memory_order_relaxed);
+            late_request_us.fetch_add(
+                std::uint64_t(
+                    std::chrono::duration_cast<std::chrono::microseconds>(now - last_request - allowed).count()),
+                std::memory_order_relaxed);
         }
         last_request = now;
         if (probing.load(std::memory_order_relaxed)) probe_begin(count);
@@ -146,16 +149,21 @@ struct AudioOutput::Impl {
         const auto now = Clock::now();
         probe.callbacks.fetch_add(1, std::memory_order_relaxed);
         if (probe.have_last) {
-            const auto interval = std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - probe.last).count());
+            const auto interval =
+                std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(now - probe.last).count());
             std::uint64_t old = probe.max_interval_us.load(std::memory_order_relaxed);
-            while (old < interval && !probe.max_interval_us.compare_exchange_weak(old, interval, std::memory_order_relaxed)) {}
-            if (interval > 2 * 1000000ull * count / std::max(1u, rate)) probe.late.fetch_add(1, std::memory_order_relaxed);
+            while (old < interval &&
+                   !probe.max_interval_us.compare_exchange_weak(old, interval, std::memory_order_relaxed)) {
+            }
+            if (interval > 2 * 1000000ull * count / std::max(1u, rate))
+                probe.late.fetch_add(1, std::memory_order_relaxed);
         }
         probe.last = now;
         probe.have_last = true;
         const std::uint64_t level = ring.level();
         std::uint64_t old = probe.min_level.load(std::memory_order_relaxed);
-        while (old > level && !probe.min_level.compare_exchange_weak(old, level, std::memory_order_relaxed)) {}
+        while (old > level && !probe.min_level.compare_exchange_weak(old, level, std::memory_order_relaxed)) {
+        }
     }
 
     void fill(std::int16_t* out, std::size_t count) noexcept {
@@ -179,7 +187,8 @@ struct AudioOutput::Impl {
             for (std::size_t i = 0; i < found.gl_pathc; ++i) {
                 const std::string status = read_text(found.gl_pathv[i]);
                 if (status.find("RUNNING") == std::string::npos && status.find("XRUN") == std::string::npos &&
-                    status.find("PREPARED") == std::string::npos && status.find("DRAINING") == std::string::npos) continue;
+                    status.find("PREPARED") == std::string::npos && status.find("DRAINING") == std::string::npos)
+                    continue;
                 std::fprintf(stderr, "starlet: audio: alsa %s: %s\n", found.gl_pathv[i], status.c_str());
                 if (params) {
                     std::string hw = found.gl_pathv[i];
@@ -200,18 +209,23 @@ struct AudioOutput::Impl {
         std::uint64_t frames_total = 0;
         std::uint64_t limit = std::uint64_t(probe.rate) * 600;
         if (const char* text = std::getenv("STARLET_AUDIO_PROBE_SECONDS"))
-            if (const long seconds = std::atol(text); seconds > 0) limit = std::uint64_t(probe.rate) * std::uint64_t(seconds);
+            if (const long seconds = std::atol(text); seconds > 0)
+                limit = std::uint64_t(probe.rate) * std::uint64_t(seconds);
         bool full = false;
         auto next_line = Clock::now() + std::chrono::seconds(1);
         unsigned seconds = 0;
-        std::uint64_t last_dw = 0, last_callbacks = 0, last_late = 0, last_under = 0, last_under_frames = 0, last_dropped = 0;
+        std::uint64_t last_dw = 0, last_callbacks = 0, last_late = 0, last_under = 0, last_under_frames = 0,
+                      last_dropped = 0;
         const auto flush = [&] {
             for (;;) {
                 const std::size_t got = probe.ring.read(chunk.data(), 4096);
                 if (!got) break;
                 if (frames_total >= limit) {
-                    if (!full) std::fprintf(stderr, "starlet: audio-probe: the dump holds its limit of %llu s; later audio is not recorded\n",
-                                            (unsigned long long)(limit / probe.rate));
+                    if (!full)
+                        std::fprintf(
+                            stderr,
+                            "starlet: audio-probe: the dump holds its limit of %llu s; later audio is not recorded\n",
+                            (unsigned long long)(limit / probe.rate));
                     full = true;
                     continue;
                 }
@@ -235,16 +249,18 @@ struct AudioOutput::Impl {
             const bool eventful = late != last_late || under != last_under || dropped != last_dropped || dw != last_dw;
             last_dw = dw;
             if (eventful || seconds % 30 == 0)
-            std::fprintf(stderr,
-                         "starlet: audio-probe: %us: callbacks %llu (nominal %llu), max interval %.1f ms, late %llu, "
-                         "ring min %lld frames, underruns %llu (%llu frames), dump drops %llu, dropped writes %llu\n",
-                         seconds, (unsigned long long)(cb - last_callbacks),
-                         (unsigned long long)(std::uint64_t(rate) / std::max(1u, probe.nominal_frames)),
-                         double(max_us) / 1000.0, (unsigned long long)(late - last_late),
-                         min_level == ~std::uint64_t{0} ? -1ll : (long long)min_level,
-                         (unsigned long long)(under - last_under), (unsigned long long)(under_frames - last_under_frames),
-                         (unsigned long long)(dropped - last_dropped), (unsigned long long)dropped_writes.load());
-            last_callbacks = cb, last_late = late, last_under = under, last_under_frames = under_frames, last_dropped = dropped;
+                std::fprintf(
+                    stderr,
+                    "starlet: audio-probe: %us: callbacks %llu (nominal %llu), max interval %.1f ms, late %llu, "
+                    "ring min %lld frames, underruns %llu (%llu frames), dump drops %llu, dropped writes %llu\n",
+                    seconds, (unsigned long long)(cb - last_callbacks),
+                    (unsigned long long)(std::uint64_t(rate) / std::max(1u, probe.nominal_frames)),
+                    double(max_us) / 1000.0, (unsigned long long)(late - last_late),
+                    min_level == ~std::uint64_t{0} ? -1ll : (long long)min_level,
+                    (unsigned long long)(under - last_under), (unsigned long long)(under_frames - last_under_frames),
+                    (unsigned long long)(dropped - last_dropped), (unsigned long long)dropped_writes.load());
+            last_callbacks = cb, last_late = late, last_under = under, last_under_frames = under_frames,
+            last_dropped = dropped;
             if (seconds == 3 || seconds % 5 == 0) probe_alsa(seconds == 3);
             if (file && seconds % 2 == 0) {
                 std::fflush(file);
@@ -310,7 +326,8 @@ struct AudioOutput::Impl {
             set_error(std::string("SDL audio device: ") + SDL_GetError());
             return;
         }
-        if (obtained.freq != int(rate) || obtained.format != AUDIO_S16SYS || obtained.channels != 2 || !obtained.samples) {
+        if (obtained.freq != int(rate) || obtained.format != AUDIO_S16SYS || obtained.channels != 2 ||
+            !obtained.samples) {
             SDL_CloseAudioDevice(device);
             device = 0;
             set_error("SDL audio device: it did not keep the s16 stereo format");
@@ -319,8 +336,8 @@ struct AudioOutput::Impl {
         device_frames = obtained.samples;
         device_open = true;
         std::fprintf(stderr, "starlet: audio: SDL driver %s, %d Hz s16 stereo, device buffer %u frames (%u bytes)\n",
-                     SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", obtained.freq, unsigned(obtained.samples),
-                     unsigned(obtained.size));
+                     SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", obtained.freq,
+                     unsigned(obtained.samples), unsigned(obtained.size));
     }
 
     void feed() noexcept {
@@ -396,14 +413,15 @@ struct AudioOutput::Impl {
     void begin(unsigned sample_rate_hz) {
         stop();
         if (sample_rate_hz < 8000 || sample_rate_hz > 192000)
-            throw std::invalid_argument("audio output: sample rate " + std::to_string(sample_rate_hz) + " Hz is out of range");
+            throw std::invalid_argument("audio output: sample rate " + std::to_string(sample_rate_hz) +
+                                        " Hz is out of range");
         rate = sample_rate_hz;
         primed = false;
         peak = 0;
         device_frames = 0;
         last_request = {};
-        for (auto* counter : {&frames, &nonzero, &underruns, &underrun_frames, &dropped_writes, &dropped_frames, &late_requests,
-                              &late_request_us})
+        for (auto* counter : {&frames, &nonzero, &underruns, &underrun_frames, &dropped_writes, &dropped_frames,
+                              &late_requests, &late_request_us})
             *counter = 0;
         open_device();
     }
@@ -412,7 +430,7 @@ struct AudioOutput::Impl {
         running.store(false, std::memory_order_release);
         if (feeder.joinable()) feeder.join();
         if (device) {
-            SDL_CloseAudioDevice(device);  // Waits for a callback in progress.
+            SDL_CloseAudioDevice(device); // Waits for a callback in progress.
             device = 0;
         }
         probe_stop();

@@ -47,7 +47,8 @@ public:
         auto it = ranges_.upper_bound(address);
         if (it == ranges_.begin()) return {0, 0};
         --it;
-        return address < it->second ? std::make_pair(it->first, it->second) : std::make_pair(std::uintptr_t{0}, std::uintptr_t{0});
+        return address < it->second ? std::make_pair(it->first, it->second)
+                                    : std::make_pair(std::uintptr_t{0}, std::uintptr_t{0});
     }
     void to_canonical(std::uintptr_t address, std::uint8_t* bytes, std::size_t size) const {
         if (ranges_.empty()) return;
@@ -55,7 +56,8 @@ public:
         if (it != ranges_.begin()) --it;
         for (; it != ranges_.end() && it->first < address + size; ++it) {
             const std::uintptr_t begin = std::max(it->first, address), end = std::min(it->second, address + size);
-            for (std::uintptr_t word = it->first + ((begin - it->first) & ~std::uintptr_t{3}); word + 4 <= end; word += 4) {
+            for (std::uintptr_t word = it->first + ((begin - it->first) & ~std::uintptr_t{3}); word + 4 <= end;
+                 word += 4) {
                 if (word < address) continue;
                 std::uint8_t* w = bytes + (word - address);
                 std::swap(w[0], w[3]);
@@ -163,7 +165,7 @@ public:
         if (!os::game_visible(source, size)) return {};
         const auto native = reinterpret_cast<std::uintptr_t>(source);
         const auto range = host_order_arrays().find(native);
-        if (range.second && range.first < native + size) return {};  // copy() converts it
+        if (range.second && range.first < native + size) return {}; // copy() converts it
         // source_generation gets only the pointer.
         viewed_[source] = size;
         return {static_cast<const std::uint8_t*>(source), size};
@@ -172,7 +174,9 @@ public:
         const auto found = viewed_.find(data);
         return found == viewed_.end() ? 0 : generation(data, found->second);
     }
-    SourceIdentity source_identity(const void* bytes, std::size_t size) override { return {bytes, generation(bytes, size)}; }
+    SourceIdentity source_identity(const void* bytes, std::size_t size) override {
+        return {bytes, generation(bytes, size)};
+    }
     std::uint64_t range_generation(const MemoryArrayView&, std::uint32_t address, std::size_t size) override {
         return generation(pointer(address), size);
     }
@@ -209,7 +213,8 @@ private:
     static const void* pointer(std::uint32_t address) { return os::physical_to_native(address); }
     static std::size_t region_rest(const std::uint8_t* source) {
         const auto& arena = os::arena();
-        if (source >= arena.base && source < arena.base + arena.size) return std::size_t(arena.base + arena.size - source);
+        if (source >= arena.base && source < arena.base + arena.size)
+            return std::size_t(arena.base + arena.size - source);
         std::uintptr_t begin = 0, end = 0;
         os::image_range(begin, end);
         const auto native = reinterpret_cast<std::uintptr_t>(source);
@@ -227,7 +232,9 @@ private:
         return PageGenerations::get().generation(data, size);
     }
     bool fail(std::uint32_t address, std::size_t size) {
-        if (reported_++ < 8) std::fprintf(stderr, "starlet: gx: read of 0x%x bytes at 0x%08x outside game memory\n", unsigned(size), address);
+        if (reported_++ < 8)
+            std::fprintf(stderr, "starlet: gx: read of 0x%x bytes at 0x%08x outside game memory\n", unsigned(size),
+                         address);
         return false;
     }
     unsigned reported_ = 0;
@@ -268,6 +275,7 @@ public:
         if (buffers_.size() == 8) buffers_.erase(buffers_.begin());
         buffers_.push_back(std::move(buffer));
     }
+
 private:
     std::mutex mutex_;
     std::vector<std::vector<std::uint8_t>> buffers_;
@@ -279,7 +287,9 @@ BufferPool buffer_pool;
 std::atomic<std::uint64_t> peek_tokens[1024];
 std::atomic<std::uint64_t> peek_bounds[4096];
 
-bool token_reads_efb(std::uint16_t token) { return peek_tokens[token >> 6].load(std::memory_order_relaxed) >> (token & 63) & 1; }
+bool token_reads_efb(std::uint16_t token) {
+    return peek_tokens[token >> 6].load(std::memory_order_relaxed) >> (token & 63) & 1;
+}
 
 bool sync_reads = false;
 // In frames.
@@ -300,7 +310,8 @@ EfbRegion token_region(std::uint16_t token) {
     const std::uint64_t b = peek_bounds[token & 4095].load(std::memory_order_relaxed);
     EfbRegion region;
     if ((b >> 56) && (b & 0xffff) == token) {
-        const int x0 = int(b >> 16 & 0x3ff), y0 = int(b >> 26 & 0x3ff), x1 = int(b >> 36 & 0x3ff), y1 = int(b >> 46 & 0x3ff);
+        const int x0 = int(b >> 16 & 0x3ff), y0 = int(b >> 26 & 0x3ff), x1 = int(b >> 36 & 0x3ff),
+                  y1 = int(b >> 46 & 0x3ff);
         region = {x0 - peek_margin, y0 - peek_margin, x1 - x0 + 1 + 2 * peek_margin, y1 - y0 + 1 + 2 * peek_margin};
     }
     return region;
@@ -368,11 +379,19 @@ public:
             // Once per message, so that a frequent failure cannot hide the others.
             ++draw_failures_;
             if (reported_failures_.size() < 64 && reported_failures_.insert(error.what()).second) {
-                auto f = [&](std::uint16_t a) { float v; const auto w = state.xf(a); std::memcpy(&v, &w, 4); return v; };
-                std::fprintf(stderr, "starlet: gx: draw skipped at retrace %u: %s (vat %u, %u vertices, cp a0=%08x a1=%08x a2=%08x b0=%08x vcd %08x/%08x, "
-                             "xf viewport scale %g %g %g offset %g %g %g)\n",
-                             retraces_, error.what(), draw.vat, draw.total_vertices(), state.cp(0xa0), state.cp(0xa1), state.cp(0xa2),
-                             state.cp(0xb0), state.cp(0x50), state.cp(0x60), f(0x101a), f(0x101b), f(0x101c), f(0x101d), f(0x101e), f(0x101f));
+                auto f = [&](std::uint16_t a) {
+                    float v;
+                    const auto w = state.xf(a);
+                    std::memcpy(&v, &w, 4);
+                    return v;
+                };
+                std::fprintf(
+                    stderr,
+                    "starlet: gx: draw skipped at retrace %u: %s (vat %u, %u vertices, cp a0=%08x a1=%08x a2=%08x b0=%08x vcd %08x/%08x, "
+                    "xf viewport scale %g %g %g offset %g %g %g)\n",
+                    retraces_, error.what(), draw.vat, draw.total_vertices(), state.cp(0xa0), state.cp(0xa1),
+                    state.cp(0xa2), state.cp(0xb0), state.cp(0x50), state.cp(0x60), f(0x101a), f(0x101b), f(0x101c),
+                    f(0x101d), f(0x101e), f(0x101f));
             }
         }
         return true;
@@ -390,24 +409,26 @@ public:
     }
     bool bp_write(const State& state, std::uint8_t address, std::uint32_t value) override {
         switch (address) {
-        case bp_draw_done:
-            { gx::sync_stats::Context ctx("draw-done-idle"); gx::sync_stats::Wait blocked("draw-done-idle (gpu)"); renderer_.wait_until_idle(); }
+        case bp_draw_done: {
+            gx::sync_stats::Context ctx("draw-done-idle");
+            gx::sync_stats::Wait blocked("draw-done-idle (gpu)");
+            renderer_.wait_until_idle();
+        }
             frame_event('D');
             deliver({true, 0, -1});
             break;
-        case bp_token:
-            token_.store(std::uint16_t(value), std::memory_order_release);
-            break;
+        case bp_token: token_.store(std::uint16_t(value), std::memory_order_release); break;
         case bp_token_interrupt:
             token_.store(std::uint16_t(value), std::memory_order_release);
-            { gx::sync_stats::Context ctx("draw-sync-idle"); gx::sync_stats::Wait blocked("draw-sync-idle (gpu)"); renderer_.wait_until_idle(); }
+            {
+                gx::sync_stats::Context ctx("draw-sync-idle");
+                gx::sync_stats::Wait blocked("draw-sync-idle (gpu)");
+                renderer_.wait_until_idle();
+            }
             deliver(token_interrupt(std::uint16_t(value)));
             break;
-        case bp_copy:
-            copy(state, value);
-            break;
-        default:
-            break;
+        case bp_copy: copy(state, value); break;
+        default: break;
         }
         return true;
     }
@@ -418,7 +439,8 @@ public:
     std::uint16_t token() const { return token_.load(std::memory_order_acquire); }
     void set_events(GpuEvents events) { events_ = events; }
     bool peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value) const {
-        return depth ? renderer_.peek_depth_snapshot(index, x, y, value) : renderer_.peek_color_snapshot(index, x, y, value);
+        return depth ? renderer_.peek_depth_snapshot(index, x, y, value)
+                     : renderer_.peek_color_snapshot(index, x, y, value);
     }
     std::uint32_t peek_snapshot_wait(int index, bool depth, int x, int y) {
         renderer_.wait_snapshot(index);
@@ -501,25 +523,32 @@ public:
     }
 
 private:
-    static std::uint32_t word(std::uint8_t address, std::uint32_t value) { return std::uint32_t{address} << 24 | (value & 0xffffff); }
+    static std::uint32_t word(std::uint8_t address, std::uint32_t value) {
+        return std::uint32_t{address} << 24 | (value & 0xffffff);
+    }
 
     void trace(const State& state, const Draw& draw) {
-        auto f = [&](std::uint16_t a) { float v; const auto w = state.xf(a); std::memcpy(&v, &w, 4); return v; };
-        std::printf("gx draw: prim 0x%02x vat %u verts %u viewport %g %g %g %g %g %g proj %g %g %g %g %g %g type %u "
-                    "pos0 %g %g %g %g gen 0x%06x vtx %02x%02x%02x%02x mtxidx %u row %g %g %g %g | %g %g %g %g | %g %g %g %g "
-                    "normal %u pnidx %u bprev %llu xfrev %llu xfmem %llu retrace %u bpstate %llu tevreg %06x %06x\n",
-                    draw.primitive, draw.vat, draw.total_vertices(), f(0x101a), f(0x101b), f(0x101c), f(0x101d),
-                    f(0x101e), f(0x101f), f(0x1020), f(0x1021), f(0x1022), f(0x1023), f(0x1024), f(0x1025),
-                    state.xf(0x1026), f(0), f(1), f(2), f(3), state.bp(0), draw.vertices.data[0], draw.vertices.data[1],
-                    draw.vertices.data[2], draw.vertices.data[3], state.matrix_index(0),
-                    f(state.matrix_index(0) * 4u + 0), f(state.matrix_index(0) * 4u + 1), f(state.matrix_index(0) * 4u + 2),
-                    f(state.matrix_index(0) * 4u + 3), f(state.matrix_index(0) * 4u + 4), f(state.matrix_index(0) * 4u + 5),
-                    f(state.matrix_index(0) * 4u + 6), f(state.matrix_index(0) * 4u + 7), f(state.matrix_index(0) * 4u + 8),
-                    f(state.matrix_index(0) * 4u + 9), f(state.matrix_index(0) * 4u + 10), f(state.matrix_index(0) * 4u + 11),
-                    unsigned(draw.layout.normal.mode), unsigned(draw.layout.matrix_indices[0]),
-                    (unsigned long long)state.bp_state_revision(), (unsigned long long)state.xf_register_revision(),
-                    (unsigned long long)state.xf_memory_revision(), retraces_, (unsigned long long)state.bp_state_revision(),
-                    state.bp(0xe2), state.bp(0xe3));
+        auto f = [&](std::uint16_t a) {
+            float v;
+            const auto w = state.xf(a);
+            std::memcpy(&v, &w, 4);
+            return v;
+        };
+        std::printf(
+            "gx draw: prim 0x%02x vat %u verts %u viewport %g %g %g %g %g %g proj %g %g %g %g %g %g type %u "
+            "pos0 %g %g %g %g gen 0x%06x vtx %02x%02x%02x%02x mtxidx %u row %g %g %g %g | %g %g %g %g | %g %g %g %g "
+            "normal %u pnidx %u bprev %llu xfrev %llu xfmem %llu retrace %u bpstate %llu tevreg %06x %06x\n",
+            draw.primitive, draw.vat, draw.total_vertices(), f(0x101a), f(0x101b), f(0x101c), f(0x101d), f(0x101e),
+            f(0x101f), f(0x1020), f(0x1021), f(0x1022), f(0x1023), f(0x1024), f(0x1025), state.xf(0x1026), f(0), f(1),
+            f(2), f(3), state.bp(0), draw.vertices.data[0], draw.vertices.data[1], draw.vertices.data[2],
+            draw.vertices.data[3], state.matrix_index(0), f(state.matrix_index(0) * 4u + 0),
+            f(state.matrix_index(0) * 4u + 1), f(state.matrix_index(0) * 4u + 2), f(state.matrix_index(0) * 4u + 3),
+            f(state.matrix_index(0) * 4u + 4), f(state.matrix_index(0) * 4u + 5), f(state.matrix_index(0) * 4u + 6),
+            f(state.matrix_index(0) * 4u + 7), f(state.matrix_index(0) * 4u + 8), f(state.matrix_index(0) * 4u + 9),
+            f(state.matrix_index(0) * 4u + 10), f(state.matrix_index(0) * 4u + 11), unsigned(draw.layout.normal.mode),
+            unsigned(draw.layout.matrix_indices[0]), (unsigned long long)state.bp_state_revision(),
+            (unsigned long long)state.xf_register_revision(), (unsigned long long)state.xf_memory_revision(), retraces_,
+            (unsigned long long)state.bp_state_revision(), state.bp(0xe2), state.bp(0xe3));
         std::printf("gx bp changes:");
         for (unsigned a = 0; a < 256; ++a)
             if (state.bp(std::uint8_t(a)) != traced_bp_[a]) {
@@ -534,12 +563,13 @@ private:
         unsigned long long draws = 0, indexed = 0;
         for (unsigned op = 0x80; op <= 0xb8; op += 8) draws += c.general[op];
         for (unsigned op : {0x20u, 0x28u, 0x30u, 0x38u}) indexed += c.general[op];
-        std::printf("gpu decode: fast bp %llu cp %llu xf %llu nop %llu; general bp %llu cp %llu xf %llu indexed xf %llu "
-                    "draws %llu calls %llu; lists %llu (%llu bytes)\n",
-                    (unsigned long long)c.fast_bp, (unsigned long long)c.fast_cp, (unsigned long long)c.fast_xf,
-                    (unsigned long long)c.nops, (unsigned long long)c.general[0x61], (unsigned long long)c.general[0x08],
-                    (unsigned long long)c.general[0x10], indexed, draws, (unsigned long long)c.general[0x40],
-                    (unsigned long long)c.lists, (unsigned long long)c.list_bytes);
+        std::printf(
+            "gpu decode: fast bp %llu cp %llu xf %llu nop %llu; general bp %llu cp %llu xf %llu indexed xf %llu "
+            "draws %llu calls %llu; lists %llu (%llu bytes)\n",
+            (unsigned long long)c.fast_bp, (unsigned long long)c.fast_cp, (unsigned long long)c.fast_xf,
+            (unsigned long long)c.nops, (unsigned long long)c.general[0x61], (unsigned long long)c.general[0x08],
+            (unsigned long long)c.general[0x10], indexed, draws, (unsigned long long)c.general[0x40],
+            (unsigned long long)c.lists, (unsigned long long)c.list_bytes);
     }
 
     void dump_efb(unsigned retrace) {
@@ -566,12 +596,16 @@ private:
         auto* destination = static_cast<std::uint8_t*>(os::physical_to_native(address));
         const bool clear = (value >> 11) & 1;
         if ((value >> 14) & 1) {
-            if (dump_pending_) { dump_efb(dump_pending_); dump_pending_ = 0; }
-            const auto plan = plan_display_copy(
-                state, {word(0x49, state.bp(0x49)), word(0x4a, state.bp(0x4a)), word(0x4d, state.bp(0x4d)),
-                        // Without the execute bits (clear, to-XFB).
-                        value & 0xffffu & ~((1u << 11) | (1u << 14))},
-                clear);
+            if (dump_pending_) {
+                dump_efb(dump_pending_);
+                dump_pending_ = 0;
+            }
+            const auto plan =
+                plan_display_copy(state,
+                                  {word(0x49, state.bp(0x49)), word(0x4a, state.bp(0x4a)), word(0x4d, state.bp(0x4d)),
+                                   // Without the execute bits (clear, to-XFB).
+                                   value & 0xffffu & ~((1u << 11) | (1u << 14))},
+                                  clear);
             const std::size_t bytes = display_copy_bytes(plan);
             if (!os::game_visible(destination, bytes)) {
                 std::fprintf(stderr, "starlet: gx: display copy to 0x%08x outside game memory\n", address);
@@ -580,12 +614,14 @@ private:
             renderer_.copy_display(plan, destination, bytes);
             PageGenerations::get().wrote(destination, bytes);
             next_display_frame();
-            frame_buffers_[reinterpret_cast<std::uintptr_t>(destination)] = {unsigned(plan.width), unsigned(plan.height), plan.stride};
+            frame_buffers_[reinterpret_cast<std::uintptr_t>(destination)] = {unsigned(plan.width),
+                                                                             unsigned(plan.height), plan.stride};
         } else {
             const bool depth = (state.bp(0x43) & 7) == 3;
-            const auto plan = plan_texture_copy(
-                state, {word(0x49, state.bp(0x49)), word(0x4a, state.bp(0x4a)), word(0x4d, state.bp(0x4d)), word(0x52, value), depth},
-                clear);
+            const auto plan = plan_texture_copy(state,
+                                                {word(0x49, state.bp(0x49)), word(0x4a, state.bp(0x4a)),
+                                                 word(0x4d, state.bp(0x4d)), word(0x52, value), depth},
+                                                clear);
             const std::size_t bytes = texture_copy_bytes(plan);
             if (!os::game_visible(destination, bytes)) {
                 std::fprintf(stderr, "starlet: gx: texture copy to 0x%08x outside game memory\n", address);
@@ -638,8 +674,8 @@ private:
             } catch (const std::exception& error) {
                 const auto& st = decoder_->state();
                 char detail[160];
-                std::snprintf(detail, sizeof detail, " (bp 00=%06x 22=%06x 43=%06x 44=%06x 68=%06x)", st.bp(0x00), st.bp(0x22),
-                              st.bp(0x43), st.bp(0x44), st.bp(0x68));
+                std::snprintf(detail, sizeof detail, " (bp 00=%06x 22=%06x 43=%06x 44=%06x 68=%06x)", st.bp(0x00),
+                              st.bp(0x22), st.bp(0x43), st.bp(0x44), st.bp(0x68));
                 report(std::string("GX command failed: ") + error.what() + detail);
                 decoder_->recover();
                 try {
@@ -739,18 +775,21 @@ private:
         const EfbRegion region = token_region(token);
         if (sync_reads) return {false, token, renderer_.snapshot_efb(region)};
         unsigned ordinal = 0;
-        auto count = std::find_if(token_counts_.begin(), token_counts_.end(), [&](const auto& c) { return c.first == token; });
+        auto count =
+            std::find_if(token_counts_.begin(), token_counts_.end(), [&](const auto& c) { return c.first == token; });
         if (count == token_counts_.end()) token_counts_.push_back({token, 1});
         else ordinal = count->second++;
         auto group = std::find_if(token_groups_.begin(), token_groups_.end(),
                                   [&](const TokenGroup& g) { return g.token == token && g.ordinal == ordinal; });
-        if (group == token_groups_.end()) group = token_groups_.insert(token_groups_.end(), TokenGroup{token, ordinal, ~0u, -1});
+        if (group == token_groups_.end())
+            group = token_groups_.insert(token_groups_.end(), TokenGroup{token, ordinal, ~0u, -1});
         const int current = renderer_.snapshot_efb(region);
         Interrupt i{false, token, -1};
         if (peek_lag && group->snapshot >= 0 && group->frame + 1 == display_frame_ && !poked_) {
             i.snapshot = group->snapshot;
             renderer_.retain_snapshot(group->snapshot);
-            for (unsigned k = 0; k < peek_lag && group->past[k] >= 0 && group->past_frames[k] + 2 + k == display_frame_; ++k) {
+            for (unsigned k = 0; k < peek_lag && group->past[k] >= 0 && group->past_frames[k] + 2 + k == display_frame_;
+                 ++k) {
                 i.fallbacks[k] = group->past[k];
                 renderer_.retain_snapshot(group->past[k]);
             }
@@ -771,7 +810,8 @@ private:
             group->drop_past(renderer_);
             gx::sync_stats::note(group->snapshot < 0 ? "token: first appearance of its group, own snapshot"
                                  : group->frame + 1 != display_frame_ ? "token: group skipped a frame, own snapshot"
-                                 : "token: EFB poked this frame, own snapshot", 0);
+                                                                      : "token: EFB poked this frame, own snapshot",
+                                 0);
             if (group->snapshot >= 0) renderer_.release_snapshot(group->snapshot);
             if (current >= 0) i.snapshot = renderer_.snapshot_efb(region);
         }
@@ -809,9 +849,10 @@ private:
     }
     // Uses the newest snapshot that is read back and releases the others. False when there is none yet.
     bool settle(Interrupt& i) {
-        static const char* const answered[max_peek_lag + 1] = {
-            "token: answered from last frame's snapshot", "token: answered from the snapshot two frames back",
-            "token: answered from the snapshot three frames back", "token: answered from the snapshot four frames back"};
+        static const char* const answered[max_peek_lag + 1] = {"token: answered from last frame's snapshot",
+                                                               "token: answered from the snapshot two frames back",
+                                                               "token: answered from the snapshot three frames back",
+                                                               "token: answered from the snapshot four frames back"};
         if (i.snapshot >= 0 && !renderer_.snapshot_ready(i.snapshot)) {
             unsigned k = 0;
             while (k < max_peek_lag && i.fallbacks[k] >= 0 && !renderer_.snapshot_ready(i.fallbacks[k])) ++k;
@@ -890,7 +931,9 @@ void start_gpu(GpuSetup setup) {
     sync_reads = setup.sync_reads || (exact && std::strcmp(exact, "1") == 0);
     const char* lag = std::getenv("STARLET_GX_PEEK_LAG");
     const unsigned lag_frames = lag && lag[0] >= '1' && lag[0] <= '3' && !lag[1] ? unsigned(lag[0] - '0') : 0;
-    peek_lag = sync_reads ? 0 : std::max(lag_frames, setup.peek_lag ? std::clamp(setup.peek_lag_frames, 1u, max_peek_lag) : 0u);
+    peek_lag = sync_reads
+                   ? 0
+                   : std::max(lag_frames, setup.peek_lag ? std::clamp(setup.peek_lag_frames, 1u, max_peek_lag) : 0u);
     const char* ahead = std::getenv("STARLET_GX_FRAME_AHEAD");
     setup.frame_ahead = setup.frame_ahead || (ahead && std::strcmp(ahead, "1") == 0);
     host_allocation_scope host;
@@ -964,7 +1007,9 @@ bool gpu_peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value
     return gpu->peek_snapshot(index, depth, x, y, value);
 }
 
-std::uint32_t gpu_peek_snapshot_wait(int index, bool depth, int x, int y) { return gpu->peek_snapshot_wait(index, depth, x, y); }
+std::uint32_t gpu_peek_snapshot_wait(int index, bool depth, int x, int y) {
+    return gpu->peek_snapshot_wait(index, depth, x, y);
+}
 
 void gpu_release_snapshot(int index) { gpu->release_snapshot(index); }
 

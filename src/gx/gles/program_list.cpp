@@ -11,7 +11,11 @@ constexpr char earlier_header[] = "# galaxy program list 1\n";
 
 std::uint64_t key(const std::vector<std::uint32_t>& words) {
     std::uint64_t h = 14695981039346656037ull;
-    for (auto w : words) { h ^= w; h *= 1099511628211ull; h ^= h >> 29; }
+    for (auto w : words) {
+        h ^= w;
+        h *= 1099511628211ull;
+        h ^= h >> 29;
+    }
     return h;
 }
 } // namespace
@@ -32,7 +36,8 @@ std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& pat
             std::vector<std::uint32_t> words;
             const char* at = line.c_str();
             char* end = nullptr;
-            for (unsigned long v; (v = std::strtoul(at, &end, 16)), end != at; at = end) words.push_back(static_cast<std::uint32_t>(v));
+            for (unsigned long v; (v = std::strtoul(at, &end, 16)), end != at; at = end)
+                words.push_back(static_cast<std::uint32_t>(v));
             if (!words.empty()) lists.push_back(std::move(words));
         }
         line.clear();
@@ -46,7 +51,8 @@ std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32
     if (words.empty()) return nullptr;
     // Options follow the batched word.
     std::uint32_t options = 0;
-    if (words.size() == fast_program_words + 2 && words[fast_program_words] == batched_program_word && words.back() && !(words.back() & ~batched_options_mask)) {
+    if (words.size() == fast_program_words + 2 && words[fast_program_words] == batched_program_word && words.back() &&
+        !(words.back() & ~batched_options_mask)) {
         options = words.back();
         words.pop_back();
     }
@@ -59,7 +65,8 @@ std::shared_ptr<const DirectProgram> plan_listed_program(std::vector<std::uint32
     std::uint8_t latched = 0;
     if (!direct_program_state(words, state, layout, &latched)) return nullptr;
     // As the renderer plans them, batched variants have no latch.
-    auto planned = plan_direct_program(state, layout, fetch, DirectShading::fast, batched, batched ? 0 : latched, instanced, options);
+    auto planned = plan_direct_program(state, layout, fetch, DirectShading::fast, batched, batched ? 0 : latched,
+                                       instanced, options);
     return planned ? std::move(planned.program) : nullptr;
 }
 
@@ -76,7 +83,10 @@ void ProgramList::record(const std::vector<std::uint32_t>& words) {
     if (failed_ || !known_.insert(key(words)).second) return;
     if (!file_) {
         file_ = std::fopen(path_.c_str(), "a+");
-        if (!file_) { failed_ = true; return; }
+        if (!file_) {
+            failed_ = true;
+            return;
+        }
         std::fseek(file_, 0, SEEK_END);
         if (std::ftell(file_) == 0) std::fputs(header, file_);
         else {
