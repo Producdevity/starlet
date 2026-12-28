@@ -55,6 +55,7 @@ extern unsigned blits;
 extern GLuint blit_source, blit_destination;
 extern std::array<GLint, 4> blit_rect, viewport, scissor, clear_scissor;
 extern std::array<GLint, 3> last_ivec3;
+extern unsigned selections[16];
 extern unsigned clears, uploads, draws, draw_first, sampler_seen, pack_seen, unpack_seen, pack_pbo_seen, unpack_pbo_seen;
 extern std::size_t pack_required, unpack_required;
 extern std::map<GLuint, GLuint> color_attachments;
@@ -909,6 +910,22 @@ void large_texture_working_set() {
             return {texels.data() + (address - 0x8000), size};
         }
     };
+    {
+        GlesRenderer renderer;
+        Fixture f;
+        const auto command = f.command();
+        Textures memory;
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            glActiveTexture(GL_TEXTURE1);
+            const auto before = fake::selections[3];
+            for (unsigned i = 0; i < 3; ++i) {
+                f.bp(0x97, (0x8000 + i * 0x100) >> 5);
+                renderer.draw_direct(f.decoder.state(), command, memory);
+            }
+            renderer.wait_until_idle();
+            check(fake::selections[3] == before + 1, "three images on unit 3 select it once per segment");
+        }
+    }
     const unsigned count = 400;
     const auto uploads = [&](const GlesLimits& limits) {
         GlesRenderer renderer(limits); Fixture f; const auto command = f.command();

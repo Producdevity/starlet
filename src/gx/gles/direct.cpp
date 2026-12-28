@@ -3529,7 +3529,7 @@ struct GlesDirect::Impl {
         fixed_state(depth, tile.framebuffer);
         const Program* program = nullptr;
         GLuint bound_vao = vao, bound_fog = 0;
-        std::uint32_t run = ~0u, state = ~0u;
+        std::uint32_t run = ~0u, state = ~0u, active_unit = ~0u;
         Blocks bound_blocks{no_block, no_block, no_block};
         std::array<GLuint, 8> bound{}, bound_samplers{};
         std::array<std::uint32_t, 3> latches{{~0u, ~0u, ~0u}};
@@ -3547,7 +3547,7 @@ struct GlesDirect::Impl {
             last_issued = &r;
             if (!r.program->plan->fast && target.format(r.program->plan->rgba6)) { fixed_state(depth, 0); fresh = true; }
             if (fresh) {
-                program = nullptr; run = state = ~0u; bound_blocks = {no_block, no_block, no_block}; latches = {{~0u, ~0u, ~0u}};
+                program = nullptr; run = state = active_unit = ~0u; bound_blocks = {no_block, no_block, no_block}; latches = {{~0u, ~0u, ~0u}};
                 bound_vao = vao;
                 for (unsigned i = 0; i < 8; ++i) { bound[i] = ~0u; bound_samplers[i] = ~0u; }
                 fresh = false;
@@ -3599,7 +3599,8 @@ struct GlesDirect::Impl {
                 const unsigned map = __builtin_ctz(changed);
                 changed &= changed - 1;
                 if (bound[map] != r.textures[map]) {
-                    glActiveTexture(GL_TEXTURE0 + map); glBindTexture(GL_TEXTURE_2D, r.textures[map]); bound[map] = r.textures[map];
+                    if (active_unit != map) { glActiveTexture(GL_TEXTURE0 + map); active_unit = map; }
+                    glBindTexture(GL_TEXTURE_2D, r.textures[map]); bound[map] = r.textures[map];
                 }
                 if (bound_samplers[map] != r.samplers[map]) { glBindSampler(map, r.samplers[map]); bound_samplers[map] = r.samplers[map]; }
             }
