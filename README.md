@@ -45,7 +45,6 @@ field types and Gekko intrinsics that decompiled code needs to compile.
 | The Legend of Zelda: The Wind Waker | [tww-linux-arm-port](https://github.com/Producdevity/tww-linux-arm-port), on [SwitchWaker](https://github.com/centollOS/SwitchWaker) |
 | The Legend of Zelda: Twilight Princess | [dusklight-linux-arm-port](https://github.com/Producdevity/dusklight-linux-arm-port), on [Dusklight](https://github.com/bmdhacks/dusklight) |
 | Tales of Symphonia | [tales-of-symphonia-recomp](https://github.com/localhostidiot/tales-of-symphonia-recomp) |
-| PK Colosseum | [pk-colosseum](https://github.com/localhostidiot/pk-colosseum) |
 | Custom Robo | [custo-robot](https://github.com/localhostidiot/custo-robot) |
 
 ## Building
