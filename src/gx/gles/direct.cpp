@@ -8,6 +8,7 @@
 #include "hash.hpp"
 #include "line_point_setup.hpp"
 #include "program_linker.hpp"
+#include "program_table.hpp"
 #include "recording_clock.hpp"
 #include "resident_ranges.hpp"
 #include "uniforms.hpp"
@@ -418,18 +419,14 @@ struct GlesDirect::Impl {
     gl::RenderPass own_pass;
     gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
+    RecordingClock clock;
     VertexArrays vertex_arrays;
     SegmentObjects objects{[this](auto op, bool wait) { run_gl(std::move(op), wait); },
                            [this](GLuint texture) { settle_copy(texture); }, vertex_arrays};
     UnreportedWrites unreported;
-    std::vector<std::unique_ptr<Program>> programs;
+    ProgramTable programs{limits, fetch, clock, stats, [this](auto program) { evicted(std::move(program)); }};
     std::optional<ProgramLinker> linker;
     std::atomic<std::uint64_t> unready_draws{0};
-    struct ProgramWords {
-        std::vector<std::uint32_t> words;
-        Program* program;
-    };
-    std::unordered_multimap<std::uint64_t, ProgramWords> program_index;
     std::vector<std::unique_ptr<Texture>> textures;
     std::unordered_multimap<std::uint64_t, Texture*> texture_index;
     std::vector<std::pair<std::uint32_t, GLuint>> samplers;
@@ -496,7 +493,7 @@ struct GlesDirect::Impl {
         std::uint64_t segment = 0, lights = 0, rows = 0;
         std::uint32_t offset = 0;
     } last_post;
-    std::vector<std::uint32_t> indices, words;
+    std::vector<std::uint32_t> indices;
     std::vector<Record> records;
     std::vector<DrawStateRecord> states;
     std::vector<DirectRasterState> raster_states;
@@ -688,24 +685,9 @@ struct GlesDirect::Impl {
         cached.expanded = expanded;
         return {};
     }
-    RecordingClock clock;
     std::uint64_t sequence = 0;
     // The last frame that used every texture.
     std::uint64_t textures_in_use = 0;
-    // bp ignores TEV colour writes and cp array bindings, which change between most draws.
-    struct {
-        bool valid = false;
-        std::uint64_t bp = 0, cp = 0, xf = 0;
-        std::uint32_t registers = 0;
-        std::uint8_t vat = 0;
-        Program* program = nullptr;
-        std::uint8_t latch = 0;
-    } last_program;
-    struct {
-        bool valid = false;
-        std::uint64_t bp = 0;
-        std::uint32_t word = 0;
-    } last_registers;
     struct {
         std::uint64_t bp = 0;
         const Program* program = nullptr;
@@ -882,11 +864,6 @@ struct GlesDirect::Impl {
         last_post = {true, clock.segment, state.xf_post_light_revision(), rows, offset};
         return offset;
     }
-    // Its address may come back.
-    void forget_program(const Program* p) {
-        if (last_uniform.program == p) last_uniform.valid = false;
-        if (last_shared.program == p) last_shared.valid = false;
-    }
     std::vector<std::uint8_t> batch_vertices, expansion;
     void textures_changed() {
         last_textures.valid = false;
@@ -930,8 +907,7 @@ struct GlesDirect::Impl {
             run_gl(
                 [this] {
                     objects.run_all();
-                    for (const auto& p : programs)
-                        if (p->linked.name) glDeleteProgram(p->linked.name);
+                    programs.destroy();
                     for (const auto& t : textures)
                         if (t->name) glDeleteTextures(1, &t->name);
                     for (const auto& s : samplers) glDeleteSamplers(1, &s.second);
@@ -977,113 +953,6 @@ struct GlesDirect::Impl {
     }
     void settle_copy(GLuint texture) {
         if (target.settle_copy) target.settle_copy(texture);
-    }
-    Program& program(const State& state, const Draw& draw) {
-        if (!(last_registers.valid && last_registers.bp == state.bp_revision()))
-            last_registers = {true, state.bp_revision(), direct_program_register_word(state, limits.shading)};
-        const auto registers = last_registers.word;
-        if (last_program.valid && last_program.bp == state.bp_state_revision() &&
-            last_program.cp == state.cp_layout_revision() && last_program.xf == state.xf_register_revision() &&
-            last_program.vat == draw.vat && last_program.registers == registers &&
-            last_program.latch == latch_components) {
-            ++stats.program_hits;
-            use(*last_program.program);
-            return *last_program.program;
-        }
-        const auto key = direct_program_key(state, draw.layout, fetch, limits.shading, latch_components);
-        const auto hash = key.hash;
-        Program* found = find_program(hash, [&](const auto& other) { return key.matches(state, other); });
-        if (!found) {
-            direct_program_words(state, draw.layout, fetch, limits.shading, words, latch_components);
-            auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, false, latch_components);
-            if (!planned) throw std::runtime_error(planned.status.message);
-            found = &create_program(hash, std::move(planned.program));
-            found->batchable = batchable(*found->plan);
-            found->instanceable = instanceable(*found->plan);
-            found->rejectable = rejectable(*found->plan);
-        } else ++stats.program_hits;
-        use(*found);
-        last_program = {true,
-                        state.bp_state_revision(),
-                        state.cp_layout_revision(),
-                        state.xf_register_revision(),
-                        registers,
-                        draw.vat,
-                        found,
-                        latch_components};
-        return *found;
-    }
-    // Whether TEV registers of zero can fail the alpha test for every texel. Draws of other programs are not checked.
-    static bool rejectable(const DirectProgram& p) {
-        TevUniforms zero;
-        zero.alpha_reference = {254, 254};
-        return p.fast && alpha_test_always_fails(p.tev, zero);
-    }
-    // Batched positions are in eye space, so the program may read no object-space input.
-    static bool batchable(const DirectProgram& p) {
-        return p.fast && !p.transform.latched_normal && !transform_reads_object_space(p.transform);
-    }
-    template <class Match> Program* find_program(std::uint64_t hash, Match matches) const {
-        const auto range = program_index.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it)
-            if (matches(it->second.words)) return it->second.program;
-        return nullptr;
-    }
-    void use(Program& p) {
-        p.used = ++sequence;
-        p.segment = clock.segment;
-    }
-    // The program of base's words followed by word; plan runs when it does not exist yet. Null when plan fails.
-    template <class Plan> Program* derived_program(const Program& base, std::uint32_t word, Plan plan) {
-        words = base.words;
-        words.push_back(word);
-        const auto hash = hash_words(words);
-        if (auto* found = find_program(hash, [&](const auto& other) { return other == words; })) return found;
-        auto planned = plan();
-        return planned ? &create_program(hash, std::move(planned.program)) : nullptr;
-    }
-    Program* batched_program(Program& base, const State& state, const Draw& draw) {
-        if (!base.batched)
-            base.batched = derived_program(base, batched_program_word, [&] {
-                return plan_direct_program(state, draw.layout, fetch, limits.shading, true);
-            });
-        if (!base.batched) {
-            base.batchable = false;
-            return nullptr;
-        }
-        use(*base.batched);
-        return base.batched;
-    }
-    Program* batched_variant(Program& p, const State& state, const Draw& draw, std::uint32_t options) {
-        if (!options) return &p;
-        auto& variant = p.variants[options];
-        if (!variant)
-            variant = derived_program(p, options, [&] {
-                auto planned = plan_direct_program(state, draw.layout, fetch, limits.shading, true, 0, false, options);
-                if (!planned) throw std::runtime_error(planned.status.message);
-                return planned;
-            });
-        use(*variant);
-        return variant;
-    }
-    // Emboss texgens read the normal matrix outside the instanced rows; see generate_transform_glsl.
-    static bool instanceable(const DirectProgram& p) {
-        if (!p.fast || p.batched) return false;
-        for (unsigned i = 0; i < p.transform.texgen_count; ++i)
-            if (p.transform.texgens[i].type == 1) return false;
-        return true;
-    }
-    Program* instanced_program(Program& base, const State& state, const Draw& draw) {
-        if (!base.instanced)
-            base.instanced = derived_program(base, instanced_program_word, [&] {
-                return plan_direct_program(state, draw.layout, fetch, limits.shading, false, latch_components, true);
-            });
-        if (!base.instanced) {
-            base.instanceable = false;
-            return nullptr;
-        }
-        use(*base.instanced);
-        return base.instanced;
     }
     // rows are in pack_matrix_rows order.
     void append_instance_rows(const TransformVector* rows, bool normal) {
@@ -1142,7 +1011,7 @@ struct GlesDirect::Impl {
         if (std::memcmp(base + instance_rows * 16, draw_rows.data() + instance_rows, bytes - instance_rows * 16))
             return false;
         if (!grouped) {
-            Program* variant = instanced_program(p, state, draw);
+            Program* variant = programs.instanced(p, state, draw, latch_components);
             if (!variant) return false;
             const auto first = (uniforms.size() + uniform_alignment - 1) / uniform_alignment * uniform_alignment;
             uniforms.resize(first);
@@ -1160,33 +1029,6 @@ struct GlesDirect::Impl {
         ++stats.instanced_draws;
         return true;
     }
-    // Linked on the GL thread before its first draw. Words that differ only in registers the program ignores share one
-    // program.
-    Program& create_program(std::uint64_t hash, std::shared_ptr<const DirectProgram> plan) {
-        ++stats.program_misses;
-        const auto source_hash =
-            hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->vertex.data()), plan->vertex.size()) ^
-            hash_bytes(reinterpret_cast<const std::uint8_t*>(plan->fragment.data()), plan->fragment.size());
-        const auto same = std::find_if(programs.begin(), programs.end(), [&](const auto& p) {
-            return p->source_hash == source_hash && same_direct_program(*p->plan, *plan);
-        });
-        Program* found = same == programs.end() ? nullptr : same->get();
-        if (!found) {
-            auto entry = std::make_unique<Program>();
-            entry->words = words;
-            entry->source_hash = source_hash;
-            entry->plan = std::move(plan);
-            found = entry.get();
-            programs.push_back(std::move(entry));
-        }
-        if (program_index.size() >= limits.programs * 16)
-            for (auto it = program_index.begin(); it != program_index.end();)
-                it = it->second.words == it->second.program->words ? std::next(it) : program_index.erase(it);
-        program_index.emplace(hash, ProgramWords{words, found});
-        use(*found);
-        evict_programs(found);
-        return *found;
-    }
     inline static const std::vector<std::uint32_t> palette_words{internal_program_word, 0, 0, 0},
         compose_words{internal_program_word, 0, 1, 0};
     std::optional<GlesInternalPrograms::Sources> internal_sources(const std::vector<std::uint32_t>& words) const {
@@ -1194,42 +1036,26 @@ struct GlesDirect::Impl {
         if (words == compose_words) return GlesInternalPrograms::Sources{palette_vertex, compose_fragment};
         return target.internal_sources ? target.internal_sources(words) : std::nullopt;
     }
+    void evicted(std::unique_ptr<Program> program) {
+        const auto* p = program.get();
+        if (batch.program == p) batch.valid = false;
+        for (auto& ways : state_plans)
+            for (auto& cached : ways)
+                if (cached.program == p) cached.program = nullptr;
+        // Its address may come back.
+        if (last_uniform.program == p) last_uniform.valid = false;
+        if (last_shared.program == p) last_shared.valid = false;
+        last_alpha.program = nullptr;
+        // Queued segments may still draw with it.
+        objects.retire([retired = std::shared_ptr<Program>(std::move(program))] {
+            if (retired->linked.name) glDeleteProgram(retired->linked.name);
+        });
+    }
     // Culled draws request their program too, so it is built before the model enters the view.
     void warm(Program& p) {
         if (p.warmed_segment == clock.segment) return;
         p.warmed_segment = clock.segment;
         warming.push_back(&p);
-    }
-    void evict_programs(const Program* keep) {
-        while (programs.size() > limits.programs) {
-            auto oldest = programs.end();
-            for (auto it = programs.begin(); it != programs.end(); ++it)
-                if (it->get() != keep && (*it)->segment != clock.segment &&
-                    (oldest == programs.end() || (*it)->used < (*oldest)->used))
-                    oldest = it;
-            if (oldest == programs.end()) return;
-            for (auto it = program_index.begin(); it != program_index.end();)
-                it = it->second.program == oldest->get() ? program_index.erase(it) : std::next(it);
-            for (auto& other : programs) {
-                if (other->batched == oldest->get()) other->batched = nullptr;
-                for (auto& variant : other->variants)
-                    if (variant == oldest->get()) variant = nullptr;
-                if (other->instanced == oldest->get()) other->instanced = nullptr;
-            }
-            if (batch.program == oldest->get()) batch.valid = false;
-            for (auto& ways : state_plans)
-                for (auto& cached : ways)
-                    if (cached.program == oldest->get()) cached.program = nullptr;
-            forget_program(oldest->get());
-            // Queued segments may still draw with it.
-            std::shared_ptr<Program> retired(oldest->release());
-            objects.retire([retired] {
-                if (retired->linked.name) glDeleteProgram(retired->linked.name);
-            });
-            programs.erase(oldest);
-            last_program.valid = false;
-            last_alpha.program = nullptr;
-        }
     }
     GLuint sampler(const TextureSampler& s) {
         const bool fast = limits.shading == DirectShading::fast;
@@ -2732,7 +2558,7 @@ struct GlesDirect::Impl {
             const unsigned row = state.matrix_index(static_cast<std::uint8_t>(1 + i));
             if (row + 3 > pn && row < pn + 3) return false;
         }
-        Program* p = batched_program(base, state, draw);
+        Program* p = programs.batched(base, state, draw);
         if (!p) return false;
         auto setup = expanded ? line_point_setup(state, *p->plan, draw.primitive) : LinePointSetup{};
         // A line thinner than a rendered pixel would break up.
@@ -2863,7 +2689,7 @@ struct GlesDirect::Impl {
         const auto fog = p->plan->fog;
         const bool flat_fog = limits.vertex_fog && !expanded && (fog & 7) && !(fog & 16) && !p->plan->z_texture.op &&
                               one_fog(state, state_view(planned_index).raster, eye_bounds[5], eye_bounds[2]);
-        Program* drawn = batched_variant(*p, state, draw, batch.options | (flat_fog ? batched_vertex_fog : 0u));
+        Program& drawn = programs.variant(*p, state, draw, batch.options | (flat_fog ? batched_vertex_fog : 0u));
         static constexpr float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         if (added_indices &&
             outside_clip(state, identity,
@@ -2871,7 +2697,7 @@ struct GlesDirect::Impl {
             vertices.resize(first);
             indices.resize(indices.size() - added_indices);
             ++stats.culled_draws;
-            warm(*drawn);
+            warm(drawn);
             return true;
         }
         if (records.empty())
@@ -2884,7 +2710,7 @@ struct GlesDirect::Impl {
         if (batch.options & batched_zero_alpha) ++stats.zero_alpha_draws;
         if (flat_fog) ++stats.vertex_fog_draws;
         if (added_indices)
-            push_record(*drawn, static_cast<std::uint32_t>(indices.size() - added_indices), added_indices, low,
+            push_record(drawn, static_cast<std::uint32_t>(indices.size() - added_indices), added_indices, low,
                         low + added - 1, latches, batch.state, blocks, batch.textures, batch.samplers);
         check_segment();
         return true;
@@ -2911,10 +2737,10 @@ struct GlesDirect::Impl {
             ++stats.culled_draws;
             return;
         }
-        auto& p = program(state, draw);
+        auto& p = programs.find(state, draw, latch_components);
         if (rejects_every_fragment(state, p)) {
             ++stats.culled_draws;
-            Program* const batched = p.batchable ? batched_program(p, state, draw) : nullptr;
+            Program* const batched = p.batchable ? programs.batched(p, state, draw) : nullptr;
             warm(batched ? *batched : p);
             return;
         }
@@ -3790,7 +3616,7 @@ struct GlesDirect::Impl {
         instance_group.open = false;
         textures_changed();
         evict_textures();
-        evict_programs(nullptr);
+        programs.evict();
     }
 };
 

@@ -48,6 +48,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/program_cache.cpp
         gles/program_linker.cpp
         gles/program_list.cpp
+        gles/program_table.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
         gles/vertex_arrays.cpp
