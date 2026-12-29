@@ -7,6 +7,7 @@
 #include "culling.hpp"
 #include "gl_util.hpp"
 #include "line_point_setup.hpp"
+#include "resident_ranges.hpp"
 
 #include <tuple>
 #include <algorithm>
@@ -31,73 +32,6 @@
 
 namespace starlet::gx {
 using namespace gl;
-namespace {
-std::uint64_t stamp_word(std::uint64_t stamp, std::size_t block) { return stamp * 0x9e3779b97f4a7c15ull + block; }
-// Sampled, because stamping costs a cache miss per block and a game that reuses the memory overwrites far more.
-template <class F> bool sampled_blocks(std::size_t blocks, F f) {
-    const std::size_t step = std::max<std::size_t>(1, blocks / 63);
-    for (std::size_t block = 0; block < blocks; block += step)
-        if (!f(block)) return false;
-    return !blocks || f(blocks - 1);
-}
-}
-namespace {
-// With a wider stride, the blocks between the tile rows are not the copy's.
-template <class F> bool stamp_blocks(const GlesResidentCopy& c, F f) {
-    if (!c.rows.count || c.rows.bytes >= c.rows.stride) return sampled_blocks(c.bytes / 32, f);
-    const auto per_row = c.rows.bytes / 32, stride = c.rows.stride / 32;
-    return sampled_blocks(c.rows.count * per_row, [&](std::size_t i) { return f(i / per_row * stride + i % per_row); });
-}
-}
-void GlesResidentCopy::write_stamps() const {
-    stamp_blocks(*this, [this](std::size_t block) {
-        const auto word = stamp_word(stamp, block);
-        std::memcpy(destination + block * 32, &word, sizeof word);
-        return true;
-    });
-}
-bool GlesResidentCopy::stamped(std::size_t block) const {
-    const auto word = stamp_word(stamp, block);
-    return std::memcmp(destination + block * 32, &word, sizeof word) == 0;
-}
-bool GlesResidentCopy::intact() const {
-    if (expected)
-        return each_owned([this](std::size_t from, std::size_t to) {
-            return std::memcmp(destination + from, expected->data() + from, to - from) == 0;
-        });
-    return !stamp || stamp_blocks(*this, [this](std::size_t block) {
-        return covers(block * 32, block * 32 + 32) || stamped(block);
-    });
-}
-bool GlesResidentCopy::covers(std::size_t begin, std::size_t end) const {
-    for (const auto& r : covered)
-        if (r.first <= begin && end <= r.second) return true;
-    return false;
-}
-bool GlesResidentCopy::cover(std::size_t begin, std::size_t end) {
-    auto it = covered.begin();
-    while (it != covered.end() && it->second < begin) ++it;
-    while (it != covered.end() && it->first <= end) {
-        begin = std::min(begin, it->first);
-        end = std::max(end, it->second);
-        it = covered.erase(it);
-    }
-    covered.insert(it, {begin, end});
-    return each_owned([](std::size_t, std::size_t) { return false; });
-}
-void GlesResidentCopy::store(const std::vector<std::uint8_t>& pixels) const {
-    std::vector<std::uint8_t> kept;
-    for (const auto& r : covered) kept.insert(kept.end(), destination + r.first, destination + r.second);
-    store_texture_copy(plan, {pixels.data(), pixels.size()}, destination, capacity);
-    auto from = kept.data();
-    for (const auto& r : covered) {
-        std::memcpy(destination + r.first, from, r.second - r.first);
-        from += r.second - r.first;
-    }
-}
-bool GlesResidentCopy::owns(std::size_t begin, std::size_t end) const {
-    return !each_owned([begin, end](std::size_t from, std::size_t to) { return !(from < end && begin < to); });
-}
 namespace {
 bool same_encoding(const MemoryArrayView& view, std::uint8_t native_unit, bool host_order) {
     return view.host_order == host_order && (host_order || view.native_unit == native_unit);
@@ -638,14 +572,7 @@ struct GlesDirect::Impl {
     std::uint64_t stamps = 0, serials = 0;
     // The most bytes a copy spans, so only copies starting this close before an address can reach it.
     std::size_t widest = 0;
-    // What copies and shadowed hold, for resident_in on other threads. Up to inline_ranges are also in atomics under a
-    // sequence count (odd while written), so transfers check them without a lock.
-    static constexpr std::size_t inline_ranges = 32;
-    mutable std::mutex published_mutex;
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> published;
-    std::atomic<std::uint64_t> published_sequence{0};
-    std::atomic<std::size_t> published_count{0};
-    std::array<std::atomic<std::uintptr_t>, 2 * inline_ranges> published_inline{};
+    ResidentRanges published;
     // Reused once the GPU has retired their last frame: the driver waits before rendering into a texture in use.
     struct SpareTarget {
         int width, height;
@@ -2021,7 +1948,7 @@ struct GlesDirect::Impl {
         if (seen.insert(text).second) std::fprintf(stderr, "%s\n", text);
     }
     void publish() {
-        std::vector<std::pair<std::uintptr_t, std::uintptr_t>> next;
+        std::vector<ResidentRanges::Range> next;
         next.reserve(copies.size() + shadowed.size());
         for (const auto& c : copies) {
             const auto destination = reinterpret_cast<std::uintptr_t>(c.second.destination);
@@ -2036,36 +1963,7 @@ struct GlesDirect::Impl {
             }
             if (from < c.bytes) next.emplace_back(destination + from, destination + c.bytes);
         }
-        std::lock_guard<std::mutex> lock(published_mutex);
-        published.swap(next);
-        const auto sequence = published_sequence.load(std::memory_order_relaxed);
-        published_sequence.store(sequence + 1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        published_count.store(published.size(), std::memory_order_relaxed);
-        for (std::size_t i = 0; i < published.size() && i < inline_ranges; ++i) {
-            published_inline[2 * i].store(published[i].first, std::memory_order_relaxed);
-            published_inline[2 * i + 1].store(published[i].second, std::memory_order_relaxed);
-        }
-        published_sequence.store(sequence + 2, std::memory_order_release);
-    }
-    bool resident_in(std::uintptr_t begin, std::size_t size) const {
-        const auto end = begin + size;
-        for (int attempt = 0; attempt < 4; ++attempt) {
-            const auto sequence = published_sequence.load(std::memory_order_acquire);
-            if (sequence & 1) continue;
-            const auto count = published_count.load(std::memory_order_relaxed);
-            if (count > inline_ranges) break;
-            bool found = false;
-            for (std::size_t i = 0; i < count && !found; ++i)
-                found = begin < published_inline[2 * i + 1].load(std::memory_order_relaxed) &&
-                        published_inline[2 * i].load(std::memory_order_relaxed) < end;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (published_sequence.load(std::memory_order_relaxed) == sequence) return found;
-        }
-        std::lock_guard<std::mutex> lock(published_mutex);
-        for (const auto& r : published)
-            if (begin < r.second && r.first < end) return true;
-        return false;
+        published.publish(std::move(next));
     }
     // The bytes [from, to) of c in the range; false when c owns none there.
     static bool reached(const GlesResidentCopy& c, std::uintptr_t begin, std::size_t size, std::size_t& from,
@@ -4309,7 +4207,7 @@ void GlesDirect::before_write(const void* data, std::size_t size) {
     impl_->before_write(reinterpret_cast<std::uintptr_t>(data), size);
 }
 bool GlesDirect::resident_in(const void* data, std::size_t size) const {
-    return impl_->resident_in(reinterpret_cast<std::uintptr_t>(data), size);
+    return impl_->published.overlap(reinterpret_cast<std::uintptr_t>(data), size);
 }
 GlesProgramBuilderStats GlesDirect::program_builder() const {
     return impl_->builder ? impl_->builder->stats() : GlesProgramBuilderStats{};
