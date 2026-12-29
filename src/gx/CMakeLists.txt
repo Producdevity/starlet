@@ -40,7 +40,9 @@ endif()
 if(STARLET_GLES_INCLUDE_DIR)
     add_library(starlet_gx_gles_objects OBJECT
         gles/renderer.cpp
+        gles/culling.cpp
         gles/direct.cpp
+        gles/line_point_setup.cpp
         gles/program_builder.cpp
         gles/program_cache.cpp
         gles/program_list.cpp

@@ -3,10 +3,10 @@
 #include "starlet/gx/gles/program_builder.hpp"
 #include "starlet/gx/gles/program_cache.hpp"
 #include "starlet/gx/gles/program_list.hpp"
-#include "starlet/gx/line_point.hpp"
 #include "starlet/gx/vertex.hpp"
-#include "float_array.hpp"
+#include "culling.hpp"
 #include "gl_util.hpp"
+#include "line_point_setup.hpp"
 
 #include <tuple>
 #include <algorithm>
@@ -192,18 +192,6 @@ template <class T> struct Cached {
         return true;
     }
 };
-// Byte-identical vertices make every triangle's area zero.
-bool zero_area(const Draw& draw) {
-    const auto n = draw.vertex_count;
-    const bool valid = (draw.primitive == 0x80 && (n % 4 == 0 || n % 4 == 3)) ||
-                       (draw.primitive == 0x90 && n % 3 == 0) ||
-                       ((draw.primitive == 0x98 || draw.primitive == 0xa0) && n >= 3);
-    if (!valid || n < 3 || !draw.layout.stride || draw.vertices.size != draw.layout.stride * n) return false;
-    for (std::size_t i = 1; i < n; ++i)
-        if (std::memcmp(draw.vertices.data, draw.vertices.data + i * draw.layout.stride, draw.layout.stride))
-            return false;
-    return true;
-}
 // The GPU then reuses shaded vertices where strips and fans repeat them.
 void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
                               std::size_t stride) {
@@ -327,7 +315,7 @@ struct GlesDirect::Impl {
         bool kept = false;      // Enough later frames drew it (source_hit).
         // Of single-matrix geometry in object space: min xyz, max xyz.
         bool boxed = false;
-        std::array<float, 6> box{};
+        Box box{};
         struct Span {
             unsigned array;
             std::uint32_t base;
@@ -347,7 +335,7 @@ struct GlesDirect::Impl {
         // Indices [first, first + count) reference vertices [low, high]. Runs outside the clip volume are not drawn.
         struct Cluster {
             std::uint32_t first, count;
-            std::array<float, 6> box;
+            Box box;
             std::uint32_t low, high;
         };
         std::vector<Cluster> clusters;
@@ -2663,8 +2651,7 @@ struct GlesDirect::Impl {
     StreamResult append_converted(const State& state, const Draw& draw, MemoryReader& memory,
                                   const StreamFormat& format, std::vector<std::uint8_t>& output,
                                   std::vector<std::uint32_t>& elements, std::uint32_t first,
-                                  std::array<float, 6>* object_bounds = nullptr,
-                                  ConvertedGeometry** retained = nullptr) {
+                                  Box* object_bounds = nullptr, ConvertedGeometry** retained = nullptr) {
         const auto identity = memory.source_identity(draw.vertices.data, draw.vertices.size);
         if (!identity.generation || !limits.geometries)
             return append_stream_vertices(state, draw, memory, format, output, elements, first, nullptr, object_bounds);
@@ -2733,26 +2720,10 @@ struct GlesDirect::Impl {
         for (auto index : entry.stream.indices()) elements.push_back(first + index);
         return result;
     }
-    // While the write epoch holds. Every draw of a frame reads the same few arrays.
-    MemoryArrayView array_view_of(MemoryReader& memory, std::uint32_t base) const {
-        const auto epoch = memory.write_epoch();
-        if (!epoch) return memory.array_view(base);
-        auto& slot = view_cache[(base >> 4) % view_cache.size()];
-        if (slot.epoch == epoch && slot.base == base) return slot.view;
-        slot.view = memory.array_view(base);
-        slot.base = base;
-        slot.epoch = memory.write_epoch();
-        return slot.view;
-    }
-    struct ViewSlot {
-        std::uint32_t base = 0;
-        std::uint64_t epoch = 0;
-        MemoryArrayView view;
-    };
-    mutable std::array<ViewSlot, 64> view_cache;
+    ArrayViews array_views;
     // full compares the bytes even at an unchanged write generation.
     bool span_valid(Geometry::Span& span, MemoryReader& memory, bool full) {
-        const auto view = array_view_of(memory, span.base);
+        const auto view = array_views.of(memory, span.base);
         if (!view.bytes.data || !same_encoding(view, span.native_unit, span.host_order) || span.end > view.bytes.size)
             return false;
         const auto generation = memory.range_generation(view, span.base + span.first, span.end - span.first);
@@ -3122,7 +3093,7 @@ struct GlesDirect::Impl {
             if (g.index_count >= 4 * cluster_indices) {
                 for (std::uint32_t first = 0; first < g.index_count; first += cluster_indices) {
                     const auto count = std::min(cluster_indices, g.index_count - first);
-                    std::array<float, 6> box{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
+                    Box box{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
                     std::uint32_t low = ~0u, high = 0;
                     for (std::uint32_t i = first; i < first + count; ++i) {
                         float position[3];
@@ -3190,225 +3161,6 @@ struct GlesDirect::Impl {
             erase_geometry(last);
         }
     }
-    static std::array<float, 6> bounds(const std::uint8_t* records, std::size_t count, std::size_t stride) {
-        std::array<float, 6> box{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
-        for (std::size_t v = 0; v < count; ++v) {
-            float position[3];
-            std::memcpy(position, records + v * stride, sizeof position);
-            for (unsigned k = 0; k < 3; ++k) {
-                box[k] = std::min(box[k], position[k]);
-                box[3 + k] = std::max(box[3 + k], position[k]);
-            }
-        }
-        return box;
-    }
-    struct Projection {
-        std::array<float, 6> p;
-        bool ortho;
-        explicit Projection(const State& state) : ortho(state.xf(xf_projection + 6) != 0) {
-            for (unsigned i = 0; i < 6; ++i) p[i] = xf_float(state, xf_projection + i);
-        }
-    };
-    static constexpr unsigned xf_clip_disable = 0x1005, xf_viewport = 0x101a, xf_projection = 0x1020;
-    static float xf_float(const State& state, unsigned address) {
-        const auto word = state.xf(static_cast<std::uint16_t>(address));
-        float value;
-        std::memcpy(&value, &word, 4);
-        return value;
-    }
-    struct Projected {
-        float x, y, eye_z, w;
-    };
-    // m: 3x4 rows.
-    static Projected project_corner(const float* m, const Projection& to, const std::array<float, 6>& box,
-                                    unsigned corner) {
-        const float x = box[corner & 1 ? 3 : 0], y = box[corner & 2 ? 4 : 1], z = box[corner & 4 ? 5 : 2];
-        const float ex = m[0] * x + m[1] * y + m[2] * z + m[3];
-        const float ey = m[4] * x + m[5] * y + m[6] * z + m[7];
-        const float ez = m[8] * x + m[9] * y + m[10] * z + m[11];
-        return {ex * to.p[0] + (to.ortho ? to.p[1] : ez * to.p[1]), ey * to.p[2] + (to.ortho ? to.p[3] : ez * to.p[3]),
-                ez, to.ortho ? 1.0f : -ez};
-    }
-    // Whether the fog factor varies by at most 1/16 of a color step between two eye depths. The corners of a billboard
-    // often differ by one unit, because the game rounds them.
-    static bool one_fog(const State& state, const GlesRasterPlan& raster, float near, float far) {
-        const Projection projection(state);
-        if (!projection.ortho && !(near < 0 && far < 0)) return false;
-        const auto factor = [&](float z) {
-            const float depth = (z * projection.p[4] + projection.p[5]) / (projection.ortho ? 1.0f : -z);
-            return fog_factor(raster.fog,
-                              raster.depth_range[1] + depth * (raster.depth_range[1] - raster.depth_range[0]));
-        };
-        return std::fabs(factor(near) - factor(far)) <= 1.0f / 4096;
-    }
-    // Whether the projected box lies beyond one clip plane. m: 3x4 rows. Non-finite values never cull.
-    static bool outside_clip(const State& state, const float* m, const std::array<float, 6>& box) {
-        if (state.xf(xf_clip_disable)) return false;
-        const Projection projection(state);
-        unsigned common = 0x3f;
-        for (unsigned c = 0; c < 8 && common; ++c) {
-            const auto corner = project_corner(m, projection, box, c);
-            const float cz = 2 * (corner.eye_z * projection.p[4] + projection.p[5]);
-            // For geometry at the edge that the GPU might still rasterize.
-            const float w = corner.w + std::fabs(corner.w) * 1e-4f;
-            unsigned out = 0;
-            if (corner.x < -w) out |= 1;
-            if (corner.x > w) out |= 2;
-            if (corner.y < -w) out |= 4;
-            if (corner.y > w) out |= 8;
-            if (cz + corner.w < -w) out |= 16;
-            if (cz + corner.w > w) out |= 32;
-            common &= out;
-        }
-        return common != 0;
-    }
-    bool outside_clip(const State& state, unsigned row, const std::array<float, 6>& box) const {
-        float m[12];
-        std::memcpy(m, state.xf_data() + row * 4, sizeof m);
-        return outside_clip(state, m, box);
-    }
-    // From the positions alone, before any program, state or conversion work.
-    bool early_outside_clip(const State& state, const Draw& draw, MemoryReader& memory) const {
-        std::array<float, 6> box;
-        return position_box(state, draw, memory, box) && outside_clip(state, state.matrix_index(0), box);
-    }
-    // In object space, dequantized as conversion does; false for larger draws and per-vertex matrices.
-    bool position_box(const State& state, const Draw& draw, MemoryReader& memory, std::array<float, 6>& out) const {
-        const auto& position = draw.layout.position;
-        if (draw.merged() || position.mode == AttributeMode::none || position.format > 4 || draw.vertex_count < 3 ||
-            draw.vertex_count > 64)
-            return false;
-        for (bool explicit_index : draw.layout.matrix_indices)
-            if (explicit_index) return false;
-        const unsigned row = state.matrix_index(0);
-        if (row > 61 || draw.vertices.size < std::size_t{draw.vertex_count} * draw.layout.stride) return false;
-        const unsigned size = position.format < 2 ? 1 : position.format < 4 ? 2 : 4;
-        const bool direct = position.mode == AttributeMode::direct;
-        MemoryArrayView array;
-        std::uint32_t stride = 0;
-        if (!direct) {
-            array = array_view_of(memory, state.cp(0xa0));
-            stride = state.cp(0xb0) & 255;
-            if (!array.bytes.data || (array.native_unit && !array.host_order && array.native_unit != size))
-                return false;
-        }
-        const bool native = array.host_order ? size > 1 : array.native_unit != 0;
-        const float scale =
-            fraction_scale(position.format < 2 && !draw.layout.byte_dequant ? 0 : position.fraction_bits);
-        const auto component = [&](const std::uint8_t* b) {
-            switch (position.format) {
-            case 0: return b[0] * scale;
-            case 1: return static_cast<std::int8_t>(b[0]) * scale;
-            case 2:
-            case 3: {
-                std::uint16_t word;
-                if (native) std::memcpy(&word, b, 2);
-                else word = static_cast<std::uint16_t>(b[0] << 8 | b[1]);
-                return (position.format == 3 ? int{static_cast<std::int16_t>(word)} : int{word}) * scale;
-            }
-            default: {
-                std::uint32_t word;
-                if (native) std::memcpy(&word, b, 4);
-                else word = std::uint32_t{b[0]} << 24 | std::uint32_t{b[1]} << 16 | std::uint32_t{b[2]} << 8 | b[3];
-                float value;
-                std::memcpy(&value, &word, 4);
-                return value;
-            }
-            }
-        };
-        const std::size_t bytes = std::size_t{size} * position.components;
-        const float z = position.components == 3 ? INFINITY : 0.0f;
-        std::array<float, 6> box{{INFINITY, INFINITY, z, -INFINITY, -INFINITY, -z}};
-        if (position.format == 4 && position.components == 3 && !direct && (!native || !(stride & 3))) {
-            const FloatArray floats{array.bytes,        stride,           native, draw.vertices.data,
-                                    draw.layout.stride, draw.vertex_count};
-            const auto read =
-                position.mode == AttributeMode::index16 ? floats.gather<2, 3>(&box) : floats.gather<1, 3>(&box);
-            if (read != draw.vertex_count) return false;
-            out = box;
-            return true;
-        }
-        for (std::size_t v = 0; v < draw.vertex_count; ++v) {
-            const auto* data = draw.vertices.data + v * draw.layout.stride;
-            if (!direct) {
-                const bool short_index = position.mode == AttributeMode::index16;
-                const unsigned element = short_index ? unsigned{data[0]} << 8 | data[1] : data[0];
-                if (element == (short_index ? 0xffffu : 0xffu)) return false;
-                const std::uint64_t at = std::uint64_t{element} * stride;
-                if (at > array.bytes.size || bytes > array.bytes.size - at || (native && (at & (size - 1))))
-                    return false;
-                data = array.bytes.data + at;
-            }
-            for (unsigned k = 0; k < position.components; ++k) {
-                const float value = component(data + size * k);
-                box[k] = std::min(box[k], value);
-                box[3 + k] = std::max(box[3 + k], value);
-            }
-        }
-        out = box;
-        return true;
-    }
-    // True when W > 0 at every corner and the box's screen bounds miss the scissor. Lines and points widen past their
-    // positions, so they are not judged.
-    bool misses_scissor(const State& state, const Draw& draw, MemoryReader& memory) const {
-        std::array<float, 6> box;
-        if (line_point(draw) || !position_box(state, draw, memory, box)) return false;
-        float m[12], v[6];
-        std::memcpy(m, state.xf_data() + state.matrix_index(0) * 4, sizeof m);
-        for (unsigned i = 0; i < 6; ++i) v[i] = xf_float(state, xf_viewport + i);
-        const Projection projection(state);
-        float low[2] = {INFINITY, INFINITY}, high[2] = {-INFINITY, -INFINITY};
-        for (unsigned c = 0; c < 8; ++c) {
-            const auto corner = project_corner(m, projection, box, c);
-            if (!std::isfinite(corner.w) || !(corner.w > 0)) return false;
-            const float screen[2] = {corner.x / corner.w * v[0] + v[3], corner.y / corner.w * v[1] + v[4]};
-            for (unsigned a = 0; a < 2; ++a) {
-                if (!std::isfinite(screen[a])) return false;
-                low[a] = std::min(low[a], screen[a]);
-                high[a] = std::max(high[a], screen[a]);
-            }
-        }
-        // In GX screen units viewport and scissor share the quad offset. A scissor it wraps past 2048 is not judged.
-        const std::uint32_t words[2] = {state.bp(0x20), state.bp(0x21)}, offset = state.bp(0x59);
-        for (unsigned a = 0; a < 2; ++a) {
-            const int first = int((words[0] >> (a ? 0 : 12)) & 0x7ff), last = int((words[1] >> (a ? 0 : 12)) & 0x7ff);
-            const int q = int((offset >> (a ? 10 : 0)) & 0x3ff) * 2;
-            if (first - q + 2048 < (a ? EfbLayout::rows : EfbLayout::width)) return false;
-            // Edges on a pixel's centre do not cover it.
-            if (high[a] <= float(first) || low[a] >= float(last + 1)) return true;
-        }
-        return false;
-    }
-    // Whether a quad of eye positions replaces colour and alpha in every pixel of its scissor.
-    static bool covers_scissor(const State& state, const std::uint8_t* eyes, std::uint32_t count,
-                               std::uint32_t index_count, std::size_t stride, const DrawStateView& s) {
-        const auto& r = s.raster;
-        if (count != 4 || index_count != 6 || !r.strip || r.split || r.cull || !r.color_write || !s.alpha_write ||
-            r.alpha_factors || (r.blend && (r.subtract || r.source_factor != 1 || r.destination_factor != 0)) ||
-            (r.depth_test && r.depth_compare != 7) || r.scissor.width <= 0 || r.scissor.height <= 0 ||
-            state.xf(xf_clip_disable))
-            return false;
-        const Projection projection(state);
-        if (!projection.ortho) return false;
-        const auto& p = projection.p;
-        float x[4], y[4];
-        for (unsigned v = 0; v < 4; ++v) {
-            float eye[3];
-            std::memcpy(eye, eyes + v * stride, sizeof eye);
-            const float z = eye[2] * p[4] + p[5]; // GX depth: -1 to 0.
-            if (!(z >= -1 && z <= 0)) return false;
-            x[v] = r.viewport.x + (eye[0] * p[0] + p[1] + 1) * 0.5f * r.viewport.width;
-            y[v] = r.viewport.y + (eye[1] * p[2] + p[3] + 1) * 0.5f * r.viewport.height;
-        }
-        if (!((x[0] == x[1] && y[1] == y[2] && x[2] == x[3] && y[3] == y[0]) ||
-              (y[0] == y[1] && x[1] == x[2] && y[2] == y[3] && x[3] == x[0])))
-            return false;
-        // The outer pixels' centres suffice; a quarter pixel absorbs rounding.
-        const auto covers = [](float a, float b, int first, int size) {
-            return std::min(a, b) <= first + 0.25f && std::max(a, b) >= first + size - 0.25f;
-        };
-        return covers(x[0], x[2], r.scissor.x, r.scissor.width) && covers(y[0], y[2], r.scissor.y, r.scissor.height);
-    }
     std::optional<StripTile> strip_tile() const {
         if (!first_covers || records.empty() || records.size() > 8 || target.divisor != 1 || !target.strip_tile)
             return {};
@@ -3438,57 +3190,6 @@ struct GlesDirect::Impl {
                       !writes_depth_first && alpha_test_always_fails(plan.tev, capture_tev_uniforms(state))};
         return last_alpha.rejects;
     }
-    static bool line_point(const Draw& draw) {
-        return draw.primitive == 0xa8 || draw.primitive == 0xb0 || draw.primitive == 0xb8;
-    }
-    // The texture offset applies to the input coordinate, through the inverse of an affine texgen.
-    static LinePointSetup line_point_setup(const State& state, const DirectProgram& plan, std::uint8_t primitive) {
-        LinePointSetup setup;
-        const Projection projection(state);
-        setup.projection = projection.p;
-        setup.orthographic = projection.ortho;
-        setup.viewport_x = xf_float(state, xf_viewport);
-        setup.viewport_y = xf_float(state, xf_viewport + 1);
-        const bool points = primitive == 0xb8;
-        const auto sizes = state.bp(0x22);
-        setup.size = static_cast<float>((sizes >> (points ? 8 : 0)) & 255) / 6;
-        const float amount = line_point_texture_offset((sizes >> (points ? 19 : 16)) & 7);
-        if (!amount) return setup;
-        const auto& transform = plan.transform;
-        std::array<bool, 8> used{};
-        for (unsigned i = 0; i < transform.texgen_count; ++i) {
-            if (!((state.bp(static_cast<std::uint8_t>(0x30 + 2 * i)) >> (points ? 19 : 18)) & 1)) continue;
-            const auto& g = transform.texgens[i];
-            if (g.type != 0 || g.source_row < 5 || g.source_row > 12 || g.projected || g.normalize || g.input_abc1)
-                throw std::runtime_error(
-                    "GX line and point texture offsets need an affine texgen from a texture coordinate");
-            float m[8], q[12];
-            std::memcpy(m, state.xf_data() + state.matrix_index(static_cast<std::uint8_t>(1 + i)) * 4, sizeof m);
-            float a = m[0], b = m[1], c = m[4], d = m[5];
-            if (transform.dual_texture) {
-                std::memcpy(q, state.xf_data() + 0x500 + g.post_row * 4, sizeof q);
-                if (q[8] || q[9])
-                    throw std::runtime_error("GX line and point texture offsets need an affine post-transform");
-                const float pa = q[0] * a + q[1] * c, pb = q[0] * b + q[1] * d, pc = q[4] * a + q[5] * c,
-                            pd = q[4] * b + q[5] * d;
-                a = pa;
-                b = pb;
-                c = pc;
-                d = pd;
-            }
-            const float det = a * d - b * c;
-            if (!std::isfinite(det) || !det)
-                throw std::runtime_error("GX line and point texture offsets need an invertible texgen");
-            const std::array<float, 4> offset{
-                {d * amount / det, -c * amount / det, -b * amount / det, a * amount / det}};
-            const unsigned input = g.source_row - 5u;
-            if (used[input] && setup.offsets[input] != offset)
-                throw std::runtime_error("GX line and point texture offsets disagree on a shared input coordinate");
-            used[input] = true;
-            setup.offsets[input] = offset;
-        }
-        return setup;
-    }
     bool draw_batched(Program& base, const State& state, const Draw& draw, MemoryReader& memory,
                       TextureCmprModel cmpr) {
         const auto format = stream_format(draw.layout);
@@ -3516,7 +3217,7 @@ struct GlesDirect::Impl {
         std::uint32_t planned_index;
         const auto status = plan_state(state, *p, cmpr, planned_index, expanded);
         if (!status) {
-            if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory)) {
+            if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory, array_views)) {
                 ++stats.culled_draws;
                 return true;
             }
@@ -3583,7 +3284,7 @@ struct GlesDirect::Impl {
         std::memcpy(m, state.xf_data() + pn * 4, sizeof m);
         StreamEyeTransform eye_transform(m);
         unsigned row = pn;
-        std::array<float, 6> eye_bounds{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
+        Box eye_bounds{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
         static const bool verify_eye = std::getenv("STARLET_VERIFY_STREAM") != nullptr;
         auto& target = expanded ? expansion : vertices;
         const auto at = expanded ? 0 : vertices.size();
@@ -3652,7 +3353,7 @@ struct GlesDirect::Impl {
         }
         if (records.empty())
             first_covers = !expanded && covers_scissor(state, vertices.data() + at, added, added_indices,
-                                                       batched.stride, state_view(batch.state));
+                                                       batched.stride, state_view(batch.state).raster_state);
         run.vertices += added;
         stats.vertex_bytes += std::size_t{added} * batched.stride;
         ++stats.draws;
@@ -3681,7 +3382,9 @@ struct GlesDirect::Impl {
             ++stats.zero_area;
             return;
         }
-        if (!line_point(draw) && early_outside_clip(state, draw, memory)) {
+        // From the positions alone, before any program, state or conversion work.
+        if (Box box; !line_point(draw) && position_box(state, draw, memory, array_views, box) &&
+                     outside_clip(state, state.matrix_index(0), box)) {
             ++stats.culled_draws;
             return;
         }
@@ -3725,7 +3428,7 @@ struct GlesDirect::Impl {
             std::uint32_t planned_index;
             const auto status = plan_state(state, p, cmpr, planned_index);
             if (!status) {
-                if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory)) {
+                if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory, array_views)) {
                     ++stats.culled_draws;
                     return;
                 }
@@ -3892,7 +3595,7 @@ struct GlesDirect::Impl {
         auto& run = runs.back();
         const auto low = run.vertices;
         const auto at = vertices.size();
-        std::array<float, 6> object_bounds;
+        Box object_bounds;
         ConvertedGeometry* retained = nullptr;
         const auto result =
             append_converted(state, draw, memory, format, vertices, indices, run.vertices, &object_bounds, &retained);
