@@ -46,6 +46,8 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/direct.cpp
         gles/draw_preparation.cpp
         gles/efb_effects.cpp
+        gles/efb_reader.cpp
+        gles/efb_snapshots.cpp
         gles/efb_surfaces.cpp
         gles/fence.cpp
         gles/geometry_cache.cpp
