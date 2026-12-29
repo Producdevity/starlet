@@ -3,6 +3,7 @@
 #include "starlet/gx/gles/program_builder.hpp"
 #include "starlet/gx/vertex.hpp"
 #include "culling.hpp"
+#include "geometry_cache.hpp"
 #include "gl_objects.hpp"
 #include "gl_util.hpp"
 #include "hash.hpp"
@@ -11,6 +12,7 @@
 #include "program_table.hpp"
 #include "recording_clock.hpp"
 #include "resident_ranges.hpp"
+#include "stream_cache.hpp"
 #include "uniforms.hpp"
 #include "vertex_arrays.hpp"
 
@@ -37,43 +39,8 @@
 
 namespace starlet::gx {
 using namespace gl;
+namespace {}
 namespace {
-bool same_encoding(const MemoryArrayView& view, std::uint8_t native_unit, bool host_order) {
-    return view.host_order == host_order && (host_order || view.native_unit == native_unit);
-}
-}
-namespace {
-// The GPU then reuses shaded vertices where strips and fans repeat them.
-void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
-                              std::size_t stride) {
-    const std::size_t count = vertices.size() / stride;
-    if (count < 2) return;
-    std::vector<std::uint32_t> remap(count);
-    std::unordered_multimap<std::uint64_t, std::uint32_t> seen;
-    seen.reserve(count);
-    std::size_t kept = 0;
-    for (std::size_t v = 0; v < count; ++v) {
-        const auto* record = vertices.data() + v * stride;
-        const auto hash = hash_bytes(record, stride);
-        std::uint32_t found = ~0u;
-        const auto range = seen.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it)
-            if (!std::memcmp(vertices.data() + std::size_t{it->second} * stride, record, stride)) {
-                found = it->second;
-                break;
-            }
-        if (found == ~0u) {
-            found = static_cast<std::uint32_t>(kept);
-            if (kept != v) std::memcpy(vertices.data() + kept * stride, record, stride);
-            seen.emplace(hash, found);
-            ++kept;
-        }
-        remap[v] = found;
-    }
-    if (kept == count) return;
-    vertices.resize(kept * stride);
-    for (auto& i : indices) i = remap[i];
-}
 std::size_t palette_bytes(TextureFormat format) {
     return format == TextureFormat::ci4      ? 32
            : format == TextureFormat::ci8    ? 512
@@ -110,233 +77,6 @@ struct GlesDirect::Impl {
         StreamFormat format;
         std::uint32_t base = 0, vertices = 0;
     };
-    struct Geometry {
-        // First, because every hit reads them.
-        std::uint64_t hash = 0, key_hash = 0, key_hash2 = 0;
-        std::uint64_t validated_epoch = 0;
-        std::uint64_t segment = 0, inserted = 0;
-        // Set while geometry_pointers names this entry.
-        const void* fifo_pointer = nullptr; // MemoryReader::source_identity.
-        std::uint64_t fifo_generation = 0;
-        GLuint buffer = 0;
-        std::int32_t arena = -1, base_vertex = 0;
-        std::uint32_t vertex_count = 0, index_count = 0;
-        std::uint32_t index_offset = 0, payload = 0;
-        std::uint32_t vertex_base = 0; // From base_vertex; the packed indices include it.
-        StreamFormat format;
-        bool short_indices = false;
-        // A source changed without a reported write: compared in full every frame.
-        bool volatile_data = false;
-        std::uint8_t phase = 0; // Of the entry's periodic full comparison.
-        bool kept = false;      // Enough later frames drew it (source_hit).
-        // Of single-matrix geometry in object space: min xyz, max xyz.
-        bool boxed = false;
-        Box box{};
-        struct Span {
-            unsigned array;
-            std::uint32_t base;
-            std::size_t first, end;
-            std::uint8_t native_unit;
-            bool host_order;
-            std::vector<std::uint8_t> bytes;
-            std::uint64_t generation;
-        };
-        std::vector<Span> spans;
-        std::uint64_t hash2 = 0;
-        std::vector<std::uint32_t> key;
-        std::vector<std::uint8_t> fifo;
-        // Loose entries own buffer and keep data for packing; packed ones live in an arena.
-        std::vector<std::uint8_t> data;
-        std::size_t bytes = 0;
-        // Indices [first, first + count) reference vertices [low, high]. Runs outside the clip volume are not drawn.
-        struct Cluster {
-            std::uint32_t first, count;
-            Box box;
-            std::uint32_t low, high;
-        };
-        std::vector<Cluster> clusters;
-    };
-    // Mali pays per draw for every live buffer, and copies a whole buffer written while submitted draws use it, so an
-    // arena is written once, before its first draw. Entries of one format are adjacent and share a base vertex, so
-    // draws can merge.
-    struct Arena {
-        GLuint buffer = 0;
-        std::size_t capacity = 0, live = 0;
-    };
-    std::vector<Arena> arenas;
-    std::vector<Geometry*> loose;
-    std::size_t loose_bytes = 0;
-    // Their sources changed after caching, so they are streamed.
-    std::unordered_map<std::uint64_t, std::uint8_t> unstable_geometry;
-    std::list<Geometry> geometries, retired_geometries;
-    std::unordered_set<std::uint32_t> volatile_bases;
-    std::vector<std::uint8_t> geometry_vertices;
-    std::vector<std::uint32_t> geometry_indices;
-    std::unordered_multimap<std::uint64_t, std::list<Geometry>::iterator> geometry_index;
-    // One list drawn from several vertex arrays has an entry per array base.
-    struct SourceKey {
-        const void* pointer;
-        std::uint64_t key;
-        std::size_t size;
-        bool operator==(const SourceKey& o) const { return pointer == o.pointer && key == o.key && size == o.size; }
-    };
-    struct SourceKeyHash {
-        std::size_t operator()(const SourceKey& k) const {
-            return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(k.pointer) * 0x9e3779b97f4a7c15ull) ^
-                                            k.key ^ (k.size << 40));
-        }
-    };
-    std::unordered_map<SourceKey, std::list<Geometry>::iterator, SourceKeyHash> geometry_pointers;
-    struct ConvertedGeometry {
-        std::size_t bytes = 0;
-        std::vector<std::uint32_t> key;
-        std::vector<std::uint8_t> fifo;
-        std::uint64_t generation = 0;
-        StreamGeometry stream;
-        std::int32_t page = -1;
-        std::uint32_t static_offset = 0, index_offset = 0, payload = 0;
-        std::uint64_t dynamic_segment = 0;
-        std::uint32_t dynamic_offset = 0;
-    };
-    struct StreamPage {
-        GLuint buffer = 0;
-        std::size_t capacity = 0, live = 0;
-        std::shared_ptr<std::vector<std::uint8_t>> data;
-    };
-    std::vector<StreamPage> stream_pages;
-    std::int32_t open_stream_page = -1;
-    UniformBytes dynamic_vertices;
-    void seal_stream_page() {
-        if (open_stream_page < 0) return;
-        auto& page = stream_pages[open_stream_page];
-        objects.create([buffer = page.buffer, data = std::move(page.data)] {
-            sync_stats::Task timed("seg: stream page data");
-            glBindVertexArray(0);
-            glBindBuffer(GL_ARRAY_BUFFER, buffer);
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data->size()), data->data(), GL_STATIC_DRAW);
-        });
-        open_stream_page = -1;
-    }
-    void release_stream(ConvertedGeometry& entry) {
-        if (entry.page < 0) return;
-        auto& page = stream_pages[entry.page];
-        page.live -= entry.payload;
-        if (!page.live) {
-            if (open_stream_page == entry.page) seal_stream_page();
-            objects.retire_buffer(page.buffer);
-            page = {};
-        }
-        entry.page = -1;
-    }
-    void trim_stream_pages() {
-        std::size_t capacity = 0, live = 0, sparsest = stream_pages.size();
-        for (std::size_t i = 0; i < stream_pages.size(); ++i) {
-            const auto& page = stream_pages[i];
-            if (!page.buffer) continue;
-            capacity += page.capacity;
-            live += page.live;
-            if (static_cast<std::int32_t>(i) != open_stream_page &&
-                (sparsest == stream_pages.size() ||
-                 page.live * stream_pages[sparsest].capacity < stream_pages[sparsest].live * page.capacity))
-                sparsest = i;
-        }
-        if (sparsest == stream_pages.size() || capacity <= std::max<std::size_t>(16u << 20, live * 2 + (1u << 20)))
-            return;
-        for (auto& entry : converted_geometry)
-            if (entry.second.page == static_cast<std::int32_t>(sparsest)) release_stream(entry.second);
-    }
-    std::unordered_map<SourceKey, ConvertedGeometry, SourceKeyHash> converted_geometry;
-    std::size_t converted_bytes = 0;
-    // Entries that later frames do not reuse are streamed, such as lists over arrays the CPU rewrites at another
-    // address every frame. reused counts the later frames that drew the newest entry.
-    struct SourceUse {
-        std::uint64_t inserted = 0, hit = 0;
-        std::uint8_t reused = 0, unreused = 0;
-    };
-    static constexpr unsigned reused_frames = 4;
-    std::unordered_map<const void*, SourceUse> source_uses;
-    // Payloads without a source identity, by content hash and the frame last seen. Cached once their content repeats.
-    std::unordered_map<std::uint64_t, std::uint64_t> sourceless_seen;
-    std::uint64_t sourceless_pruned = 0;
-    MemoryReader::SourceIdentity source;
-    std::vector<std::uint32_t> geometry_key;
-    std::uint64_t geometry_key_hash = 0, geometry_key_hash2 = 0, draw_hash2 = 0;
-    StreamArraySpans spans;
-    // Copied at record time, because packing moves entries while earlier segments may still execute.
-    struct GeometryDraw {
-        GLuint buffer = 0;
-        StreamFormat format;
-        std::int32_t base_vertex = 0;
-        std::uint32_t index_offset = 0;
-        bool short_indices = false;
-        bool split = false;
-        std::uint32_t static_offset = 0, dynamic_offset = 0;
-        bool operator==(const GeometryDraw& o) const {
-            return buffer == o.buffer && format == o.format && base_vertex == o.base_vertex &&
-                   index_offset == o.index_offset && short_indices == o.short_indices && split == o.split &&
-                   static_offset == o.static_offset && dynamic_offset == o.dynamic_offset;
-        }
-    };
-    // Mali-G31 r20p0 fetches wrong attributes for some draws whose split vertex bindings start off this boundary.
-    static constexpr std::size_t binding_alignment = 64;
-    static std::size_t align_binding(std::size_t offset) {
-        return (offset + binding_alignment - 1) & ~(binding_alignment - 1);
-    }
-    GeometryDraw stream_geometry(ConvertedGeometry& entry, const StreamFormat& format) {
-        const auto& elements = entry.stream.indices();
-        const auto count = entry.stream.moving().size() / format.moving_stride();
-        const bool short_indices = count <= 65535;
-        if (entry.page < 0 || (entry.stream.changed_columns() & ~3u)) {
-            release_stream(entry);
-            const auto& converted = entry.stream.vertices();
-            const auto index_bytes = elements.size() * (short_indices ? 2 : 4);
-            const auto payload = ((converted.size() + 3) & ~std::size_t{3}) + index_bytes;
-            if (open_stream_page >= 0 && stream_pages[open_stream_page].capacity + payload > (1u << 20))
-                seal_stream_page();
-            if (open_stream_page < 0) {
-                std::size_t slot = 0;
-                while (slot < stream_pages.size() && stream_pages[slot].buffer) ++slot;
-                if (slot == stream_pages.size()) stream_pages.emplace_back();
-                stream_pages[slot] = {objects.take(GlKind::buffer), 0, 0,
-                                      std::make_shared<std::vector<std::uint8_t>>()};
-                open_stream_page = static_cast<std::int32_t>(slot);
-            }
-            auto& page = stream_pages[open_stream_page];
-            entry.page = open_stream_page;
-            page.data->resize(align_binding(page.data->size()));
-            entry.static_offset = static_cast<std::uint32_t>(page.data->size());
-            page.data->insert(page.data->end(), converted.begin(), converted.end());
-            page.data->resize((page.data->size() + 3) & ~std::size_t{3});
-            entry.index_offset = static_cast<std::uint32_t>(page.data->size());
-            page.data->resize(page.data->size() + index_bytes);
-            if (short_indices) {
-                for (std::size_t i = 0; i < elements.size(); ++i) {
-                    const auto index = static_cast<std::uint16_t>(elements[i]);
-                    std::memcpy(page.data->data() + entry.index_offset + i * 2, &index, 2);
-                }
-            } else std::memcpy(page.data->data() + entry.index_offset, elements.data(), index_bytes);
-            entry.payload = static_cast<std::uint32_t>(payload);
-            page.capacity = page.data->size();
-            page.live += payload;
-            stats.static_stream_bytes += payload;
-        }
-        if (entry.dynamic_segment != clock.segment || (entry.stream.changed_columns() & 3u)) {
-            const auto& moving = entry.stream.moving();
-            entry.dynamic_offset = static_cast<std::uint32_t>(align_binding(dynamic_vertices.size()));
-            dynamic_vertices.resize(entry.dynamic_offset + moving.size());
-            std::memcpy(dynamic_vertices.data() + entry.dynamic_offset, moving.data(), moving.size());
-            entry.dynamic_segment = clock.segment;
-            stats.vertex_bytes += moving.size();
-        }
-        return {stream_pages[entry.page].buffer,
-                format,
-                0,
-                entry.index_offset,
-                short_indices,
-                true,
-                entry.static_offset,
-                entry.dynamic_offset};
-    }
     // Offsets in the segment's uniforms. post is no_block for programs without GXPost.
     static constexpr std::uint32_t no_block = ~0u;
     struct Blocks {
@@ -390,8 +130,6 @@ struct GlesDirect::Impl {
               indirect_scale(t.indirect_scale), sampler_lod(t.sampler_lod), indirect_rows(t.indirect_rows),
               textures(t.textures) {}
     };
-    // Every 64th frame, staggered per entry, sources reported unchanged are still compared, to catch unreported writes.
-    static constexpr unsigned full_check_mask = 63;
     // before runs first, then the draws, then after (deletions of objects they used).
     struct Segment {
         std::vector<std::function<void()>> before, after;
@@ -424,6 +162,9 @@ struct GlesDirect::Impl {
     SegmentObjects objects{[this](auto op, bool wait) { run_gl(std::move(op), wait); },
                            [this](GLuint texture) { settle_copy(texture); }, vertex_arrays};
     UnreportedWrites unreported;
+    ArrayViews array_views;
+    GeometryCache geometries{limits, clock, stats, unreported, objects, array_views};
+    StreamCache streams{limits, clock, stats, unreported, objects};
     ProgramTable programs{limits, fetch, clock, stats, [this](auto program) { evicted(std::move(program)); }};
     std::optional<ProgramLinker> linker;
     std::atomic<std::uint64_t> unready_draws{0};
@@ -899,10 +640,8 @@ struct GlesDirect::Impl {
             true);
     }
     ~Impl() {
-        seal_stream_page();
-        for (auto& entry : converted_geometry) release_stream(entry.second);
-        for (auto& g : geometries) delete_geometry(g);
-        for (auto& g : retired_geometries) delete_geometry(g);
+        streams.clear();
+        geometries.clear();
         try {
             run_gl(
                 [this] {
@@ -930,8 +669,7 @@ struct GlesDirect::Impl {
                     }
                     if (palette_program) glDeleteProgram(palette_program);
                     if (compose_program) glDeleteProgram(compose_program);
-                    for (const auto& a : arenas)
-                        if (a.buffer) glDeleteBuffers(1, &a.buffer);
+                    geometries.destroy_arenas();
                     vertex_arrays.destroy();
                     objects.destroy_names();
                     glDeleteBuffers(1, &vbo);
@@ -2028,488 +1766,6 @@ struct GlesDirect::Impl {
             textures_changed();
         }
     }
-    bool cacheable(const Draw& draw) const {
-        if (draw.total_vertices() < std::max(3u, limits.geometry_min_vertices)) return false;
-        const auto& l = draw.layout;
-        auto indexed = [](const Attribute& a) {
-            return a.mode == AttributeMode::index8 || a.mode == AttributeMode::index16;
-        };
-        if (indexed(l.position) || indexed(l.normal)) return true;
-        for (const auto& a : l.colors)
-            if (indexed(a)) return true;
-        for (const auto& a : l.texcoords)
-            if (indexed(a)) return true;
-        return false;
-    }
-    std::uint64_t geometry_hash(const Draw& draw) {
-        const HashLanes lanes(draw.vertices.data, draw.vertices.size);
-        draw_hash2 = lanes.high() ^ (geometry_key_hash2 * 0x9e3779b97f4a7c15ull);
-        return lanes.low() ^ (geometry_key_hash * 0x9e3779b97f4a7c15ull);
-    }
-    void build_geometry_key(const State& state, const Draw& draw, const StreamFormat& format, bool bases = true) {
-        auto& k = geometry_key;
-        k.clear();
-        k.push_back(draw.primitive | (std::uint32_t{draw.vat} << 8) | (std::uint32_t{draw.vertex_count} << 16));
-        // The payload of a merged draw holds the later runs' headers, so the count is part of the key.
-        k.push_back(draw.run_count);
-        for (unsigned a : {0x50u, 0x60u, 0x70u + draw.vat, 0x80u + draw.vat, 0x90u + draw.vat})
-            k.push_back(state.cp(static_cast<std::uint8_t>(a)));
-        for (unsigned i = 0; i < 12; ++i) {
-            if (bases) k.push_back(state.cp(static_cast<std::uint8_t>(0xa0 + i)));
-            k.push_back(state.cp(static_cast<std::uint8_t>(0xb0 + i)) & 255);
-        }
-        if (format.matrices)
-            for (auto w : stream_matrix_latches(state)) k.push_back(w);
-        std::tie(geometry_key_hash, geometry_key_hash2) = hash_words_twice(k);
-    }
-    StreamResult append_converted(const State& state, const Draw& draw, MemoryReader& memory,
-                                  const StreamFormat& format, std::vector<std::uint8_t>& output,
-                                  std::vector<std::uint32_t>& elements, std::uint32_t first,
-                                  Box* object_bounds = nullptr, ConvertedGeometry** retained = nullptr) {
-        const auto identity = memory.source_identity(draw.vertices.data, draw.vertices.size);
-        if (!identity.generation || !limits.geometries)
-            return append_stream_vertices(state, draw, memory, format, output, elements, first, nullptr, object_bounds);
-        build_geometry_key(state, draw, format, false);
-        if (converted_bytes > 16 * 1024 * 1024 || converted_geometry.size() >= 4096) {
-            for (auto& entry : converted_geometry) release_stream(entry.second);
-            converted_geometry.clear();
-            converted_bytes = 0;
-        }
-        auto& entry = converted_geometry[{identity.key, geometry_key_hash, draw.vertices.size}];
-        if (entry.key != geometry_key || ((entry.generation != identity.generation || clock.frame % 64 == 0) &&
-                                          (entry.fifo.size() != draw.vertices.size ||
-                                           std::memcmp(entry.fifo.data(), draw.vertices.data, draw.vertices.size)))) {
-            if (entry.key == geometry_key && entry.generation == identity.generation) note_list(draw);
-            release_stream(entry);
-            converted_bytes -= entry.bytes;
-            entry = {};
-            entry.key = geometry_key;
-            entry.fifo.assign(draw.vertices.data, draw.vertices.data + draw.vertices.size);
-        }
-        entry.generation = identity.generation;
-        static const bool verify = std::getenv("STARLET_VERIFY_STREAM") != nullptr;
-        // The source can change while it is read: a mismatch counts only when conversions before and after agree.
-        std::vector<std::uint8_t> before_vertices;
-        std::vector<std::uint32_t> before_indices;
-        StreamResult before;
-        if (verify) before = append_stream_vertices(state, draw, memory, format, before_vertices, before_indices, 0);
-        const auto result = entry.stream.update(state, draw, memory, format, &unreported);
-        if (!entry.bytes) {
-            entry.bytes =
-                entry.stream.bytes() + entry.fifo.capacity() + entry.key.capacity() * 4 + sizeof(ConvertedGeometry);
-            converted_bytes += entry.bytes;
-        }
-        if (!result) return result;
-        if (entry.stream.changed_columns()) ++stats.stream_updates;
-        else ++stats.stream_reuses;
-        if (verify) {
-            std::vector<std::uint8_t> reference_vertices;
-            std::vector<std::uint32_t> reference_indices;
-            const auto reference =
-                append_stream_vertices(state, draw, memory, format, reference_vertices, reference_indices, 0);
-            bool equal = reference && reference_indices.size() == entry.stream.indices().size();
-            if (equal)
-                for (std::size_t i = 0; i < reference_indices.size(); ++i)
-                    if (std::memcmp(reference_vertices.data() + std::size_t{reference_indices[i]} * format.stride,
-                                    entry.stream.vertices().data() +
-                                        std::size_t{entry.stream.indices()[i]} * format.stride,
-                                    format.stride)) {
-                        equal = false;
-                        break;
-                    }
-            const bool memory_stable = before.error == reference.error && before_vertices == reference_vertices &&
-                                       before_indices == reference_indices;
-            if (!equal && memory_stable && entry.stream.settled())
-                throw std::runtime_error("cached stream differs from scalar conversion: " +
-                                         entry.stream.describe_sources(state, memory));
-            if (equal) ++stats.stream_verified;
-        }
-        if (object_bounds) *object_bounds = entry.stream.position_bounds();
-        if (retained && result.vertices >= 8 && !format.registers) {
-            *retained = &entry;
-            return result;
-        }
-        const auto& converted = entry.stream.vertices();
-        output.insert(output.end(), converted.begin(), converted.end());
-        for (auto index : entry.stream.indices()) elements.push_back(first + index);
-        return result;
-    }
-    ArrayViews array_views;
-    // full compares the bytes even at an unchanged write generation.
-    bool span_valid(Geometry::Span& span, MemoryReader& memory, bool full) {
-        const auto view = array_views.of(memory, span.base);
-        if (!view.bytes.data || !same_encoding(view, span.native_unit, span.host_order) || span.end > view.bytes.size)
-            return false;
-        const auto generation = memory.range_generation(view, span.base + span.first, span.end - span.first);
-        if (!full && generation && generation == span.generation) return true;
-        stats.geometry_validated_bytes += span.end - span.first;
-        if (std::memcmp(view.bytes.data + span.first, span.bytes.data(), span.bytes.size())) {
-            if (generation == span.generation) {
-                volatile_bases.insert(span.base);
-                if (generation) unreported.note(WriteCheck::array, span.base + span.first, span.end - span.first);
-            }
-            return false;
-        }
-        span.generation = generation;
-        return true;
-    }
-    void note_list(const Draw& draw) {
-        unreported.note(WriteCheck::list, reinterpret_cast<std::uintptr_t>(draw.vertices.data), draw.vertices.size);
-    }
-    Geometry* find_geometry_by_pointer(const Draw& draw, MemoryReader& memory) {
-        source = memory.source_identity(draw.vertices.data, draw.vertices.size);
-        if (!source.generation) return nullptr;
-        const auto found = geometry_pointers.find({source.key, geometry_key_hash, draw.vertices.size});
-        if (found == geometry_pointers.end()) return nullptr;
-        const auto entry = found->second;
-        if (entry->fifo_generation != source.generation || entry->key_hash2 != geometry_key_hash2) return nullptr;
-        if (((clock.frame + entry->phase) & full_check_mask) == 0) {
-            if (entry->key != geometry_key) return nullptr;
-            if (std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)) {
-                note_list(draw);
-                return nullptr;
-            }
-        }
-        return validate_geometry(entry, memory);
-    }
-    // A GL buffer costs more than streaming a few draws. Tried again after 64 frames, doubling up to 2048.
-    bool unreused_source() const {
-        if (!source.generation) return false;
-        const auto found = source_uses.find(source.key);
-        if (found == source_uses.end() || found->second.unreused < 2) return false;
-        return clock.frame - found->second.inserted < (64u << std::min(found->second.unreused - 2, 5));
-    }
-    bool sourceless_repeat(std::uint64_t hash) {
-        if (source.generation) return true;
-        if (sourceless_pruned != clock.frame) {
-            sourceless_pruned = clock.frame;
-            for (auto it = sourceless_seen.begin(); it != sourceless_seen.end();)
-                it = clock.frame - it->second > 8 ? sourceless_seen.erase(it) : std::next(it);
-        }
-        const auto [found, added] = sourceless_seen.try_emplace(hash, clock.frame);
-        found->second = clock.frame;
-        return !added;
-    }
-    void source_hit(Geometry& entry) {
-        if (entry.kept || !source.generation) return;
-        const auto found = source_uses.find(source.key);
-        if (found == source_uses.end()) return;
-        auto& use = found->second;
-        if (entry.inserted != use.inserted || use.hit == clock.frame || use.inserted == clock.frame) return;
-        use.hit = clock.frame;
-        entry.kept = ++use.reused >= reused_frames;
-    }
-    void source_inserted() {
-        if (!source.generation) return;
-        if (source_uses.size() > 4096) source_uses.clear();
-        auto& use = source_uses[source.key];
-        if (use.inserted && use.inserted < clock.frame) {
-            if (use.reused < reused_frames) {
-                if (use.unreused < 255) ++use.unreused;
-            } else use.unreused = 0;
-            use.reused = 0;
-        }
-        use.inserted = clock.frame;
-    }
-    Geometry* validate_geometry(std::list<Geometry>::iterator entry, MemoryReader& memory) {
-        bool valid = true;
-        const bool full = entry->volatile_data || ((clock.frame + entry->phase) & full_check_mask) == 0;
-        const auto epoch = full ? 0 : memory.write_epoch();
-        if (!epoch || entry->validated_epoch != epoch) {
-            for (auto& span : entry->spans)
-                if (!span_valid(span, memory, full)) {
-                    valid = false;
-                    break;
-                }
-            // After the checks, because reading an array may advance the epoch.
-            entry->validated_epoch = valid && !full ? memory.write_epoch() : 0;
-        }
-        if (!valid) {
-            if (unstable_geometry.size() > 4096) unstable_geometry.clear();
-            auto& changes = unstable_geometry[entry->hash];
-            if (changes < 255) ++changes;
-            erase_geometry(entry);
-            return nullptr;
-        }
-        geometries.splice(geometries.begin(), geometries, entry);
-        entry->segment = clock.segment;
-        ++stats.geometry_hits;
-        return &*entry;
-    }
-    Geometry* find_geometry(const Draw& draw, MemoryReader& memory, std::uint64_t hash) {
-        const auto range = geometry_index.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it) {
-            const auto entry = it->second;
-            if (entry->hash2 != draw_hash2 || entry->key_hash != geometry_key_hash ||
-                entry->fifo.size() != draw.vertices.size)
-                continue;
-            // The key is two 64-bit hashes and the size; the bytes are compared once per period.
-            if (((clock.frame + entry->phase) & full_check_mask) == 0 &&
-                (entry->key != geometry_key ||
-                 std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size))) {
-                erase_geometry(entry);
-                return nullptr;
-            }
-            const auto found = validate_geometry(entry, memory);
-            if (found && source.generation) name_geometry(entry);
-            return found;
-        }
-        return nullptr;
-    }
-    // An entry named there before holds older bytes and is now found by hash only.
-    void name_geometry(std::list<Geometry>::iterator g) {
-        g->fifo_generation = source.generation;
-        if (g->fifo_pointer == source.key) return;
-        unname_geometry(*g);
-        const auto [at, added] = geometry_pointers.try_emplace(SourceKey{source.key, g->key_hash, g->fifo.size()}, g);
-        if (!added) {
-            at->second->fifo_pointer = nullptr;
-            at->second = g;
-        }
-        g->fifo_pointer = source.key;
-    }
-    void unname_geometry(Geometry& g) {
-        if (!g.fifo_pointer) return;
-        geometry_pointers.erase(SourceKey{g.fifo_pointer, g.key_hash, g.fifo.size()});
-        g.fifo_pointer = nullptr;
-    }
-    // Pending records may still name the entry, so its buffers outlive the segment.
-    void erase_geometry(std::list<Geometry>::iterator entry) {
-        const auto range = geometry_index.equal_range(entry->hash);
-        for (auto it = range.first; it != range.second; ++it)
-            if (it->second == entry) {
-                geometry_index.erase(it);
-                break;
-            }
-        unname_geometry(*entry);
-        stats.geometry_bytes -= entry->bytes;
-        retired_geometries.splice(retired_geometries.end(), geometries, entry);
-    }
-    void delete_geometry(Geometry& g) {
-        if (g.arena < 0) {
-            if (g.buffer) {
-                objects.retire_buffer(g.buffer);
-                const auto found = std::find(loose.begin(), loose.end(), &g);
-                if (found != loose.end()) {
-                    *found = loose.back();
-                    loose.pop_back();
-                    loose_bytes -= g.payload;
-                }
-            }
-        } else {
-            auto& a = arenas[static_cast<std::size_t>(g.arena)];
-            a.live -= g.payload;
-            if (!a.live) {
-                objects.retire_buffer(a.buffer);
-                a = {};
-            }
-        }
-        g.buffer = 0;
-        g.arena = -1;
-    }
-    void pack_loose() {
-        std::vector<Geometry*> settled;
-        for (auto* g : loose)
-            if (g->inserted < clock.frame) settled.push_back(g);
-        if (settled.size() < 64 && loose_bytes < (1u << 20)) return;
-        std::stable_sort(settled.begin(), settled.end(), [](const Geometry* a, const Geometry* b) {
-            return std::pair(format_key(a->format), a->short_indices) <
-                   std::pair(format_key(b->format), b->short_indices);
-        });
-        // On a stride multiple, so base_vertex addresses them.
-        struct Place {
-            std::size_t vertices, indices, chunk;
-            std::uint32_t vertex_base;
-        };
-        std::vector<Place> places;
-        std::size_t total = 0;
-        for (std::size_t begin = 0, end = 0; begin < settled.size(); begin = end) {
-            const auto& format = settled[begin]->format;
-            const bool narrow = settled[begin]->short_indices;
-            std::size_t count = 0;
-            for (; end < settled.size() && settled[end]->format == format && settled[end]->short_indices == narrow &&
-                   (end == begin || count + settled[end]->vertex_count <= (narrow ? 65535u : 0x7fffffffu));
-                 ++end)
-                count += settled[end]->vertex_count;
-            const std::size_t stride = format.stride, chunk = (total + stride - 1) / stride * stride;
-            total = (chunk + count * stride + 3) & ~std::size_t{3};
-            std::uint32_t vertex_base = 0;
-            for (auto i = begin; i < end; ++i) {
-                places.push_back({chunk + vertex_base * stride, total, chunk, vertex_base});
-                vertex_base += settled[i]->vertex_count;
-                total += settled[i]->data.size() - settled[i]->index_offset;
-            }
-        }
-        auto packed = std::make_shared<std::vector<std::uint8_t>>(total, 0);
-        std::size_t slot = 0;
-        while (slot < arenas.size() && arenas[slot].buffer) ++slot;
-        if (slot == arenas.size()) arenas.emplace_back();
-        auto& a = arenas[slot];
-        a.buffer = objects.take(GlKind::buffer);
-        a.capacity = total;
-        a.live = 0;
-        for (std::size_t i = 0; i < settled.size(); ++i) {
-            const auto* g = settled[i];
-            std::memcpy(packed->data() + places[i].vertices, g->data.data(),
-                        std::size_t{g->vertex_count} * g->format.stride);
-            const auto rebase = [&](auto index) {
-                for (std::size_t at = 0; at < g->data.size() - g->index_offset; at += sizeof index) {
-                    std::memcpy(&index, g->data.data() + g->index_offset + at, sizeof index);
-                    index = static_cast<decltype(index)>(index + places[i].vertex_base);
-                    std::memcpy(packed->data() + places[i].indices + at, &index, sizeof index);
-                }
-            };
-            if (g->short_indices) rebase(std::uint16_t{});
-            else rebase(std::uint32_t{});
-        }
-        objects.create([buffer = a.buffer, packed] {
-            sync_stats::Task timed("seg: geometry arena data");
-            glBindVertexArray(0);
-            glBindBuffer(GL_ARRAY_BUFFER, buffer);
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(packed->size()), packed->data(), GL_STATIC_DRAW);
-        });
-        for (std::size_t i = 0; i < settled.size(); ++i) {
-            auto* g = settled[i];
-            objects.retire_buffer(g->buffer);
-            g->buffer = a.buffer;
-            g->arena = static_cast<std::int32_t>(slot);
-            g->base_vertex = static_cast<std::int32_t>(places[i].chunk / g->format.stride);
-            g->vertex_base = places[i].vertex_base;
-            g->index_offset = static_cast<std::uint32_t>(places[i].indices);
-            a.live += g->payload;
-            loose_bytes -= g->payload;
-            stats.geometry_bytes -= g->data.size();
-            g->bytes -= g->data.size();
-            std::vector<std::uint8_t>().swap(g->data);
-        }
-        loose.erase(std::remove_if(loose.begin(), loose.end(), [](const Geometry* g) { return g->arena >= 0; }),
-                    loose.end());
-        release_sparse_arena();
-    }
-    // Arenas shrink only when empty, so the sparsest one is emptied once dead space dominates.
-    void release_sparse_arena() {
-        std::size_t capacity = 0, live = 0, sparsest = arenas.size();
-        for (std::size_t i = 0; i < arenas.size(); ++i)
-            if (arenas[i].buffer) {
-                capacity += arenas[i].capacity;
-                live += arenas[i].live;
-                if (sparsest == arenas.size() ||
-                    arenas[i].live * arenas[sparsest].capacity < arenas[sparsest].live * arenas[i].capacity)
-                    sparsest = i;
-            }
-        if (sparsest == arenas.size() || capacity < (8u << 20) || capacity < 2 * live) return;
-        for (auto it = geometries.begin(); it != geometries.end();) {
-            const auto next = std::next(it);
-            if (it->arena == static_cast<std::int32_t>(sparsest) && it->segment != clock.segment) erase_geometry(it);
-            it = next;
-        }
-    }
-    // Null when not cacheable.
-    Geometry* insert_geometry(const State& state, const Draw& draw, MemoryReader& memory, std::uint64_t hash,
-                              const StreamFormat& format, const StreamResult& result) {
-        if (!spans.viewed) return nullptr;
-        Geometry g;
-        g.hash = hash;
-        g.hash2 = draw_hash2;
-        g.key = geometry_key;
-        g.key_hash = geometry_key_hash;
-        g.key_hash2 = geometry_key_hash2;
-        g.format = format;
-        g.fifo.assign(draw.vertices.data, draw.vertices.data + draw.vertices.size);
-        g.vertex_count = result.vertices;
-        g.index_count = result.indices;
-        for (unsigned a = 0; a < 12; ++a) {
-            const auto& s = spans.arrays[a];
-            if (s.first == s.end) continue;
-            const auto base = state.cp(static_cast<std::uint8_t>(0xa0 + a));
-            // Source memory is stable for the whole draw callback.
-            const auto view = memory.array_view(base);
-            if (!view.bytes.data || !same_encoding(view, s.native_unit, s.host_order) || s.end > view.bytes.size)
-                return nullptr;
-            const auto generation = memory.range_generation(view, base + s.first, s.end - s.first);
-            g.spans.push_back({a, base, s.first, s.end, s.native_unit, s.host_order,
-                               std::vector<std::uint8_t>(view.bytes.data + s.first, view.bytes.data + s.end),
-                               generation});
-            g.volatile_data |= !generation || volatile_bases.count(base) != 0;
-        }
-        g.phase = static_cast<std::uint8_t>(hash & full_check_mask);
-        merge_identical_vertices(geometry_vertices, geometry_indices, format.stride);
-        g.vertex_count = static_cast<std::uint32_t>(geometry_vertices.size() / format.stride);
-        if (!format.matrices) {
-            g.box = bounds(geometry_vertices.data(), g.vertex_count, format.stride);
-            g.boxed = true;
-            constexpr std::uint32_t cluster_indices = 3 * 256;
-            if (g.index_count >= 4 * cluster_indices) {
-                for (std::uint32_t first = 0; first < g.index_count; first += cluster_indices) {
-                    const auto count = std::min(cluster_indices, g.index_count - first);
-                    Box box{{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
-                    std::uint32_t low = ~0u, high = 0;
-                    for (std::uint32_t i = first; i < first + count; ++i) {
-                        float position[3];
-                        std::memcpy(position,
-                                    geometry_vertices.data() + std::size_t{geometry_indices[i]} * format.stride,
-                                    sizeof position);
-                        for (unsigned k = 0; k < 3; ++k) {
-                            box[k] = std::min(box[k], position[k]);
-                            box[3 + k] = std::max(box[3 + k], position[k]);
-                        }
-                        low = std::min(low, geometry_indices[i]);
-                        high = std::max(high, geometry_indices[i]);
-                    }
-                    g.clusters.push_back({first, count, box, low, high});
-                }
-            }
-        }
-        std::size_t span_bytes = 0;
-        for (const auto& span : g.spans) span_bytes += span.bytes.size();
-        g.short_indices = g.vertex_count <= 65536;
-        const auto index_bytes = std::size_t{g.index_count} * (g.short_indices ? 2 : 4);
-        g.bytes = sizeof(Geometry) + g.fifo.size() + geometry_vertices.size() + index_bytes + g.key.size() * 4 +
-                  g.spans.size() * sizeof(Geometry::Span) + span_bytes;
-        if (g.bytes > limits.geometry_bytes) return nullptr;
-        const auto vertex_bytes = (geometry_vertices.size() + 15) & ~std::size_t{15};
-        g.data.assign(vertex_bytes + index_bytes, 0);
-        std::memcpy(g.data.data(), geometry_vertices.data(), geometry_vertices.size());
-        if (g.short_indices)
-            for (std::size_t i = 0; i < geometry_indices.size(); ++i) {
-                const auto narrow = static_cast<std::uint16_t>(geometry_indices[i]);
-                std::memcpy(g.data.data() + vertex_bytes + i * 2, &narrow, 2);
-            }
-        else std::memcpy(g.data.data() + vertex_bytes, geometry_indices.data(), index_bytes);
-        g.payload = static_cast<std::uint32_t>(g.data.size());
-        g.index_offset = static_cast<std::uint32_t>(vertex_bytes);
-        g.bytes += g.data.size(); // The CPU copy, until packed.
-        g.buffer = objects.take(GlKind::buffer);
-        objects.create([buffer = g.buffer, data = g.data] {
-            sync_stats::Task timed("seg: geometry data");
-            glBindVertexArray(0);
-            glBindBuffer(GL_ARRAY_BUFFER, buffer);
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size()), data.data(), GL_STATIC_DRAW);
-        });
-        g.inserted = clock.frame;
-        g.segment = clock.segment;
-        geometries.push_front(std::move(g));
-        geometry_index.emplace(hash, geometries.begin());
-        stats.geometry_bytes += geometries.front().bytes;
-        ++stats.geometry_misses;
-        loose.push_back(&geometries.front());
-        loose_bytes += geometries.front().payload;
-        if (source.generation) name_geometry(geometries.begin());
-        source_inserted();
-        evict_geometry();
-        return &geometries.front();
-    }
-    bool unstable(std::uint64_t hash) const {
-        const auto found = unstable_geometry.find(hash);
-        return found != unstable_geometry.end() && found->second >= 2;
-    }
-    void evict_geometry() {
-        while (geometries.size() > limits.geometries || stats.geometry_bytes > limits.geometry_bytes) {
-            const auto last = std::prev(geometries.end());
-            if (last->segment == clock.segment) return; // Pending records still name it.
-            erase_geometry(last);
-        }
-    }
     std::optional<StripTile> strip_tile() const {
         if (!first_covers || records.empty() || records.size() > 8 || target.divisor != 1 || !target.strip_tile)
             return {};
@@ -2625,7 +1881,7 @@ struct GlesDirect::Impl {
         batch_vertices.clear();
         const auto result = expanded
                                 ? append_stream_records(state, draw, memory, format, batch_vertices)
-                                : append_converted(state, draw, memory, format, batch_vertices, indices, run.vertices);
+                                : streams.append(state, draw, memory, format, batch_vertices, indices, run.vertices);
         if (!result) throw std::runtime_error(result.message);
         const auto registers = capture_tev_uniforms(state).registers;
         static_assert(sizeof registers == 32, "four signed RGBA registers");
@@ -2753,16 +2009,10 @@ struct GlesDirect::Impl {
         if (p.batchable && draw_batched(p, state, draw, memory, cmpr)) return;
         const auto format = stream_format(draw.layout);
         // First, so draws outside the clip volume skip all state work.
-        Geometry* cached = nullptr;
-        std::uint64_t hash = 0;
-        bool cache = false;
-        if (limits.geometries && cacheable(draw)) {
-            build_geometry_key(state, draw, format);
-            cached = find_geometry_by_pointer(draw, memory);
-            cache = cached || (!unreused_source() && !unstable(hash = geometry_hash(draw)));
-            if (cache && !cached) cached = find_geometry(draw, memory, hash);
-            if (cache && !cached && !sourceless_repeat(hash)) cache = false;
-            if (cached) source_hit(*cached);
+        GeometryCache::Lookup lookup;
+        if (limits.geometries && geometries.cacheable(draw)) {
+            lookup = geometries.find(state, draw, memory, format);
+            const auto* cached = lookup.entry;
             if (cached && cached->boxed && outside_clip(state, state.matrix_index(0), cached->box)) {
                 ++stats.culled_draws;
                 warm(p);
@@ -2823,7 +2073,7 @@ struct GlesDirect::Impl {
             last_textures.frame = clock.frame;
             last_textures.program = &p;
         }
-        if (!uniform_current && cached && cached->clusters.empty()) {
+        if (const auto* cached = lookup.entry; !uniform_current && cached && cached->clusters.empty()) {
             const GeometryDraw resident{cached->buffer, cached->format, cached->base_vertex, cached->index_offset,
                                         cached->short_indices};
             if (join_instances(p, state, draw, resident, cached->index_count, cached->vertex_base,
@@ -2850,22 +2100,17 @@ struct GlesDirect::Impl {
             vertices.resize(base);
             runs.push_back({format, static_cast<std::uint32_t>(base), 0});
         }
-        if (cache) {
-            Geometry* g = cached;
+        if (lookup.cache) {
+            Geometry* g = lookup.entry;
             if (!g) {
-                geometry_vertices.clear();
-                geometry_indices.clear();
-                const auto converted =
-                    append_stream_vertices(state, draw, memory, format, geometry_vertices, geometry_indices, 0, &spans);
-                if (!converted) throw std::runtime_error(converted.message);
-                g = converted.indices ? insert_geometry(state, draw, memory, hash, format, converted) : nullptr;
+                g = geometries.insert(state, draw, memory, lookup.hash, format);
                 if (!g) {
-                    // insert_geometry may have merged identical vertices.
+                    const auto& converted = geometries.converted();
                     auto& run = runs.back();
                     const auto low = run.vertices, first = static_cast<std::uint32_t>(indices.size());
-                    const auto count = static_cast<std::uint32_t>(geometry_vertices.size() / format.stride);
-                    vertices.insert(vertices.end(), geometry_vertices.begin(), geometry_vertices.end());
-                    for (auto i : geometry_indices) indices.push_back(i + low);
+                    const auto count = static_cast<std::uint32_t>(geometries.vertices().size() / format.stride);
+                    vertices.insert(vertices.end(), geometries.vertices().begin(), geometries.vertices().end());
+                    for (auto i : geometries.indices()) indices.push_back(i + low);
                     run.vertices += count;
                     stats.vertex_bytes += std::size_t{count} * format.stride;
                     ++stats.draws;
@@ -2946,9 +2191,9 @@ struct GlesDirect::Impl {
         const auto low = run.vertices;
         const auto at = vertices.size();
         Box object_bounds;
-        ConvertedGeometry* retained = nullptr;
+        StreamCache::Entry* retained = nullptr;
         const auto result =
-            append_converted(state, draw, memory, format, vertices, indices, run.vertices, &object_bounds, &retained);
+            streams.append(state, draw, memory, format, vertices, indices, run.vertices, &object_bounds, &retained);
         if (!result) throw std::runtime_error(result.message);
         if (result.indices && !format.matrices && outside_clip(state, state.matrix_index(0), object_bounds)) {
             vertices.resize(at);
@@ -2959,7 +2204,7 @@ struct GlesDirect::Impl {
         }
         if (retained) {
             if (result.indices) {
-                const auto geometry = stream_geometry(*retained, format);
+                const auto geometry = streams.place(*retained, format);
                 if (join_instances(p, state, draw, geometry, result.indices, 0, result.vertices - 1, latches, blocks))
                     return check_segment();
                 records.push_back({&p, true, geometry, last_state.index, blocks, 0, 0, result.indices, 0,
@@ -2995,7 +2240,8 @@ struct GlesDirect::Impl {
             {&p, false, {}, state, blocks, run_index, first, count, low, high, bound, samplers_used, latches});
     }
     void check_segment() {
-        if (vertices.size() + dynamic_vertices.size() + indices.size() * 4 + uniforms.size() > limits.segment_bytes)
+        if (vertices.size() + streams.dynamic_vertices().size() + indices.size() * 4 + uniforms.size() >
+            limits.segment_bytes)
             flush();
     }
     void bind_run(const Run& run) {
@@ -3283,8 +2529,7 @@ struct GlesDirect::Impl {
             return;
         }
         if (!drop && !records.empty()) ++rendered_flushes;
-        seal_stream_page();
-        trim_stream_pages();
+        streams.end_segment();
         prepare_record_changes();
         std::shared_ptr<Segment> segment_data;
         {
@@ -3307,7 +2552,7 @@ struct GlesDirect::Impl {
         seg.plans.swap(retired_plans);
         if (uniforms.size() < uniform_reach) uniforms.resize(uniform_reach);
         stats.uniform_bytes += uniforms.size();
-        seg.dynamic_vertices.swap(dynamic_vertices);
+        seg.dynamic_vertices.swap(streams.dynamic_vertices());
         seg.vertices.swap(vertices);
         seg.uniforms.swap(uniforms);
         seg.indices.swap(indices);
@@ -3606,11 +2851,10 @@ struct GlesDirect::Impl {
         states.clear();
         runs.clear();
         raster_states.clear();
-        for (auto& g : retired_geometries) delete_geometry(g);
-        retired_geometries.clear();
+        geometries.release_retired();
         ++clock.segment;
         first_covers = false;
-        evict_geometry();
+        geometries.evict();
         last_state.valid = last_uniform.valid = false;
         uniform_reach = 0;
         instance_group.open = false;
@@ -3637,7 +2881,7 @@ std::uint64_t GlesDirect::strip_states() const { return impl_->strip_states; }
 void GlesDirect::next_frame() {
     ++impl_->clock.frame;
     impl_->textures_changed();
-    impl_->pack_loose();
+    impl_->geometries.pack();
     impl_->prune_compositions();
 }
 void GlesDirect::invalidate(const void* data, std::size_t size) {

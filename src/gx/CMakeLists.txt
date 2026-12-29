@@ -42,6 +42,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/renderer.cpp
         gles/culling.cpp
         gles/direct.cpp
+        gles/geometry_cache.cpp
         gles/gl_objects.cpp
         gles/line_point_setup.cpp
         gles/program_builder.cpp
@@ -51,6 +52,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/program_table.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
+        gles/stream_cache.cpp
         gles/vertex_arrays.cpp
     )
     target_include_directories(starlet_gx_gles_objects PRIVATE "${STARLET_GLES_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
