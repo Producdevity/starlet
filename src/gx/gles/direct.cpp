@@ -8,6 +8,7 @@
 #include "gl_util.hpp"
 #include "hash.hpp"
 #include "line_point_setup.hpp"
+#include "memory_textures.hpp"
 #include "normal_latch.hpp"
 #include "program_linker.hpp"
 #include "program_table.hpp"
@@ -45,39 +46,11 @@
 namespace starlet::gx {
 using namespace gl;
 namespace {}
-namespace {
-std::size_t palette_bytes(TextureFormat format) {
-    return format == TextureFormat::ci4      ? 32
-           : format == TextureFormat::ci8    ? 512
-           : format == TextureFormat::ci14x2 ? 32768
-                                             : 0;
-}
-}
+namespace {}
 
 // Functions that call GL run on the GL thread, through run_gl or a segment's before and after; the others on the
 // recording thread.
 struct GlesDirect::Impl {
-    struct TextureKey {
-        std::uint32_t address = 0, image = 0, levels = 0, palette = 0;
-        std::uint64_t palette_hash = 0;
-        TextureCmprModel model = TextureCmprModel::reject_unverified;
-        bool operator==(const TextureKey& o) const {
-            return address == o.address && image == o.image && levels == o.levels && palette == o.palette &&
-                   palette_hash == o.palette_hash && model == o.model;
-        }
-    };
-    struct Texture {
-        TextureKey key;
-        std::uint64_t key_hash = 0, content = 0, validated = 0, used = 0, segment = 0;
-        GLuint name = 0;
-        std::size_t bytes = 0, source_bytes = 0;
-        const std::uint8_t* pointer = nullptr;
-        // Source write generation at the last content check.
-        std::uint64_t generation = 0;
-        bool volatile_data = false;
-        // Source bytes as last decoded; see update_rows.
-        std::vector<std::uint8_t> shadow;
-    };
     std::uint64_t rendered_flushes = 0;
     std::vector<Program*> warming;
     bool first_covers = false; // Of the segment's first draw (covers_scissor).
@@ -104,6 +77,8 @@ struct GlesDirect::Impl {
     StatePlanner states{limits, clock, stats};
     TransformBlocks uniforms{clock, stats};
     NormalLatch latch;
+    MemoryTextures textures{limits, clock, stats, unreported, objects};
+    Samplers samplers{limits, objects};
     ResidentCopies copies{limits,
                           target,
                           pass,
@@ -118,16 +93,10 @@ struct GlesDirect::Impl {
                           [this] { textures_changed(); }};
     std::optional<ProgramLinker> linker;
     std::optional<SegmentRenderer> renderer;
-    std::vector<std::unique_ptr<Texture>> textures;
-    std::unordered_multimap<std::uint64_t, Texture*> texture_index;
-    std::vector<std::pair<std::uint32_t, GLuint>> samplers;
-    std::vector<std::uint8_t> vertices, scratch;
+    std::vector<std::uint8_t> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<DrawRecord> records;
     std::vector<VertexRun> runs;
-    std::uint64_t sequence = 0;
-    // The last frame that used every texture.
-    std::uint64_t textures_in_use = 0;
     struct {
         std::uint64_t bp = 0;
         const Program* program = nullptr;
@@ -164,6 +133,23 @@ struct GlesDirect::Impl {
         std::uint32_t options = 0;
     } batch;
     std::vector<std::uint8_t> batch_vertices, expansion;
+    GLuint texture(const State& state, unsigned map, const TextureDescriptor& d, MemoryReader& memory,
+                   TextureCmprModel cmpr) {
+        ++stats.texture_lookups;
+        const auto key = textures.key(state, d, cmpr);
+        if (const auto name = copies.find(state, d, key.levels, memory, key.palette_hash)) return name;
+        const auto& entry = textures.find(state, map, d, memory, cmpr, key);
+        const auto name = copies.composed() ? copies.compose(entry.name, entry.content, d) : entry.name;
+        evict_textures();
+        return name;
+    }
+    void evict_textures() {
+        if (textures.evict()) textures_changed();
+    }
+    void invalidate(const std::uint8_t* begin, std::size_t size) {
+        textures.invalidate(begin, size);
+        textures_changed();
+    }
     void textures_changed() {
         last_textures.valid = false;
         batch.valid = false;
@@ -189,9 +175,8 @@ struct GlesDirect::Impl {
                 [this] {
                     objects.run_all();
                     programs.destroy();
-                    for (const auto& t : textures)
-                        if (t->name) glDeleteTextures(1, &t->name);
-                    for (const auto& s : samplers) glDeleteSamplers(1, &s.second);
+                    textures.destroy();
+                    samplers.destroy();
                     copies.destroy();
                     geometries.destroy_arenas();
                     vertex_arrays.destroy();
@@ -280,240 +265,6 @@ struct GlesDirect::Impl {
         p.warmed_segment = clock.segment;
         warming.push_back(&p);
     }
-    GLuint sampler(const TextureSampler& s) {
-        const bool fast = limits.shading == DirectShading::fast;
-        std::uint32_t key = std::uint32_t(s.wrap_s) | (std::uint32_t(s.wrap_t) << 2) |
-                            (std::uint32_t(s.min_filter) << 4) | (std::uint32_t(s.linear_magnification) << 7);
-        if (fast) key |= (std::uint32_t(s.min_lod_sixteenths) << 8) | (std::uint32_t(s.max_lod_sixteenths) << 20);
-        for (const auto& entry : samplers)
-            if (entry.first == key) return entry.second;
-        const GLuint name = objects.take(GlKind::sampler);
-        objects.create([name, s, fast] {
-            glSamplerParameteri(name, GL_TEXTURE_MIN_FILTER, min_filter(s.min_filter));
-            glSamplerParameteri(name, GL_TEXTURE_MAG_FILTER, s.linear_magnification ? GL_LINEAR : GL_NEAREST);
-            glSamplerParameteri(name, GL_TEXTURE_WRAP_S, wrap(s.wrap_s));
-            glSamplerParameteri(name, GL_TEXTURE_WRAP_T, wrap(s.wrap_t));
-            if (fast) {
-                glSamplerParameterf(name, GL_TEXTURE_MIN_LOD, s.min_lod_sixteenths / 16.0f);
-                glSamplerParameterf(name, GL_TEXTURE_MAX_LOD, s.max_lod_sixteenths / 16.0f);
-            }
-        });
-        samplers.emplace_back(key, name);
-        return name;
-    }
-    void upload(Texture& entry, std::shared_ptr<const TextureSnapshot> image) {
-        const auto& levels = image->levels();
-        objects.retire_texture(entry.name);
-        stats.texture_bytes -= entry.bytes;
-        entry.bytes = 0;
-        for (const auto& level : levels) entry.bytes += level.rgba.size();
-        entry.name = objects.take(GlKind::texture);
-        objects.create([name = entry.name, image] {
-            sync_stats::Task timed("seg: texture upload");
-            const auto& levels = image->levels();
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, name);
-            glTexStorage2D(GL_TEXTURE_2D, static_cast<GLsizei>(levels.size()), GL_RGBA8, levels[0].width,
-                           levels[0].height);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            for (unsigned lod = 0; lod < levels.size(); ++lod) {
-                const auto& level = levels[lod];
-                glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(lod), 0, 0, level.width, level.height, GL_RGBA,
-                                GL_UNSIGNED_BYTE, level.rgba.data());
-            }
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels.size() - 1));
-        });
-        stats.texture_bytes += entry.bytes;
-        ++stats.texture_uploads;
-        const auto& last = levels.back();
-        entry.source_bytes = last.source_offset + last.source_size;
-    }
-    GLuint texture(const State& state, unsigned map, const TextureDescriptor& d, MemoryReader& memory,
-                   TextureCmprModel cmpr) {
-        ++stats.texture_lookups;
-        TextureKey key;
-        key.address = d.address;
-        key.image = d.bp_words[2];
-        const auto filter = static_cast<unsigned>(d.sampler.min_filter);
-        if (filter != 0 && filter != 4) {
-            unsigned width = d.width, height = d.height, count = 0;
-            const unsigned last = (d.sampler.max_lod_sixteenths + 15u) / 16u;
-            for (unsigned lod = 0; lod <= last; ++lod) {
-                ++count;
-                if (width == 1 && height == 1) break;
-                width = std::max(1u, width / 2);
-                height = std::max(1u, height / 2);
-            }
-            key.levels = count;
-        } else key.levels = 1;
-        if (const auto bytes = palette_bytes(d.format)) {
-            key.palette = d.bp_words[6];
-            // Unloaded 32-byte chunks hash as a marker; decoding rejects references to them.
-            scratch.assign(bytes + bytes / 32, 0);
-            for (std::size_t chunk = 0; chunk < bytes / 32; ++chunk)
-                scratch[bytes + chunk] =
-                    state.read_palette(d.palette_offset + chunk * 32, scratch.data() + chunk * 32, 32);
-            key.palette_hash = hash_bytes(scratch.data(), scratch.size());
-        }
-        if (d.format == TextureFormat::cmpr) key.model = cmpr;
-        if (const auto name = copies.find(state, d, key.levels, memory, key.palette_hash)) return name;
-        const std::uint64_t fields[] = {key.address, key.image,        key.levels,
-                                        key.palette, key.palette_hash, static_cast<std::uint64_t>(key.model)};
-        const auto key_hash = hash_bytes(reinterpret_cast<const std::uint8_t*>(fields), sizeof fields);
-        Texture* entry = nullptr;
-        const auto range = texture_index.equal_range(key_hash);
-        for (auto it = range.first; it != range.second; ++it)
-            if (it->second->key == key) {
-                entry = it->second;
-                break;
-            }
-        auto content = [&](Texture& t) {
-            ByteView view = memory.view(d.address, t.source_bytes);
-            if (!view.data || view.size != t.source_bytes) {
-                scratch.resize(t.source_bytes);
-                if (!memory.copy(d.address, scratch.data(), t.source_bytes))
-                    throw std::runtime_error("GX texture source read failed");
-                view = {scratch.data(), scratch.size()};
-                t.pointer = nullptr;
-            } else t.pointer = view.data;
-            stats.texture_hash_bytes += view.size;
-            return hash_bytes(view.data, view.size);
-        };
-        auto generation_of = [&](const Texture& t) {
-            return t.pointer ? memory.source_identity(t.pointer, t.source_bytes).generation : 0;
-        };
-        // Redecodes only the changed tile rows of a large texture. Not while the open segment samples it: the write
-        // would run before that segment's draws.
-        auto update_rows = [&](Texture& t, std::uint64_t hash) {
-            if (t.key.levels != 1 || t.source_bytes < (256u << 10) || palette_bytes(d.format)) return false;
-            const ByteView now = t.segment == clock.segment ? ByteView{} : memory.view(d.address, t.source_bytes);
-            unsigned tile_width = 0, tile_height = 0, tile_bytes = 0;
-            if (!now.data || now.size != t.source_bytes ||
-                !texture_tile(d.format, tile_width, tile_height, tile_bytes)) {
-                t.shadow.clear();
-                return false;
-            }
-            const std::size_t row_bytes = std::size_t{(d.width + tile_width - 1u) / tile_width} * tile_bytes;
-            std::size_t first = 0, last = now.size - row_bytes;
-            if (t.shadow.size() == now.size) {
-                first = now.size;
-                last = 0;
-                for (std::size_t at = 0; at < now.size; at += row_bytes)
-                    if (std::memcmp(t.shadow.data() + at, now.data + at, row_bytes)) {
-                        first = std::min(first, at);
-                        last = at;
-                    }
-            } else t.shadow.resize(now.size);
-            if (first <= last) {
-                std::memcpy(t.shadow.data() + first, now.data + first, last + row_bytes - first);
-                const unsigned y = static_cast<unsigned>(first / row_bytes) * tile_height;
-                const unsigned height = static_cast<unsigned>((last - first) / row_bytes + 1) * tile_height;
-                std::vector<std::uint8_t> rgba;
-                if (!decode_texture_rows(d, cmpr, t.shadow.data(), y, height, rgba)) {
-                    t.shadow.clear();
-                    return false;
-                }
-                const auto rows = static_cast<GLsizei>(rgba.size() / 4 / d.width);
-                objects.create([name = t.name, y, width = GLsizei(d.width), rows, rgba = std::move(rgba)] {
-                    sync_stats::Task timed("seg: texture rows");
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindTexture(GL_TEXTURE_2D, name);
-                    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-                    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-                    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLint>(y), width, rows, GL_RGBA, GL_UNSIGNED_BYTE,
-                                    rgba.data());
-                });
-                ++stats.texture_row_updates;
-                stats.texture_row_texels += std::size_t{d.width} * static_cast<std::size_t>(rows);
-            }
-            t.content = hash;
-            return true;
-        };
-        auto decode = [&](Texture& t) {
-            const auto captured = capture_texture(state, static_cast<std::uint8_t>(map), memory, cmpr, {}, nullptr);
-            if (!captured) throw std::runtime_error(captured.message);
-            upload(t, captured.snapshot);
-            t.content = content(t);
-        };
-        if (entry) {
-            if (limits.verify_textures || entry->validated != clock.frame) {
-                const auto generation = generation_of(*entry);
-                const bool full = limits.verify_textures || !generation || entry->volatile_data ||
-                                  generation != entry->generation || ((clock.frame + (entry->key_hash & 15)) & 15) == 0;
-                if (full) {
-                    ++stats.texture_validations;
-                    const auto hash = content(*entry);
-                    if (hash != entry->content) {
-                        ++stats.texture_mutations;
-                        if (generation && generation == entry->generation) {
-                            entry->volatile_data = true;
-                            unreported.note(WriteCheck::texture, d.address, entry->source_bytes);
-                        }
-                        if (!update_rows(*entry, hash)) decode(*entry);
-                    }
-                    entry->generation = generation_of(*entry);
-                }
-                entry->validated = clock.frame;
-            }
-        } else {
-            auto created = std::make_unique<Texture>();
-            created->key = key;
-            created->key_hash = key_hash;
-            decode(*created);
-            created->generation = generation_of(*created);
-            created->validated = clock.frame;
-            entry = created.get();
-            textures.push_back(std::move(created));
-            texture_index.emplace(key_hash, entry);
-        }
-        entry->used = ++sequence;
-        entry->segment = clock.segment;
-        const auto name = copies.composed() ? copies.compose(entry->name, entry->content, d) : entry->name;
-        evict_textures();
-        return name;
-    }
-    void invalidate(const std::uint8_t* begin, std::size_t size) {
-        for (auto& t : textures)
-            if (!t->pointer || (t->pointer < begin + size && begin < t->pointer + t->source_bytes)) {
-                t->validated = 0;
-                t->generation = 0;
-            }
-        textures_changed();
-    }
-    void evict_textures() {
-        while (textures.size() > limits.textures || stats.texture_bytes > limits.texture_bytes) {
-            const bool in_use_fits =
-                textures.size() <= limits.textures && stats.texture_bytes <= limits.texture_bytes_in_use;
-            if (in_use_fits && textures_in_use == clock.frame) return;
-            auto oldest = textures.end();
-            for (auto it = textures.begin(); it != textures.end(); ++it)
-                if ((*it)->segment != clock.segment && (oldest == textures.end() || (*it)->used < (*oldest)->used))
-                    oldest = it;
-            if (oldest == textures.end()) return; // Everything is pending.
-            if ((*oldest)->validated + 1 >= clock.frame && in_use_fits) {
-                textures_in_use = clock.frame;
-                return;
-            }
-            const auto range = texture_index.equal_range((*oldest)->key_hash);
-            for (auto it = range.first; it != range.second; ++it)
-                if (it->second == oldest->get()) {
-                    texture_index.erase(it);
-                    break;
-                }
-            objects.retire_texture((*oldest)->name);
-            stats.texture_bytes -= (*oldest)->bytes;
-            textures.erase(oldest);
-            textures_changed();
-        }
-    }
     std::optional<StripTile> strip_tile() const {
         if (!first_covers || records.empty() || records.size() > 8 || target.divisor != 1 || !target.strip_tile)
             return {};
@@ -583,7 +334,7 @@ struct GlesDirect::Impl {
             for (unsigned map = 0; map < 8; ++map)
                 if (p->plan->maps & (1u << map)) {
                     names[map] = texture(state, map, planned.textures[map], memory, cmpr);
-                    samplers_used[map] = sampler(planned.textures[map].sampler);
+                    samplers_used[map] = samplers.of(planned.textures[map].sampler);
                 }
             batch = {true,
                      clock.segment,
@@ -804,7 +555,7 @@ struct GlesDirect::Impl {
             for (unsigned map = 0; map < 8; ++map)
                 if (p.plan->maps & (1u << map)) {
                     last_textures.textures[map] = texture(state, map, planned.textures[map], memory, cmpr);
-                    last_textures.samplers[map] = sampler(planned.textures[map].sampler);
+                    last_textures.samplers[map] = samplers.of(planned.textures[map].sampler);
                 }
             last_textures.valid = true;
             last_textures.bp = state.bp_revision();

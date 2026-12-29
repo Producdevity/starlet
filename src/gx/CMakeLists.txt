@@ -44,6 +44,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/culling.cpp
         gles/direct.cpp
         gles/geometry_cache.cpp
+        gles/memory_textures.cpp
         gles/gl_objects.cpp
         gles/line_point_setup.cpp
         gles/program_builder.cpp
