@@ -12,15 +12,15 @@
 
 namespace starlet::gx_fifo {
 
-// Guest side. gpu_take_buffer may return the buffer once its first `used` bytes have run.
+// The functions down to gpu_post are for the guest side.
+// gpu_take_buffer may return the buffer once its first `used` bytes have run.
 void gpu_submit(std::vector<std::uint8_t>&& bytes, std::size_t used);
-// Guest side. Not cleared.
+// Not cleared.
 std::vector<std::uint8_t> gpu_take_buffer(std::size_t size);
-// Guest side: waits until everything queued so far has run.
+// Waits until everything queued so far has run.
 void gpu_drain();
-// Guest side.
 bool gpu_idle();
-// Guest side: run a call on the GPU thread behind what is queued; gpu_call waits for it.
+// Run a call on the GPU thread behind what is queued; gpu_call waits for it.
 void gpu_call_function(const std::function<void()>& call);
 void gpu_post_function(std::function<void()> call);
 // In host memory: a guest thread may call while its game heap is gone.
@@ -52,9 +52,8 @@ void gpu_note_token_peek(std::uint16_t token, int x0, int y0, int x1, int y1);
 void gpu_forget_token_peeks(std::uint16_t token);
 // Any thread. False when not read back or outside the region.
 bool gpu_peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value);
-// GPU thread. Waits for the readback.
+// GPU thread, as gpu_release_snapshot. Waits for the readback.
 std::uint32_t gpu_peek_snapshot_wait(int index, bool depth, int x, int y);
-// GPU thread.
 void gpu_release_snapshot(int index);
 // On the GPU thread, except gpu_depth_readback_value (any thread).
 int gpu_request_depth_readback();

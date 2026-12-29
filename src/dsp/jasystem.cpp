@@ -226,7 +226,7 @@ private:
     const bool split_;
     JaudioDsp dsp_;
     JaudioDsp::Synthesis jobs_[kJobs];
-    bool frame_end_[kJobs] = {}; // the job ends its frame
+    bool frame_end_[kJobs] = {};
     std::uint32_t next_job_ = 0; // render thread
     std::atomic<std::uint64_t> worker_ns_{0};
     std::uint64_t cost_ns_ = 0, cost_since_ = 0, wait_ns_ = 0;

@@ -243,6 +243,8 @@ std::size_t palette_bytes(TextureFormat format) {
 }
 }
 
+// Functions that call GL run on the GL thread, through run_gl or a segment's before and after; the others on the
+// recording thread.
 struct GlesDirect::Impl {
     struct Program {
         std::vector<std::uint32_t> words; // The first that asked for it.
@@ -452,7 +454,7 @@ struct GlesDirect::Impl {
     // Payloads without a source identity, by content hash and the frame last seen. Cached once their content repeats.
     std::unordered_map<std::uint64_t, std::uint64_t> sourceless_seen;
     std::uint64_t sourceless_pruned = 0;
-    MemoryReader::SourceIdentity source; // The current draw's.
+    MemoryReader::SourceIdentity source;
     std::vector<std::uint32_t> geometry_key;
     std::uint64_t geometry_key_hash = 0, geometry_key_hash2 = 0, draw_hash2 = 0;
     StreamArraySpans spans;
@@ -604,7 +606,6 @@ struct GlesDirect::Impl {
     std::uint64_t rendered_flushes = 0, strip_states = 0;
     std::vector<std::function<void()>> pending, retiring;
     std::vector<Program*> warming;
-    // Kept for their storage.
     std::mutex spare_mutex;
     std::vector<std::shared_ptr<Segment>> spare_segments;
     // Generated ahead of use, so records can name objects whose creation is still queued.
@@ -964,7 +965,6 @@ struct GlesDirect::Impl {
         std::array<GLuint, 8> textures{}, samplers{};
         std::array<std::uint64_t, 8> palettes{};
     } last_textures;
-    // 0 for formats without a palette.
     static std::uint64_t palette_generation(const State& state, const TextureDescriptor& d) {
         const auto bytes = palette_bytes(d.format);
         std::uint64_t generation = 0;
@@ -1230,7 +1230,6 @@ struct GlesDirect::Impl {
         }
         return name;
     }
-    // GL thread.
     void refill() {
         std::vector<GLuint>* pools[] = {&names.textures, &names.buffers, &names.samplers, &names.framebuffers};
         std::size_t need[4];
@@ -1260,7 +1259,6 @@ struct GlesDirect::Impl {
     void retire_framebuffer(GLuint name) {
         if (name) retiring.push_back([name] { glDeleteFramebuffers(1, &name); });
     }
-    // GL thread.
     void delete_buffer(GLuint name) {
         for (auto it = geometry_vaos.begin(); it != geometry_vaos.end();) {
             if ((it->first >> 32) == name) {
@@ -1489,14 +1487,12 @@ struct GlesDirect::Impl {
         if (words == compose_words) return GlesInternalPrograms::Sources{palette_vertex, compose_fragment};
         return target.internal_sources ? target.internal_sources(words) : std::nullopt;
     }
-    // GL thread.
     GLuint link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex,
                          const std::string& fragment) {
         if (program_list) program_list->record(words);
         return gx::link_program(vertex, fragment, *internal_cache);
     }
     static bool range_fog(const Program& p) { return p.plan->fast && (p.plan->fog & 16) && (p.plan->fog & 7); }
-    // GL thread.
     void link_program(Program& p) {
         const auto start = std::chrono::steady_clock::now();
         p.name = gx::link_program(p.plan->vertex, p.plan->fragment, *program_cache);
@@ -1534,7 +1530,7 @@ struct GlesDirect::Impl {
         for (unsigned i = 0; i < 8; ++i) glUniform1i(location("uGxTexture" + std::to_string(i)), i);
         gl_check("direct GX program");
     }
-    // GL thread. Draws are skipped while the builder compiles their program.
+    // Draws are skipped while the builder compiles their program.
     bool ready(Program& p) {
         if (p.unbuilt_segment == gl_segments || p.rejected) return false;
         const auto& v = p.plan->vertex;
@@ -1737,7 +1733,6 @@ struct GlesDirect::Impl {
             stats.texture_hash_bytes += view.size;
             return hash_bytes(view.data, view.size);
         };
-        // Zero when unknown.
         auto generation_of = [&](const Texture& t) {
             return t.pointer ? memory.source_identity(t.pointer, t.source_bytes).generation : 0;
         };
@@ -2175,7 +2170,7 @@ struct GlesDirect::Impl {
             }
         textures_changed();
     }
-    // GL thread. Leaves target bound to texture unit 0.
+    // Leaves target bound to texture unit 0.
     static void copy_swizzle(GLuint from, GLuint target) {
         static constexpr GLenum channels[] = {GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B,
                                               GL_TEXTURE_SWIZZLE_A};
@@ -2186,7 +2181,7 @@ struct GlesDirect::Impl {
         glBindTexture(GL_TEXTURE_2D, target);
         for (unsigned i = 0; i < 4; ++i) glTexParameteri(GL_TEXTURE_2D, channels[i], swizzle[i]);
     }
-    // GL thread. On Mali's vendor driver glCopyTexSubImage2D waits for the source's pass to finish; a blit is queued.
+    // On Mali's vendor driver glCopyTexSubImage2D waits for the source's pass to finish; a blit is queued.
     void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
         GLint read = 0, draw = 0;
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
@@ -2257,7 +2252,7 @@ struct GlesDirect::Impl {
         ++stats.resident_crops;
         return t.texture;
     }
-    // GL thread. Draws all of a made texture with unit 0 active, and restores the framebuffer bindings.
+    // Draws all of a made texture with unit 0 active, and restores the framebuffer bindings.
     template <class Commands>
     void draw_target(GLuint texture, GLuint framebuffer, GLsizei width, GLsizei height, Commands draw) {
         // Spare targets keep the swizzle of their last use.
@@ -2783,7 +2778,6 @@ struct GlesDirect::Impl {
         if (found == geometry_pointers.end()) return nullptr;
         const auto entry = found->second;
         if (entry->fifo_generation != source.generation || entry->key_hash2 != geometry_key_hash2) return nullptr;
-        // Catches unreported writes to the list.
         if (((frame + entry->phase) & full_check_mask) == 0) {
             if (entry->key != geometry_key) return nullptr;
             if (std::memcmp(entry->fifo.data(), draw.vertices.data, draw.vertices.size)) {
@@ -2932,7 +2926,6 @@ struct GlesDirect::Impl {
         return std::uint32_t{f.normal_vectors} | (std::uint32_t{f.colors} << 2) | (std::uint32_t{f.texcoords} << 4) |
                (std::uint32_t{f.matrices} << 12) | (std::uint32_t{f.registers} << 13);
     }
-    // GL thread.
     GLuint geometry_vao(GLuint buffer, const StreamFormat& format, bool split = false) {
         auto& name = geometry_vaos[(std::uint64_t{buffer} << 32) | format_key(format) | (split ? 1u << 31 : 0)];
         if (name) return name;
@@ -4128,7 +4121,6 @@ struct GlesDirect::Impl {
                 }
         }
     }
-    // GL thread.
     GLuint fog_range_buffer(const GlesRasterPlan::Fog& fog) {
         for (const auto& r : fog_ranges)
             if (r.buffer && r.center == fog.center && r.table == fog.table) return r.buffer;
@@ -4267,7 +4259,6 @@ struct GlesDirect::Impl {
         seg.after.swap(retiring);
         run_gl([this, segment_data] { execute(segment_data); }, false);
     }
-    // GL thread.
     void execute(const std::shared_ptr<Segment>& segment_data) {
         auto& seg = *segment_data;
         {

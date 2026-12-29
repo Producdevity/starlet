@@ -55,19 +55,20 @@ struct GpuSetup {
 void start_gpu(GpuSetup setup);
 void stop_gpu();
 
-// The presenter for set_video_presenter. Guest CPU only.
+// From here to release_depth_readback: guest CPU only.
+// The presenter for set_video_presenter.
 void present(const VideoFrame& frame);
 
-// Guest CPU. See GpuSetup::sync_reads.
+// See GpuSetup::sync_reads.
 std::uint32_t peek_depth(int x, int y);
 std::uint32_t peek_color(int x, int y);
-// Guest CPU. Call after each GXPokeARGB or GXPokeZ, so that later peeks in this frame see it.
+// Call after each GXPokeARGB or GXPokeZ, so that later peeks in this frame see it.
 void note_efb_poke();
-// Guest CPU. For a game that calls VIFlush more or less than once per picture: call at each picture's end.
-// After the first call VIFlush no longer ends the frame for peeks.
+// For a game that calls VIFlush more or less than once per picture: call at each picture's end. After the first call
+// VIFlush no longer ends the frame for peeks.
 void end_picture();
-// Guest CPU: the EFB's depth as of every command written so far, without waiting for the GPU. -1 when the
-// renderer only has live reads.
+// The EFB's depth as of every command written so far, without waiting for the GPU. -1 when the renderer only has live
+// reads.
 int request_depth_readback();
 // Waits for the readback.
 std::uint32_t readback_depth(int handle, int x, int y);

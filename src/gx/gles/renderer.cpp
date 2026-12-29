@@ -221,6 +221,8 @@ template <class T> struct UniformValue {
 };
 }
 
+// The GL thread is submission's, or the owner's while that does not run. Functions here that call GL run on it; those
+// that queue work with execute() run on the owner thread. The presentation thread has a context of its own.
 struct GlesRenderer::Impl {
     struct Program {
         GLuint name = 0;
@@ -271,7 +273,6 @@ struct GlesRenderer::Impl {
         bloom,
         alpha_fill
     };
-    // GL thread.
     GLuint link_internal(Internal kind, std::uint32_t mode = 0, std::uint32_t count = 0) const {
         const auto pipeline = internal_pipeline(kind, mode, count);
         auto* cached = shared_direct.load(std::memory_order_acquire);
@@ -427,10 +428,10 @@ struct GlesRenderer::Impl {
         waiting.clear();
         for (const auto& operation : operations) clear_efb_now(operation, true);
     }
-    // GL thread. Constant clears of the strip start the pass of its next use.
+    // Constant clears of the strip start the pass of its next use.
     std::vector<EfbClear> strip_clears;
-    // GL thread. Consecutive tiles go side by side into a target of their own and share a pass. The strip gets a tile's
-    // pixels at its next use, unless a clear or tile replaces them first.
+    // Consecutive tiles go side by side into a target of their own and share a pass. The strip gets a tile's pixels at
+    // its next use, unless a clear or tile replaces them first.
     struct Tile {
         RasterRect rectangle;
         int x;
@@ -589,7 +590,7 @@ struct GlesRenderer::Impl {
         int scale = 0;
     };
     std::vector<Snapshot> snapshots;
-    // Recording thread, by slot.
+    // Owner thread, by slot.
     std::vector<bool> snapshot_busy;
     // Snapshots with no EFB write between them share a slot.
     std::vector<unsigned> snapshot_refs;
@@ -615,7 +616,7 @@ struct GlesRenderer::Impl {
         GLsync fence = nullptr;
         // Mapped until the slot's next request, because callers read a few pixels of it.
         const std::uint8_t* pixels = nullptr;
-        // The decode thread bumps requested; the GL thread sets published once that request's pixels are mapped.
+        // The owner bumps requested; the GL thread sets published once that request's pixels are mapped.
         std::atomic<std::uint64_t> requested{0}, published{0};
         std::uint64_t fenced = 0; // GL thread: the current fence's request
         unsigned refs = 0;
@@ -671,9 +672,9 @@ struct GlesRenderer::Impl {
         std::vector<std::shared_ptr<WriteBack>> write_backs;
         int width = 0, height = 0;
         bool copier = false;
-        GLuint pack = 0;        // GL thread
-        GLsync fence = nullptr; // GL thread
-        // GL thread. A flush can end a render pass early on a tiler, so polls flush once.
+        GLuint pack = 0; // GL thread, as are fence and flushed
+        GLsync fence = nullptr;
+        // A flush can end a render pass early on a tiler, so polls flush once.
         bool flushed = false;
         // The GL thread unmaps it after the copier hands pack back (released_packs).
         const std::uint8_t* mapped = nullptr;
@@ -747,7 +748,6 @@ struct GlesRenderer::Impl {
     }
     std::mutex released_mutex;
     std::vector<std::pair<GLuint, GLsizeiptr>> released_packs; // copier -> GL thread
-    // GL thread.
     void reuse_released_packs() {
         std::vector<std::pair<GLuint, GLsizeiptr>> released;
         {
@@ -765,7 +765,6 @@ struct GlesRenderer::Impl {
         }
         if (!released.empty()) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
-    // GL thread.
     GLuint pack_program = 0;
     GLint pack_origin = -1;
     struct PackTarget {
@@ -778,7 +777,7 @@ struct GlesRenderer::Impl {
         return texture_copy_sample_format(p) == 1 && width % 8 == 0 && height % 4 == 0 &&
                p.stride == std::size_t(width / 8) * 32;
     }
-    // GL thread. In the copy's tiled byte order: pixel (x, w.row + y) holds bytes 4x to 4x + 3 of tile row y.
+    // In the copy's tiled byte order: pixel (x, w.row + y) holds bytes 4x to 4x + 3 of tile row y.
     void pack_tiles(const WriteBack& w) {
         glViewport(0, w.row, w.width, w.height);
         glUniform2i(pack_origin, 0, w.row);
@@ -838,10 +837,11 @@ void main(){
         pack_targets.push_back(t);
         return pack_targets.back();
     }
-    std::deque<std::shared_ptr<WriteBack>> issued_write_backs; // owner thread, not yet landed
-    std::vector<std::shared_ptr<WriteBack>> unpacked;          // owner thread, packed ones not yet read back
-    std::chrono::steady_clock::time_point last_unpacked;       // owner thread, when the last one was issued
-    std::uint64_t write_back_sequence = 0;                     // owner thread
+    // Owner thread, down to write_back_sequence.
+    std::deque<std::shared_ptr<WriteBack>> issued_write_backs; // not yet landed
+    std::vector<std::shared_ptr<WriteBack>> unpacked;          // packed ones not yet read back
+    std::chrono::steady_clock::time_point last_unpacked;       // when the last one was issued
+    std::uint64_t write_back_sequence = 0;
     std::atomic<std::uint64_t> read_write_backs{0};
     std::deque<std::shared_ptr<Readback>> fenced_readbacks; // GL thread
     std::atomic<std::uint64_t> write_back_issue_us{0}, write_back_copy_us{0};
@@ -851,7 +851,7 @@ void main(){
             if (token < std::uint64_t{r.first} + r.second && r.first < std::uint64_t{token} + bytes) return true;
         return false;
     }
-    // Owner thread. After the copies' passes.
+    // After the copies' passes.
     void read_back(std::vector<std::shared_ptr<WriteBack>> write_backs) {
         if (write_backs.empty()) return;
         flush_copies();
@@ -875,13 +875,11 @@ void main(){
             },
             false);
     }
-    // Owner thread.
     void read_back_unpacked() {
         std::vector<std::shared_ptr<WriteBack>> write_backs;
         write_backs.swap(unpacked);
         read_back(std::move(write_backs));
     }
-    // GL thread.
     void read_back_gl(const std::shared_ptr<Readback>& r) {
         const auto start = std::chrono::steady_clock::now();
         const GLsizeiptr bytes = GLsizeiptr(r->width) * r->height * 4;
@@ -927,7 +925,7 @@ void main(){
                                                         .count()),
                                       std::memory_order_relaxed);
     }
-    // GL thread. Forces readbacks up to sequence through. flush: submit queued commands first, for an idle GL thread.
+    // Forces readbacks up to sequence through. flush: submit queued commands first, for an idle GL thread.
     void collect_write_backs(std::uint64_t through = 0, bool flush = false) {
         while (!fenced_readbacks.empty()) {
             auto& r = *fenced_readbacks.front();
@@ -966,10 +964,8 @@ void main(){
             flush = false;
         }
     }
-    // Owner thread.
     template <class Collect, class Arrived> void wait_collected(Collect collect, Arrived arrived, const char* timeout);
     void wait_write_back(std::uint64_t sequence);
-    // Owner thread.
     void wait_copied(std::uint64_t sequence) {
         std::unique_lock<std::mutex> lock(copier.mutex);
         sync_stats::Wait blocked(sync_stats::context("write-back-copy-wait"));
@@ -977,7 +973,7 @@ void main(){
                                   [&] { return copier.copied.load(std::memory_order_acquire) >= sequence; }))
             throw std::runtime_error("texture-copy write-back was not copied out within two seconds");
     }
-    // GL thread. wait forces that slot's readback. flush: submit queued commands first, for an idle GL thread.
+    // wait forces that slot's readback. flush: submit queued commands first, for an idle GL thread.
     void collect_snapshots(int wait = -1, bool flush = false) {
         for (auto it = pending_reads.begin(); it != pending_reads.end();) {
             auto& d = snapshots[it->index];
@@ -1010,13 +1006,11 @@ void main(){
         return snapshot_readable[std::size_t(index)].load(std::memory_order_acquire) ==
                snapshot_generation[std::size_t(index)].load(std::memory_order_relaxed);
     }
-    // Recording thread.
     void wait_readback(int index);
     // Null when peeks go to the live EFB.
     const std::uint8_t* peek_snapshot(int x, int y, bool color);
     // scale: 1, 2 or 4.
     int snapshot(const EfbRegion& requested, int scale);
-    // GL thread.
     bool depth_readbacks_pending() const {
         for (const auto& d : depth_readbacks)
             if (d.fence) return true;
@@ -1075,7 +1069,7 @@ void main(){
         GLsync read = nullptr; // signals once the GPU has read the shown texture
         std::exception_ptr failure;
     } presentation;
-    // GL thread: once the last frame handed over is swapped.
+    // Returns once the last frame handed over is swapped.
     std::unique_lock<std::mutex> presented_frame() {
         auto& p = presentation;
         std::unique_lock<std::mutex> lock(p.mutex);
@@ -1084,7 +1078,7 @@ void main(){
         if (p.failure) std::rethrow_exception(p.failure);
         return lock;
     }
-    // GL thread: before writing or deleting a texture the presentation thread may still read.
+    // Before writing or deleting a texture the presentation thread may still read.
     void release_shown(GLuint texture) {
         auto& p = presentation;
         if (!p.running || !texture) return;
@@ -1275,7 +1269,7 @@ void main(){
         const Usage before = usage();
         const ProgramWork programs = program_work();
     };
-    // GL thread, in a catch block, for the recording thread to see next.
+    // In a catch block, for the owner to see next.
     void latch_failure() {
         std::lock_guard<std::mutex> lock(submission.mutex);
         if (!submission.failure) {
@@ -1289,7 +1283,6 @@ void main(){
         }
         failed = true;
     }
-    // GL thread.
     void run_task(std::function<void()>& op) {
         auto& q = submission;
         StallLog stall(*this);
@@ -2320,7 +2313,6 @@ ivec4 pair(int x,int y){
     void resident_pass(const TextureCopy* plans, const GlesDirect::ResidentTarget* targets, unsigned count) {
         const TextureCopy& p = plans[0];
         const bool fast = fast_copy(p);
-        // Below the frame.
         const bool below = p.split || p.strip;
         if (below && fast && !blit_copy(p))
             throw std::runtime_error("fast EFB copies into the rows below the frame need the blit");
@@ -2499,7 +2491,7 @@ ivec4 pair(int x,int y){
         fragment.insert(declared + output.size(), declarations);
         return fragment;
     }
-    // GL thread. Waiting to share a pass; plan.x is the tile target's column.
+    // Waiting to share a pass; plan.x is the tile target's column.
     std::vector<PendingCopy> tile_copies;
     void render_tile_copies() {
         if (tile_copies.empty()) return;
@@ -2557,7 +2549,7 @@ ivec4 pair(int x,int y){
             if (c.plan.clear) clear_efb_gl(*c.plan.clear);
         return true;
     }
-    // GL thread. Only a strip run has more than one clear.
+    // Only a strip run has more than one clear.
     void render_copies(const std::vector<PendingCopy>& copies) {
         if (queue_tile_copies(copies)) return;
         render_tile_copies();
@@ -2602,7 +2594,6 @@ ivec4 pair(int x,int y){
         if (last.clear) clear_efb_gl(*last.clear);
         stats.merged_copies += copies.size() - 1;
     }
-    // Owner thread.
     void flush_copies() {
         if (pending_copies.empty()) return;
         auto& g = *this;
@@ -2620,12 +2611,10 @@ ivec4 pair(int x,int y){
         pending_copies.clear();
     }
     void materialize(const GlesResidentCopy& c) {
-        // The game reused the memory.
         if (!c.intact()) {
             c.overwritten = true;
             return;
         }
-        // Its bytes have landed in memory.
         if (c.landed) return;
         const auto width = c.plan.destination_width(), height = c.plan.destination_height();
         if (!compute_readback) {

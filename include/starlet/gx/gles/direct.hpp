@@ -82,11 +82,9 @@ struct GlesResidentCopy {
     std::vector<std::pair<std::size_t, std::size_t>> covered;
     // None means that the copy writes all its bytes.
     TextureCopyRows rows;
-    // Creation order.
     std::uint64_t serial = 0;
     // A host transfer, not a newer copy, wrote some of the covered bytes.
     bool written = false;
-    // intact() was false.
     mutable bool overwritten = false;
     void write_stamps() const;
     bool stamped(std::size_t block) const;
@@ -200,15 +198,16 @@ public:
         std::function<void(std::function<void()>, bool wait)> execute;
         unsigned strip_framebuffer = 0;
         int divisor = 1;
-        // GL thread, before draws into the strip: runs the strip's waiting clears with it bound, so they start its
-        // pass. True if it ran any; the strip is then bound and the scissor, colour and depth masks changed.
+        // On the GL thread, down to settle_copy.
+        // Before draws into the strip: runs the strip's waiting clears with it bound, so they start its pass. True if
+        // it ran any; the strip is then bound and the scissor, colour and depth masks changed.
         std::function<bool()> strip_clears;
-        // GL thread, before a segment's draws: runs what waits for the EFB, and for the strip when the segment draws
-        // there. Work through execute leaves it waiting.
+        // Before a segment's draws: runs what waits for the EFB, and for the strip when the segment draws there. Work
+        // through execute leaves it waiting.
         std::function<void(bool strip)> before_draws;
-        // GL thread: the target for strip tiles, and this one's column.
+        // The target for strip tiles, and this one's column.
         std::function<TilePlace(const StripTile&)> strip_tile;
-        // GL thread, before a resident copy's texture is used: renders the copy if it still waits.
+        // Before a resident copy's texture is used: renders the copy if it still waits.
         std::function<void(unsigned texture)> settle_copy;
         // Any thread: none for unknown words.
         std::function<std::optional<GlesInternalPrograms::Sources>(const std::vector<std::uint32_t>& words)>
@@ -227,7 +226,6 @@ public:
     // As flush(), but the recorded draws are not rendered. Their textures, programs and geometry still reach the GL
     // side.
     void discard_draws();
-    // Flushes that handed draws to the GL thread.
     std::uint64_t rendered_flushes() const;
     // Grows when a segment first uses a state that draws into the strip.
     std::uint64_t strip_states() const;

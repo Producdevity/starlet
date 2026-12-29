@@ -1058,7 +1058,6 @@ void shutdown() {
         b->renderer->stop_submission();
     } catch (const std::exception&) {
     }
-    // GL objects die on the thread that owns the context.
     gfx::render_worker::enqueue_work([b] {
         b->renderer->adopt_thread();
         delete b;

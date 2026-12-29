@@ -5,7 +5,6 @@
 
 namespace starlet::ar {
 
-// ARAM's contents, for a DSP model.
 std::uint8_t* memory();
 std::size_t bytes();
 

@@ -150,7 +150,6 @@ std::shared_ptr<Texture> load_png(const Rml::String& source) {
     return texture;
 }
 
-// Main thread.
 class Recorder final : public Rml::RenderInterface {
 public:
     explicit Recorder(bool effects) : recording_(effects), effects_(effects) {}

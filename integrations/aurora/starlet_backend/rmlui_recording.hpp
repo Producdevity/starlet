@@ -122,7 +122,6 @@ struct Frame {
 // To what effects off would have recorded, for when layers cannot be composited.
 void flatten(Frame& frame);
 
-// Main thread.
 class Recording {
 public:
     // Kept past their layer's pop by hoisted layers and mask images.

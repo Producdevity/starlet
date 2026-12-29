@@ -153,11 +153,10 @@ public:
     // these for cache stores and flushes, which leave copies resident.
     void before_dma_read(const void* data, std::size_t bytes);
     void before_dma_write(const void* data, std::size_t bytes);
-    // Direct path, owner thread: resident copies into [token, token + bytes) also reach memory, for a game whose CPU
-    // reads them. Each is read back without waiting. A copy into memory whose earlier copy has not landed lands that
-    // one first, waiting if needed. on = false drops the range. write_backs_issued counts these copies.
-    // land_write_backs writes those read back, in order, up to through, and is true once all of them are written or
-    // dropped (wait: blocks until then).
+    // Direct path, owner thread: until on = false, resident copies into [token, token + bytes) also reach memory, for a
+    // game whose CPU reads them. Each is read back without waiting, but a copy into memory whose earlier copy has not
+    // landed lands that one first. write_backs_issued counts these copies. land_write_backs writes those read back, in
+    // order, up to through, and is true once all of them are written or dropped (wait: blocks until then).
     void write_back(std::uint32_t token, std::size_t bytes, bool on);
     std::uint64_t write_backs_issued() const;
     bool land_write_backs(std::uint64_t through, bool wait);

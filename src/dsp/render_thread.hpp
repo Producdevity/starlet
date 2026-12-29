@@ -14,9 +14,8 @@ namespace starlet::dsp {
 std::uint64_t thread_cpu_ns();
 
 // Runs jobs in order. Job n (from 0) is published by submit() and done once wait(n + 1) returns; the caller
-// synchronises its data by these counts. Both threads spin briefly before they block, and wake each other only
-// when blocked.
-// wake each other only when blocked, as a futex wake costs about 40 us on a Cortex-A53.
+// synchronises its data by these counts. Both threads spin briefly before they block, and wake each other only when
+// blocked, as a futex wake costs about 40 us on a Cortex-A53.
 class RenderThread {
 public:
     // run does the oldest job and returns whether it was its frame's last. batch: SCHED_BATCH, so that a wake on the

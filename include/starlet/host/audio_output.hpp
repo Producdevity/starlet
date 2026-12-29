@@ -15,7 +15,7 @@ struct AudioStats {
     bool device = false; // false: a silent clock consumes the frames
     unsigned device_frames = 0;
     unsigned ring_frames = 0;
-    unsigned peak = 0;        // largest sample magnitude
+    unsigned peak = 0;
     std::uint64_t frames = 0; // pulled, or written and kept
     std::uint64_t nonzero_samples = 0;
     std::uint64_t underruns = 0, underrun_frames = 0;

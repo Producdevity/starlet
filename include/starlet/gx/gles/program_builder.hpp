@@ -86,13 +86,13 @@ private:
     std::unordered_set<std::uint64_t> pending_;
 };
 
-// Builds programs into a program cache on threads with their own EGL contexts sharing the current one: first the fast
-// programs of the program lists missing from the cache, then the renderer's requests. Until background(), every
-// worker builds at normal priority; use this phase while nothing else runs, because builds stall a running game's GL
-// thread on Mali drivers. Afterwards request_workers threads continue. Listed programs already in the cache are read
-// into memory by threads of their own. When every listed program is built, cache entries that no list names are
-// deleted, provided every list was read and the cache directory's own programs.list is among them. Construct with the
-// renderer's context current; without EGL or a shareable context, running() is false.
+// Builds programs into a program cache on threads with EGL contexts that share the current one: first the listed fast
+// programs missing from the cache, then the renderer's requests. Until background(), every worker builds at normal
+// priority; use this phase while nothing else runs, because builds stall a running game's GL thread on Mali drivers.
+// Afterwards request_workers threads continue.
+// Listed programs already in the cache are read into memory. Once every listed program is built, cache entries that no
+// list names are deleted, provided every list was read, the cache directory's own programs.list among them.
+// Construct with the renderer's context current; without EGL or a shareable context, running() is false.
 class GlesProgramBuilder {
 public:
     GlesProgramBuilder(GlesProgramCache&, std::vector<std::string> lists, FramebufferFetch, unsigned workers = 2,

@@ -320,7 +320,7 @@ void interrupts_in_place() {
             return note_woken(nullptr);
         },
         nullptr, stack_b + sizeof stack_b, sizeof stack_b, 10, 0);
-    OSResumeThread(&thread_b); // Runs at once and sleeps.
+    OSResumeThread(&thread_b);
     static std::thread::id handler_thread;
     static OSThread* handler_current = nullptr;
     static bool handler_in_interrupt = false;
@@ -439,7 +439,7 @@ void priority_preemption() {
             return nullptr;
         },
         nullptr, stack_b + sizeof stack_b, sizeof stack_b, 5, 0);
-    OSResumeThread(&thread_b); // Runs at once and sleeps.
+    OSResumeThread(&thread_b);
     OSCreateThread(
         &thread_c,
         [](void*) -> void* {

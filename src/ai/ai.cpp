@@ -168,7 +168,6 @@ void resize_block(void* context) {
     request->first->samples.resize(request->second / 2);
 }
 
-// register_address is what AIGetDMAStartAddr returns.
 void program(const void* data, std::uint32_t bytes, std::uint32_t register_address) {
     const auto address = reinterpret_cast<std::uintptr_t>(data);
     if (!data || (address & 31) || !bytes || (bytes & 31) || bytes > 0x7FFFu * 32)

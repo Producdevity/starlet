@@ -13,15 +13,16 @@ struct Frame;
 #if STARLET_AURORA_UPSTREAM && defined(AURORA_ENABLE_RMLUI)
 // Read once from AURORA_STARLET_UI_EFFECTS.
 bool effects();
-// Main thread. Null when nothing was recorded since the last call.
+// Main thread, as frame_pending. Null when nothing was recorded since the last call.
 std::shared_ptr<Frame> take_frame();
-// Main thread. True when a recorded frame has something to draw.
+// True when a recorded frame has something to draw.
 bool frame_pending();
-// GL thread, before the window's framebuffer is bound: renders the layers that do not read it.
+// GL thread, down to shutdown_gl.
+// Before the window's framebuffer is bound: renders the layers that do not read it.
 void prepare(Frame& frame);
-// GL thread, after the game frame is drawn into the default framebuffer. Also frees what RmlUi has released.
+// After the game frame is drawn into the default framebuffer. Also frees what RmlUi has released.
 void draw(Frame& frame, int surface_width, int surface_height);
-// GL thread, before the context is released.
+// Before the context is released.
 void shutdown_gl();
 #else
 inline bool effects() { return false; }
