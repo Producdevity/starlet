@@ -1,12 +1,10 @@
-#include "starlet/gx/sync_stats.hpp"
 #include "starlet/gx/gles/direct.hpp"
-#include "starlet/gx/gles/program_builder.hpp"
+#include "starlet/gx/sync_stats.hpp"
 #include "starlet/gx/vertex.hpp"
 #include "culling.hpp"
 #include "geometry_cache.hpp"
 #include "gl_objects.hpp"
 #include "gl_util.hpp"
-#include "hash.hpp"
 #include "line_point_setup.hpp"
 #include "memory_textures.hpp"
 #include "normal_latch.hpp"
@@ -19,48 +17,29 @@
 #include "state_planner.hpp"
 #include "stream_cache.hpp"
 #include "transform_blocks.hpp"
-#include "uniforms.hpp"
 #include "vertex_arrays.hpp"
 
-#include <tuple>
 #include <algorithm>
-#include <optional>
 #include <array>
-#include <atomic>
-#include <cstddef>
-#include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <set>
 #include <cstdlib>
 #include <cstring>
-#include <stdexcept>
-#include <type_traits>
-#include <list>
-#include <map>
 #include <memory>
-#include <mutex>
-#include <unordered_map>
-#include <unordered_set>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace starlet::gx {
 using namespace gl;
-namespace {}
-namespace {}
 
-// Functions that call GL run on the GL thread, through run_gl or a segment's before and after; the others on the
-// recording thread.
+// Turns draws into records on the recording thread, and hands each full segment to the GL thread.
 struct GlesDirect::Impl {
-    std::uint64_t rendered_flushes = 0;
-    std::vector<Program*> warming;
-    bool first_covers = false; // Of the segment's first draw (covers_scissor).
-    SegmentPool spare_segments;
-
     GlesDirectLimits limits;
     FramebufferFetch fetch;
     Target target;
-    gl::RenderPass own_pass;
-    gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
+    RenderPass own_pass;
+    RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
     RecordingClock clock;
     VertexArrays vertex_arrays;
@@ -93,10 +72,18 @@ struct GlesDirect::Impl {
                           [this] { textures_changed(); }};
     std::optional<ProgramLinker> linker;
     std::optional<SegmentRenderer> renderer;
+    SegmentPool spare_segments;
+    std::uint64_t rendered_flushes = 0;
+
+    // The open segment.
     std::vector<std::uint8_t> vertices;
     std::vector<std::uint32_t> indices;
     std::vector<DrawRecord> records;
     std::vector<VertexRun> runs;
+    std::vector<Program*> warming;
+    bool first_covers = false; // Of the segment's first draw (covers_scissor).
+
+    // What earlier draws used, to skip the work for state that has not changed.
     struct {
         std::uint64_t bp = 0;
         const Program* program = nullptr;
@@ -133,27 +120,11 @@ struct GlesDirect::Impl {
         std::uint32_t options = 0;
     } batch;
     std::vector<std::uint8_t> batch_vertices, expansion;
-    GLuint texture(const State& state, unsigned map, const TextureDescriptor& d, MemoryReader& memory,
-                   TextureCmprModel cmpr) {
-        ++stats.texture_lookups;
-        const auto key = textures.key(state, d, cmpr);
-        if (const auto name = copies.find(state, d, key.levels, memory, key.palette_hash)) return name;
-        const auto& entry = textures.find(state, map, d, memory, cmpr, key);
-        const auto name = copies.composed() ? copies.compose(entry.name, entry.content, d) : entry.name;
-        evict_textures();
-        return name;
-    }
-    void evict_textures() {
-        if (textures.evict()) textures_changed();
-    }
-    void invalidate(const std::uint8_t* begin, std::size_t size) {
-        textures.invalidate(begin, size);
-        textures_changed();
-    }
-    void textures_changed() {
-        last_textures.valid = false;
-        batch.valid = false;
-    }
+    struct {
+        bool open = false;
+        std::uint32_t record = 0, base = 0;
+        unsigned pn = 0;
+    } instance_group;
 
     Impl(GlesDirectLimits l, FramebufferFetch f, Target t) : limits(l), fetch(f), target(std::move(t)) {
         if (!target.format) throw std::invalid_argument("direct renderer requires an EFB format callback");
@@ -193,12 +164,28 @@ struct GlesDirect::Impl {
         if (target.execute) target.execute(std::move(op), wait);
         else op();
     }
+    GLuint texture(const State& state, unsigned map, const TextureDescriptor& d, MemoryReader& memory,
+                   TextureCmprModel cmpr) {
+        ++stats.texture_lookups;
+        const auto key = textures.key(state, d, cmpr);
+        if (const auto name = copies.find(state, d, key.levels, memory, key.palette_hash)) return name;
+        const auto& entry = textures.find(state, map, d, memory, cmpr, key);
+        const auto name = copies.composed() ? copies.compose(entry.name, entry.content, d) : entry.name;
+        evict_textures();
+        return name;
+    }
+    void evict_textures() {
+        if (textures.evict()) textures_changed();
+    }
+    void invalidate(const std::uint8_t* begin, std::size_t size) {
+        textures.invalidate(begin, size);
+        textures_changed();
+    }
+    void textures_changed() {
+        last_textures.valid = false;
+        batch.valid = false;
+    }
     // Instances the previous record when only the position and normal matrix differ.
-    struct {
-        bool open = false;
-        std::uint32_t record = 0, base = 0;
-        unsigned pn = 0;
-    } instance_group;
     bool join_instances(Program& p, const State& state, const Draw& draw, const GeometryDraw& geometry,
                         std::uint32_t count, std::uint32_t low, std::uint32_t high,
                         const std::array<std::uint32_t, 3>& latches, const UniformBlocks& blocks) {
@@ -831,12 +818,6 @@ bool GlesDirect::resident_in(const void* data, std::size_t size) const {
 }
 GlesProgramBuilderStats GlesDirect::program_builder() const {
     return impl_->linker ? impl_->linker->builder_stats() : GlesProgramBuilderStats{};
-}
-
-bool link_unready_program(bool requested, std::chrono::milliseconds waited, unsigned link_ms,
-                          std::chrono::milliseconds since_link, unsigned interval_ms) {
-    return requested && link_ms && waited.count() >= std::chrono::milliseconds::rep(link_ms) &&
-           since_link.count() >= std::chrono::milliseconds::rep(interval_ms);
 }
 
 void GlesDirect::build_programs_in_background() {

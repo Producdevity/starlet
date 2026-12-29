@@ -6,6 +6,14 @@
 #include <stdexcept>
 #include <utility>
 
+namespace starlet::gx {
+bool link_unready_program(bool requested, std::chrono::milliseconds waited, unsigned link_ms,
+                          std::chrono::milliseconds since_link, unsigned interval_ms) {
+    return requested && link_ms && waited.count() >= std::chrono::milliseconds::rep(link_ms) &&
+           since_link.count() >= std::chrono::milliseconds::rep(interval_ms);
+}
+}
+
 namespace starlet::gx::gl {
 
 ProgramLinker::ProgramLinker(const GlesDirectLimits& limits, FramebufferFetch fetch,
