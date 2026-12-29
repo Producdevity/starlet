@@ -18,4 +18,7 @@ void publish(unsigned channel, const PadState&);
 // Called by every PADRead first.
 void set_read_hook(void (*hook)());
 
+// Called by PADControlMotor and PADControlAllMotors on the game's thread, also when the motor is already in that state.
+void set_motor_hook(void (*hook)(unsigned channel, bool on));
+
 }

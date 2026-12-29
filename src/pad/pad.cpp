@@ -14,10 +14,12 @@ std::mutex mutex;
 PADStatus latest[PAD_CHANMAX];
 bool connected[PAD_CHANMAX];
 void (*read_hook)() = nullptr;
+void (*motor_hook)(unsigned channel, bool on) = nullptr;
 
 }
 
 void set_read_hook(void (*hook)()) { read_hook = hook; }
+void set_motor_hook(void (*hook)(unsigned channel, bool on)) { motor_hook = hook; }
 
 void publish(unsigned channel, const PadState& state) {
     if (channel >= PAD_CHANMAX) return;
@@ -60,8 +62,14 @@ BOOL PADSync() { return TRUE; }
 void PADSetAnalogMode(u32) {}
 void PADSetSpec(u32) {}
 void PADSetSamplingRate(u32) {}
-void PADControlMotor(s32, u32) {}
-void PADControlAllMotors(u32*) {}
+
+void PADControlMotor(s32 chan, u32 command) {
+    if (motor_hook && chan >= 0 && chan < PAD_CHANMAX) motor_hook(unsigned(chan), command == PAD_MOTOR_RUMBLE);
+}
+
+void PADControlAllMotors(const u32* commands) {
+    for (int i = 0; i < PAD_CHANMAX; ++i) PADControlMotor(i, commands[i]);
+}
 
 u32 PADRead(PADStatus* status) {
     if (read_hook) read_hook();

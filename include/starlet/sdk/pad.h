@@ -20,6 +20,9 @@ static_assert(sizeof(PADStatus) == 12, "the SDK's PADStatus");
 
 constexpr int PAD_CHANMAX = 4;
 constexpr u32 PAD_CHAN0_BIT = 0x80000000;
+constexpr u32 PAD_MOTOR_STOP = 0;
+constexpr u32 PAD_MOTOR_RUMBLE = 1;
+constexpr u32 PAD_MOTOR_STOP_HARD = 2;
 constexpr s8 PAD_ERR_NONE = 0;
 constexpr s8 PAD_ERR_NO_CONTROLLER = -1;
 
@@ -34,6 +37,7 @@ starlet::sdk::BOOL PADRecalibrate(starlet::sdk::u32 mask);
 void PADClamp(starlet::sdk::PADStatus* status);
 void PADClampCircle(starlet::sdk::PADStatus* status);
 void PADControlMotor(starlet::sdk::s32 chan, starlet::sdk::u32 command);
+void PADControlAllMotors(const starlet::sdk::u32* commands);
 void PADSetAnalogMode(starlet::sdk::u32 mode);
 }
 #endif

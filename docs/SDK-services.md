@@ -56,7 +56,10 @@ The optional `starlet::ax_diagnostics` (`starlet/ax/diagnostics.hpp`) looks for 
 
 `PADRead` returns what the port published last with `pad::publish`, usually from `starlet::host::to_gamecube`. The values are already in
 the console's range, about +-72 for the main stick, +-59 for the C-stick and 0-255 for triggers, with the dead zone applied, so `PADClamp` and
-`PADClampCircle` do nothing. Rumble, calibration and sampling rate calls succeed without effect.
+`PADClampCircle` do nothing. Calibration and sampling rate calls succeed without effect.
+
+`PADControlMotor` and `PADControlAllMotors` call the port's `pad::set_motor_hook`, which usually passes the motor to
+`starlet::host::Controllers::motor`. Without a hook they do nothing.
 
 ## ARAM
 
