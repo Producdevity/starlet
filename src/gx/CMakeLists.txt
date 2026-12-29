@@ -46,6 +46,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/line_point_setup.cpp
         gles/program_builder.cpp
         gles/program_cache.cpp
+        gles/program_linker.cpp
         gles/program_list.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
