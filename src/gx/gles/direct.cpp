@@ -8,6 +8,7 @@
 #include "gl_util.hpp"
 #include "hash.hpp"
 #include "line_point_setup.hpp"
+#include "normal_latch.hpp"
 #include "program_linker.hpp"
 #include "program_table.hpp"
 #include "recording_clock.hpp"
@@ -16,6 +17,7 @@
 #include "segment_renderer.hpp"
 #include "state_planner.hpp"
 #include "stream_cache.hpp"
+#include "transform_blocks.hpp"
 #include "uniforms.hpp"
 #include "vertex_arrays.hpp"
 
@@ -97,6 +99,8 @@ struct GlesDirect::Impl {
     StreamCache streams{limits, clock, stats, unreported, objects};
     ProgramTable programs{limits, fetch, clock, stats, [this](auto program) { evicted(std::move(program)); }};
     StatePlanner states{limits, clock, stats};
+    TransformBlocks uniforms{clock, stats};
+    NormalLatch latch;
     std::optional<ProgramLinker> linker;
     std::optional<SegmentRenderer> renderer;
     std::vector<std::unique_ptr<Texture>> textures;
@@ -140,31 +144,6 @@ struct GlesDirect::Impl {
     std::vector<Placed> composing;
     std::vector<Crop> crops;
     std::vector<std::uint8_t> vertices, scratch;
-    UniformBytes uniforms;
-    // Bytes the bound GXMatrices ranges reach. Blocks are bound at their declared size, so flush pads uniforms to this.
-    std::size_t uniform_reach = 0;
-    std::array<TransformVector, transform_matrix_rows> draw_rows{};
-    unsigned draw_row_count = 0;
-    // GXTransform and GXPost as last appended, and as being built from them, so lanes a program does not read never
-    // differ. Each builder leaves both equal.
-    TransformUniforms shared_block{}, built_block{};
-    struct {
-        bool valid = false;
-        std::uint64_t segment = 0;
-        unsigned count = 0;
-        std::uint32_t offset = 0;
-    } last_matrices;
-    struct {
-        bool valid = false;
-        std::uint64_t segment = 0, registers = 0, lights = 0, latch = 0;
-        const Program* program = nullptr;
-        std::uint32_t offset = 0;
-    } last_shared;
-    struct {
-        bool valid = false;
-        std::uint64_t segment = 0, lights = 0, rows = 0;
-        std::uint32_t offset = 0;
-    } last_post;
     std::vector<std::uint32_t> indices;
     std::vector<DrawRecord> records;
     std::vector<VertexRun> runs;
@@ -191,23 +170,6 @@ struct GlesDirect::Impl {
         UniformBlocks blocks;
         std::array<std::uint32_t, 3> latches{};
     } last_uniform;
-    // The normal, binormal and tangent the XF latched; latch_components is 0, 3 or 9.
-    std::uint8_t latch_components = 0;
-    std::array<float, 9> latch{};
-    std::uint64_t latch_revision = 0;
-    // Decoded only when a draw reads the latch.
-    LatchedNormal pending_latch;
-    bool latch_pending = false;
-    void resolve_latch() {
-        if (!latch_pending) return;
-        latch_pending = false;
-        auto vectors = latch;
-        decode_normal(pending_latch, vectors);
-        if (vectors != latch) {
-            latch = vectors;
-            ++latch_revision;
-        }
-    }
     struct {
         bool valid = false;
         std::uint64_t bp = 0, segment = 0, frame = 0;
@@ -237,129 +199,19 @@ struct GlesDirect::Impl {
         bool expanded = false;
         std::uint32_t options = 0;
     } batch;
-    std::uint32_t append_block(const void* data, std::size_t bytes, std::size_t declared) {
-        const auto offset = (uniforms.size() + uniform_alignment - 1) / uniform_alignment * uniform_alignment;
-        uniforms.resize(offset + bytes);
-        std::memcpy(uniforms.data() + offset, data, bytes);
-        uniform_reach = std::max(uniform_reach, offset + declared);
-        return static_cast<std::uint32_t>(offset);
-    }
-    // Position (unless the CPU transforms the batch), normal when read, then each texgen's rows. latches name the rows.
-    void pack_matrix_rows(const State& state, const TransformPipeline& t, bool batched,
-                          std::array<std::uint32_t, 3>& latches) {
-        const auto* xf = state.xf_data();
-        unsigned n = 0;
-        latches = {};
-        if (!batched) {
-            const unsigned pn = state.matrix_index(0);
-            std::memcpy(draw_rows[0].data(), xf + pn * 4, 48);
-            n = 3;
-            if (transform_reads_normal_matrix(t)) {
-                latches[0] = 3u << 24;
-                for (unsigned k = 0; k < 3; ++k, ++n) {
-                    std::memcpy(draw_rows[n].data(), xf + 0x400 + (pn % 32 + k) * 3, 12);
-                    draw_rows[n][3] = 0.0f;
-                }
-            }
-        }
-        std::array<std::uint8_t, 8> base{}, rows{};
-        for (unsigned i = 0; i < t.texgen_count; ++i) {
-            if (t.texgens[i].type != 0) continue;
-            const unsigned row = state.matrix_index(static_cast<std::uint8_t>(1 + i)),
-                           count = t.texgens[i].projected ? 3 : 2;
-            rows[i] = static_cast<std::uint8_t>(count);
-            base[i] = static_cast<std::uint8_t>(n);
-            for (unsigned j = 0; j < i; ++j)
-                if (rows[j] >= count && state.matrix_index(static_cast<std::uint8_t>(1 + j)) == row) {
-                    base[i] = base[j];
-                    break;
-                }
-            if (base[i] == n) {
-                std::memcpy(draw_rows[n].data(), xf + row * 4, count * 16);
-                n += count;
-            }
-            latches[(i + 1) / 3] |= std::uint32_t{base[i]} << ((i + 1) % 3 * 8);
-        }
-        draw_row_count = n;
-    }
-    // For vertices that carry their own matrix indices.
-    void full_matrix_rows(const State& state) {
-        const auto* xf = state.xf_data();
-        std::memcpy(draw_rows.data(), xf, 64 * 16);
-        for (unsigned i = 0; i < 32; ++i) {
-            std::memcpy(draw_rows[64 + i].data(), xf + 0x400 + i * 3, 12);
-            draw_rows[64 + i][3] = 0.0f;
-        }
-        draw_row_count = transform_matrix_rows;
-    }
-    // Offset 0 for a draw without rows, inside the padded uniforms.
-    std::uint32_t matrix_block() {
-        if (!draw_row_count) {
-            uniform_reach = std::max(uniform_reach, transform_matrix_bytes);
-            return 0;
-        }
-        const std::size_t bytes = std::size_t{draw_row_count} * 16;
-        if (last_matrices.valid && last_matrices.segment == clock.segment && last_matrices.count == draw_row_count &&
-            !std::memcmp(uniforms.data() + last_matrices.offset, draw_rows.data(), bytes))
-            return last_matrices.offset;
-        const auto offset = append_block(draw_rows.data(), bytes, transform_matrix_bytes);
-        last_matrices = {true, clock.segment, draw_row_count, offset};
-        ++stats.uniform_blocks;
-        return offset;
-    }
-    std::uint32_t shared_offset(const State& state, const Program& p, std::uint64_t latch_used) {
-        if (last_shared.valid && last_shared.segment == clock.segment && last_shared.program == &p &&
-            last_shared.registers == state.xf_register_revision() &&
-            last_shared.lights == state.xf_post_light_revision() && last_shared.latch == latch_used)
-            return last_shared.offset;
-        auto* built = reinterpret_cast<std::uint8_t*>(&built_block) + transform_shared_offset;
-        auto* current = reinterpret_cast<std::uint8_t*>(&shared_block) + transform_shared_offset;
-        direct_transform_shared(state, p.plan->transform, built_block);
-        if (latch_used)
-            for (unsigned k = 0; k < 9; ++k) built_block.latched_normal[k / 3][k % 3] = latch[k];
-        std::uint32_t offset = last_shared.offset;
-        if (!(last_shared.valid && last_shared.segment == clock.segment &&
-              !std::memcmp(built, current, transform_shared_bytes))) {
-            std::memcpy(current, built, transform_shared_bytes);
-            offset = append_block(built, transform_shared_bytes, transform_shared_bytes);
-            ++stats.shared_blocks;
-        }
-        last_shared = {true, clock.segment, state.xf_register_revision(), state.xf_post_light_revision(), latch_used,
-                       &p,   offset};
-        return offset;
-    }
-    std::uint32_t post_offset(const State& state, const Program& p) {
-        const auto rows = transform_post_rows(p.plan->transform);
-        if (!rows) return no_block;
-        if (last_post.valid && last_post.segment == clock.segment && last_post.rows == rows &&
-            last_post.lights == state.xf_post_light_revision())
-            return last_post.offset;
-        const auto* xf = state.xf_data();
-        for (unsigned row = 0; row < 64; ++row)
-            if ((rows >> row) & 1) std::memcpy(built_block.post[row].data(), xf + 0x500 + row * 4, 16);
-        std::uint32_t offset = last_post.offset;
-        if (!(last_post.valid && last_post.segment == clock.segment &&
-              !std::memcmp(built_block.post.data(), shared_block.post.data(), transform_post_bytes))) {
-            shared_block.post = built_block.post;
-            offset = append_block(shared_block.post.data(), transform_post_bytes, transform_post_bytes);
-            ++stats.shared_blocks;
-        }
-        last_post = {true, clock.segment, state.xf_post_light_revision(), rows, offset};
-        return offset;
-    }
     std::vector<std::uint8_t> batch_vertices, expansion;
     void textures_changed() {
         last_textures.valid = false;
         batch.valid = false;
     }
-    GLint uniform_alignment = 256;
 
     Impl(GlesDirectLimits l, FramebufferFetch f, Target t) : limits(l), fetch(f), target(std::move(t)) {
         if (!target.format) throw std::invalid_argument("direct renderer requires an EFB format callback");
         run_gl(
             [this] {
-                glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uniform_alignment);
-                if (uniform_alignment <= 0) uniform_alignment = 256;
+                GLint alignment = 0;
+                glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+                if (alignment > 0) uniforms.align(std::size_t(alignment));
                 linker.emplace(limits, fetch, [this](const auto& words) { return internal_sources(words); });
                 renderer.emplace(target, pass, *linker, vertex_arrays);
             },
@@ -413,14 +265,6 @@ struct GlesDirect::Impl {
     void settle_copy(GLuint texture) {
         if (target.settle_copy) target.settle_copy(texture);
     }
-    // rows are in pack_matrix_rows order.
-    void append_instance_rows(const TransformVector* rows, bool normal) {
-        const auto at = uniforms.size();
-        uniforms.resize(at + transform_instance_rows * 16);
-        std::memcpy(uniforms.data() + at, rows, 48);
-        if (normal) std::memcpy(uniforms.data() + at + 48, rows + 3, 48);
-        else std::memset(uniforms.data() + at + 48, 0, 48);
-    }
     // Instances the previous record when only the position and normal matrix differ.
     struct {
         bool open = false;
@@ -434,7 +278,6 @@ struct GlesDirect::Impl {
         const unsigned pn = state.matrix_index(0);
         if (pn > 61) return false;
         const bool normal = transform_reads_normal_matrix(p.plan->transform);
-        const unsigned instance_rows = normal ? 6 : 3;
         auto& last = records.back();
         const auto index = static_cast<std::uint32_t>(records.size() - 1);
         const bool grouped = instance_group.open && instance_group.record == index;
@@ -454,26 +297,18 @@ struct GlesDirect::Impl {
                         uniforms.size() != std::size_t{last.instance_offset} +
                                                std::size_t{last.instances} * transform_instance_rows * 16))
             return false;
-        const std::size_t bytes = std::size_t{draw_row_count} * 16;
-        if (!grouped && (last.instances || last.blocks.matrices + bytes > uniforms.size())) return false;
+        if (!grouped && last.instances) return false;
         // The same program and latches pack the same rows, but the texgen rows can differ.
-        const auto* base = uniforms.data() + (grouped ? instance_group.base : last.blocks.matrices);
-        if (std::memcmp(base + instance_rows * 16, draw_rows.data() + instance_rows, bytes - instance_rows * 16))
-            return false;
+        if (!uniforms.same_rows(grouped ? instance_group.base : last.blocks.matrices, normal ? 6 : 3)) return false;
         if (!grouped) {
-            Program* variant = programs.instanced(p, state, draw, latch_components);
+            Program* variant = programs.instanced(p, state, draw, latch.components());
             if (!variant) return false;
-            const auto first = (uniforms.size() + uniform_alignment - 1) / uniform_alignment * uniform_alignment;
-            uniforms.resize(first);
             instance_group = {true, index, last.blocks.matrices, pn};
             last.program = variant;
-            last.instance_offset = static_cast<std::uint32_t>(first);
+            last.instance_offset = uniforms.begin_instances(last.blocks.matrices, normal);
             last.instances = 1;
-            std::array<TransformVector, 6> first_rows;
-            std::memcpy(first_rows.data(), uniforms.data() + last.blocks.matrices, instance_rows * 16);
-            append_instance_rows(first_rows.data(), normal);
         }
-        append_instance_rows(draw_rows.data(), normal);
+        uniforms.add_instance(normal);
         ++last.instances;
         ++stats.draws;
         ++stats.instanced_draws;
@@ -492,7 +327,7 @@ struct GlesDirect::Impl {
         states.forget(p);
         // Its address may come back.
         if (last_uniform.program == p) last_uniform.valid = false;
-        if (last_shared.program == p) last_shared.valid = false;
+        uniforms.forget(p);
         last_alpha.program = nullptr;
         // Queued segments may still draw with it.
         objects.retire([retired = std::shared_ptr<Program>(std::move(program))] {
@@ -1560,8 +1395,9 @@ struct GlesDirect::Impl {
         // Batched programs ignore position and normal matrices and most material lanes, so blocks that differ there are
         // shared.
         std::array<std::uint32_t, 3> latches;
-        pack_matrix_rows(state, p->plan->transform, true, latches);
-        const UniformBlocks blocks{matrix_block(), shared_offset(state, *p, 0), post_offset(state, *p)};
+        uniforms.pack(state, p->plan->transform, true, latches);
+        const UniformBlocks blocks{uniforms.matrices(), uniforms.shared(state, *p, latch.vectors(), 0),
+                                   uniforms.post(state, *p)};
         // The batched vertex has no normals. With vertex materials, colour c holds what channel c reads, including its
         // register material parts.
         const auto materials = p->plan->vertex_materials;
@@ -1683,16 +1519,7 @@ struct GlesDirect::Impl {
     }
     void draw(const State& state, const Draw& draw, MemoryReader& memory, TextureCmprModel cmpr) {
         // Also the vertices of draws culled or skipped below.
-        if (draw.layout.normal.mode != AttributeMode::none) {
-            LatchedNormal captured;
-            if (const auto count = capture_normal(state, draw, memory, captured)) {
-                // A narrower capture keeps an earlier one's remaining components.
-                if (latch_pending && count < pending_latch.count) resolve_latch();
-                pending_latch = captured;
-                latch_pending = true;
-                latch_components = std::max<std::uint8_t>(latch_components, static_cast<std::uint8_t>(count));
-            }
-        }
+        if (draw.layout.normal.mode != AttributeMode::none) latch.capture(state, draw, memory);
         if (zero_area(draw)) {
             ++stats.zero_area;
             return;
@@ -1703,7 +1530,7 @@ struct GlesDirect::Impl {
             ++stats.culled_draws;
             return;
         }
-        auto& p = programs.find(state, draw, latch_components);
+        auto& p = programs.find(state, draw, latch.components());
         if (rejects_every_fragment(state, p)) {
             ++stats.culled_draws;
             Program* const batched = p.batchable ? programs.batched(p, state, draw) : nullptr;
@@ -1746,8 +1573,8 @@ struct GlesDirect::Impl {
             last_state = {true, state.bp_revision(), state.xf_register_revision(), clock.segment, &p, planned_index,
                           cmpr};
         }
-        if (p.plan->transform.latched_normal) resolve_latch();
-        const std::uint64_t latch_used = p.plan->transform.latched_normal ? latch_revision + 1 : 0;
+        if (p.plan->transform.latched_normal) latch.resolve();
+        const std::uint64_t latch_used = p.plan->transform.latched_normal ? latch.revision() + 1 : 0;
         const bool full = format.matrices;
         const bool uniform_current = last_uniform.valid && last_uniform.memory == state.xf_memory_revision() &&
                                      last_uniform.registers == state.xf_register_revision() &&
@@ -1760,10 +1587,10 @@ struct GlesDirect::Impl {
             blocks = last_uniform.blocks;
             latches = last_uniform.latches;
         } else {
-            if (full) full_matrix_rows(state);
-            else pack_matrix_rows(state, p.plan->transform, false, latches);
-            blocks.shared = shared_offset(state, p, latch_used);
-            blocks.post = post_offset(state, p);
+            if (full) uniforms.pack_all(state);
+            else uniforms.pack(state, p.plan->transform, false, latches);
+            blocks.shared = uniforms.shared(state, p, latch.vectors(), latch_used);
+            blocks.post = uniforms.post(state, p);
         }
         const auto planned = states.view(last_state.index);
         if (limits.verify_textures || !(last_textures.valid && last_textures.bp == state.bp_revision() &&
@@ -1793,7 +1620,7 @@ struct GlesDirect::Impl {
             }
         }
         if (!uniform_current) {
-            blocks.matrices = matrix_block();
+            blocks.matrices = uniforms.matrices();
             last_uniform = {true,
                             state.xf_memory_revision(),
                             state.xf_register_revision(),
@@ -1971,11 +1798,9 @@ struct GlesDirect::Impl {
         states.hand_over(seg);
         seg.runs.swap(runs);
         seg.mark_changes(clock.segment);
-        if (uniforms.size() < uniform_reach) uniforms.resize(uniform_reach);
-        stats.uniform_bytes += uniforms.size();
         seg.dynamic_vertices.swap(streams.dynamic_vertices());
         seg.vertices.swap(vertices);
-        seg.uniforms.swap(uniforms);
+        uniforms.hand_over(seg);
         seg.indices.swap(indices);
         reset_segment();
         objects.swap_deletions(seg.after);
@@ -1998,7 +1823,6 @@ struct GlesDirect::Impl {
         first_covers = false;
         geometries.evict();
         last_state.valid = last_uniform.valid = false;
-        uniform_reach = 0;
         instance_group.open = false;
         textures_changed();
         evict_textures();
