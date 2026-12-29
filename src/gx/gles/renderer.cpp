@@ -11,6 +11,7 @@
 #include "materializer.hpp"
 #include "packet_renderer.hpp"
 #include "pass_context.hpp"
+#include "presentation.hpp"
 #include "texel_store.hpp"
 #include "write_backs.hpp"
 
@@ -433,119 +434,7 @@ struct GlesRenderer::Impl {
         std::function<void(std::function<void()>)> post;
     } submission;
     std::function<void()> swap;
-    // Draws the window and swaps, in a context of its own.
-    struct Presentation {
-        struct Frame {
-            GLuint texture = 0;
-            GLsync written = nullptr;
-            bool rgb = false;
-            int source_width = 0, source_height = 0, left = 0, bottom = 0, width = 0, height = 0;
-        };
-        std::thread thread;
-        std::mutex mutex;
-        std::condition_variable changed;
-        Frame frame;
-        bool running = false, stopping = false, busy = false;
-        GLuint shown = 0;
-        GLsync read = nullptr; // signals once the GPU has read the shown texture
-        std::exception_ptr failure;
-    } presentation;
-    // Returns once the last frame handed over is swapped.
-    std::unique_lock<std::mutex> presented_frame() {
-        auto& p = presentation;
-        std::unique_lock<std::mutex> lock(p.mutex);
-        sync_stats::Wait blocked("presentation (previous frame)");
-        p.changed.wait(lock, [&] { return !p.busy; });
-        if (p.failure) std::rethrow_exception(p.failure);
-        return lock;
-    }
-    // Before writing or deleting a texture the presentation thread may still read.
-    void release_shown(GLuint texture) {
-        auto& p = presentation;
-        if (!p.running || !texture) return;
-        {
-            std::lock_guard<std::mutex> lock(p.mutex);
-            if (p.shown != texture) return;
-        }
-        const auto lock = presented_frame();
-        if (p.read) {
-            glWaitSync(p.read, 0, GL_TIMEOUT_IGNORED);
-            glDeleteSync(p.read);
-            p.read = nullptr;
-        }
-    }
-    void hand_over(Presentation::Frame frame) {
-        auto& p = presentation;
-        const auto lock = presented_frame();
-        frame.written = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!frame.written) throw std::runtime_error("GLES presentation fence allocation failed");
-        glFlush();
-        render_pass.end();
-        gl_check("presentation hand-over");
-        p.frame = frame;
-        p.shown = frame.texture;
-        p.busy = true;
-        p.changed.notify_all();
-    }
-    void run_presentation() {
-        auto& p = presentation;
-        GLuint empty_vao = 0;
-        GLsync previous = nullptr;
-        for (;;) {
-            Presentation::Frame f;
-            {
-                std::unique_lock<std::mutex> lock(p.mutex);
-                p.changed.wait(lock, [&] { return p.busy || p.stopping; });
-                if (!p.busy) break;
-                f = p.frame;
-            }
-            GLsync read = nullptr;
-            std::exception_ptr failure;
-            try {
-                if (!empty_vao) glGenVertexArrays(1, &empty_vao);
-                if (previous) {
-                    if (!retired(previous, GL_SYNC_FLUSH_COMMANDS_BIT, "previous frame"))
-                        throw std::runtime_error("GLES previous frame did not retire");
-                    glDeleteSync(previous);
-                    previous = nullptr;
-                }
-                glWaitSync(f.written, 0, GL_TIMEOUT_IGNORED);
-                glDeleteSync(f.written);
-                fullscreen_state();
-                glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                glClearColor(0, 0, 0, 1);
-                glClear(GL_COLOR_BUFFER_BIT);
-                if (f.texture) {
-                    glActiveTexture(GL_TEXTURE0);
-                    glBindSampler(0, 0);
-                    glBindTexture(GL_TEXTURE_2D, f.texture);
-                    glBindVertexArray(empty_vao);
-                    draw_presented(f);
-                }
-                gl_check("native VI YUYV presentation");
-                if (swap) {
-                    sync_stats::Wait blocked("swap (vsync)");
-                    swap();
-                }
-                read = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                previous = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                if (!read || !previous) throw std::runtime_error("GLES frame fence allocation failed");
-                glFlush();
-                sync_stats::presented();
-            } catch (...) {
-                failure = std::current_exception();
-            }
-            std::lock_guard<std::mutex> lock(p.mutex);
-            if (p.read) glDeleteSync(p.read);
-            p.read = read;
-            p.busy = false;
-            p.failure = failure;
-            p.changed.notify_all();
-            if (failure) break;
-        }
-        if (previous) glDeleteSync(previous);
-        if (empty_vao) glDeleteVertexArrays(1, &empty_vao);
-    }
+    Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { draw_presented(f); }};
     void draw_presented(const Presentation::Frame& f) const {
         glViewport(f.left, f.bottom, f.width, f.height);
         glUseProgram(f.rgb ? present_rgb_program : present_program);
@@ -554,17 +443,6 @@ struct GlesRenderer::Impl {
             glUniform4i(present_destination, f.left, f.bottom, f.width, f.height);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
-    }
-    void stop_presentation() {
-        auto& p = presentation;
-        if (!p.running) return;
-        {
-            std::lock_guard<std::mutex> lock(p.mutex);
-            p.stopping = true;
-        }
-        p.changed.notify_all();
-        p.thread.join();
-        p.running = false;
     }
     // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
     void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
@@ -735,7 +613,7 @@ struct GlesRenderer::Impl {
     ~Impl() {
         if (owner != std::this_thread::get_id()) std::terminate();
         write_backs.stop();
-        stop_presentation();
+        presentation.stop();
         if (!context_valid) return;
         shared_direct.store(nullptr, std::memory_order_release);
         direct.reset();
@@ -1771,7 +1649,7 @@ void GlesRenderer::present(int width, int height) {
     auto& g = *impl_;
     g.require_ready();
     if (width <= 0 || height <= 0) throw std::invalid_argument("invalid drawable extent");
-    if (g.presentation.running) throw std::logic_error("the EFB cannot be presented from a presentation thread");
+    if (g.presentation.running()) throw std::logic_error("the EFB cannot be presented from a presentation thread");
     g.execute(
         [&g, width, height] {
             try {
@@ -1839,7 +1717,7 @@ void GlesRenderer::Impl::copy_display_gl(const DisplayCopy& p, std::uint8_t* des
         if (g.direct) {
             if (xfb == g.xfbs.end() || xfb->width != texels || xfb->height != p.height) {
                 if (xfb != g.xfbs.end()) {
-                    g.release_shown(xfb->texture);
+                    g.presentation.release(xfb->texture);
                     glDeleteFramebuffers(1, &xfb->framebuffer);
                     glDeleteTextures(1, &xfb->texture);
                     g.xfbs.erase(xfb);
@@ -1857,7 +1735,7 @@ void GlesRenderer::Impl::copy_display_gl(const DisplayCopy& p, std::uint8_t* des
                 g.xfbs.push_back(created);
                 xfb = g.xfbs.end() - 1;
             }
-            g.release_shown(xfb->texture);
+            g.presentation.release(xfb->texture);
             render_pass.bind(GL_FRAMEBUFFER, xfb->framebuffer);
         } else {
             if (xfb != g.xfbs.end()) {
@@ -2218,7 +2096,7 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
     const int w = int(std::min<long>(width, height * across / down)), h = int(w * down / across),
               left = (width - w) / 2, bottom = (height - h) / 2;
     try {
-        const bool threaded = g.presentation.running;
+        const bool threaded = g.presentation.running();
         Presentation::Frame shown;
         shown.source_width = int(f.width);
         shown.source_height = int(f.height);
@@ -2246,7 +2124,7 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
             });
             shown.rgb = rgb && xfb != g.xfbs.end();
             shown.texture = xfb != g.xfbs.end() ? xfb->texture : g.copy_texture;
-            if (xfb == g.xfbs.end()) g.release_shown(g.copy_texture);
+            if (xfb == g.xfbs.end()) g.presentation.release(g.copy_texture);
             glBindTexture(GL_TEXTURE_2D, shown.texture);
             if (xfb == g.xfbs.end()) {
                 glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -2265,7 +2143,7 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
         gl_check("native VI YUYV presentation");
         ++g.stats.presentations;
         if (threaded) {
-            g.hand_over(shown);
+            g.presentation.show(shown);
             return;
         }
         if (g.swap) {
@@ -2659,7 +2537,7 @@ void GlesRenderer::stop_submission() {
         q.running = false;
         q.id = {};
         lock.unlock();
-        g.stop_presentation();
+        g.presentation.stop();
         return;
     }
     {
@@ -2670,20 +2548,14 @@ void GlesRenderer::stop_submission() {
     q.thread.join();
     q.running = false;
     q.id = {};
-    g.stop_presentation();
+    g.presentation.stop();
 }
 void GlesRenderer::start_presentation(std::function<void()> bind, std::function<void()> unbind) {
     auto& g = *impl_;
     g.require_ready();
-    if (g.submission.running || g.presentation.running)
+    if (g.submission.running || g.presentation.running())
         throw std::logic_error("GLES presentation thread must start before submission");
-    g.presentation.stopping = false;
-    g.presentation.thread = std::thread([&g, bind = std::move(bind), unbind = std::move(unbind)] {
-        bind();
-        g.run_presentation();
-        unbind();
-    });
-    g.presentation.running = true;
+    g.presentation.start(std::move(bind), std::move(unbind));
 }
 void GlesRenderer::set_swap(std::function<void()> swap) { impl_->swap = std::move(swap); }
 void GlesRenderer::set_frames_in_flight(unsigned frames) {
