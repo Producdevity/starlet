@@ -68,6 +68,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/segment_renderer.cpp
         gles/state_planner.cpp
         gles/stream_cache.cpp
+        gles/submission.cpp
         gles/texel_store.cpp
         gles/vertex_arrays.cpp
         gles/write_back_copier.cpp

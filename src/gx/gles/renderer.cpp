@@ -12,6 +12,7 @@
 #include "packet_renderer.hpp"
 #include "pass_context.hpp"
 #include "presentation.hpp"
+#include "submission.hpp"
 #include "texel_store.hpp"
 #include "write_backs.hpp"
 
@@ -353,7 +354,8 @@ struct GlesRenderer::Impl {
         std::uint64_t generation;
     };
     std::vector<PendingRead> pending_reads;
-    template <class Collect, class Arrived> void wait_collected(Collect collect, Arrived arrived, const char* timeout);
+    void wait_collected(const std::function<void()>& collect, const std::function<bool()>& arrived,
+                        const char* timeout);
     void wait_write_back(const WriteBack& w);
     // wait forces that slot's readback. flush: submit queued commands first, for an idle GL thread.
     void collect_snapshots(int wait = -1, bool flush = false) {
@@ -417,22 +419,24 @@ struct GlesRenderer::Impl {
         gl_check("EFB depth readback map");
         d.published.store(d.fenced, std::memory_order_release);
     }
-    // Runs GL work in call order, or inline when not started.
-    struct Submission {
-        std::thread thread;
-        std::thread::id id;
-        std::mutex mutex;
-        std::condition_variable ready, done;
-        std::deque<std::function<void()>> queue;
-        std::uint64_t submitted = 0, completed = 0;
-        bool running = false, stopping = false;
-        // Set by a thread that waits for a readback.
-        bool poll_now = false;
-        std::exception_ptr failure;
-        std::function<void()> unbind;
-        // For a GL thread the host owns (start_submission_on).
-        std::function<void(std::function<void()>)> post;
-    } submission;
+    Submission submission{
+        failed, limits.queued_tasks,
+        [this] { return depth_readbacks_pending() || !pending_reads.empty() || write_backs.pending(); },
+        [this](bool idle) {
+            if (!pending_reads.empty()) collect_snapshots(-1, idle);
+            if (depth_readbacks_pending()) collect_depth_readbacks();
+            if (write_backs.pending()) write_backs.collect(0, idle);
+        }};
+    // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
+    void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
+        if (!keeps_clears)
+            op = [this, inner = std::move(op)] {
+                render_tile_copies();
+                settle_clear();
+                inner();
+            };
+        submission.run(std::move(op), wait);
+    }
     std::function<void()> swap;
     Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { draw_presented(f); }};
     void draw_presented(const Presentation::Frame& f) const {
@@ -443,169 +447,6 @@ struct GlesRenderer::Impl {
             glUniform4i(present_destination, f.left, f.bottom, f.width, f.height);
         }
         glDrawArrays(GL_TRIANGLES, 0, 3);
-    }
-    // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
-    void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
-        auto& q = submission;
-        if (!keeps_clears)
-            op = [this, inner = std::move(op)] {
-                render_tile_copies();
-                settle_clear();
-                inner();
-            };
-        if (!q.running || std::this_thread::get_id() == q.id) {
-            op();
-            return;
-        }
-        std::unique_lock<std::mutex> lock(q.mutex);
-        if (q.failure) std::rethrow_exception(q.failure);
-        {
-            sync_stats::Wait blocked("gl-queue-full");
-            q.done.wait(lock, [&] {
-                return (q.post ? q.submitted - q.completed : q.queue.size()) < limits.queued_tasks || q.failure;
-            });
-        }
-        if (q.failure) std::rethrow_exception(q.failure);
-        if (sync_stats::enabled()) {
-            const char* tag = sync_stats::context("gl: other");
-            op = [tag, inner = std::move(op)] {
-                sync_stats::Task timed(tag);
-                inner();
-            };
-        }
-        const auto target = ++q.submitted;
-        if (q.post) {
-            lock.unlock();
-            q.post([this, op = std::move(op)]() mutable { run_task(op); });
-            if (!wait) return;
-            lock.lock();
-        } else {
-            q.queue.push_back(std::move(op));
-            q.ready.notify_one();
-            if (!wait) return;
-        }
-        sync_stats::Wait blocked(sync_stats::context("gl-sync-other"));
-        q.done.wait(lock, [&] { return q.completed >= target || q.failure; });
-        if (q.failure) std::rethrow_exception(q.failure);
-    }
-    // A visible freeze.
-    static constexpr double stall_ms = 100;
-    static constexpr unsigned max_stalls = 40;
-    const std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
-    unsigned stalls = 0;
-    struct StallLog {
-        struct Usage {
-            double cpu_ms = 0;
-            long faults = 0;
-        };
-        static Usage usage() {
-#ifdef __linux__
-            rusage u{};
-            getrusage(RUSAGE_THREAD, &u);
-            return {(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1e3 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e3,
-                    u.ru_majflt};
-#else
-            return {};
-#endif
-        }
-        explicit StallLog(Impl& i) : impl(i) {}
-        ~StallLog() {
-            const auto now = std::chrono::steady_clock::now();
-            const double wall = std::chrono::duration<double, std::milli>(now - start).count();
-            if (wall < stall_ms || ++impl.stalls > max_stalls) return;
-            const auto end = usage();
-            const auto& work = program_work();
-            std::fprintf(
-                stderr,
-                "GL thread: %.0f ms in one task at %.1f s: CPU %.0f ms, %ld major faults; %u shaders compiled, %u loaded "
-                "(files %.0f ms, driver %.0f ms)\n",
-                wall, std::chrono::duration<double>(now - impl.created).count(), end.cpu_ms - before.cpu_ms,
-                end.faults - before.faults, work.compiled - programs.compiled, work.loaded - programs.loaded,
-                work.read_ms - programs.read_ms, work.driver_ms - programs.driver_ms);
-        }
-        Impl& impl;
-        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        const Usage before = usage();
-        const ProgramWork programs = program_work();
-    };
-    // In a catch block, for the owner to see next.
-    void latch_failure() {
-        std::lock_guard<std::mutex> lock(submission.mutex);
-        if (!submission.failure) {
-            submission.failure = std::current_exception();
-            try {
-                throw;
-            } catch (const std::exception& e) {
-                std::fprintf(stderr, "GLES renderer failed: %s\n", e.what());
-            } catch (...) {
-            }
-        }
-        failed = true;
-    }
-    void run_task(std::function<void()>& op) {
-        auto& q = submission;
-        StallLog stall(*this);
-        try {
-            op();
-            if (!pending_reads.empty()) collect_snapshots();
-            if (depth_readbacks_pending()) collect_depth_readbacks();
-            if (write_backs.pending()) write_backs.collect();
-        } catch (...) {
-            latch_failure();
-        }
-        op = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(q.mutex);
-            ++q.completed;
-        }
-        q.done.notify_all();
-    }
-    // For an idle GL thread. Flushes, because the driver may hold queued commands.
-    void poll_readbacks() {
-        auto& q = submission;
-        try {
-            if (!pending_reads.empty()) collect_snapshots(-1, true);
-            if (depth_readbacks_pending()) collect_depth_readbacks();
-            if (write_backs.pending()) write_backs.collect(0, true);
-        } catch (...) {
-            latch_failure();
-        }
-        // Readers check snapshot_ready under the mutex, which orders the publication before their wait.
-        {
-            std::lock_guard<std::mutex> lock(q.mutex);
-        }
-        q.done.notify_all();
-    }
-    void run_submission() {
-        auto& q = submission;
-        for (;;) {
-            std::function<void()> op;
-            {
-                std::unique_lock<std::mutex> lock(q.mutex);
-                if (depth_readbacks_pending() || !pending_reads.empty() || write_backs.pending()) {
-                    // Publishes a readback soon after its fence signals.
-                    {
-                        sync_stats::Wait idle("gl-idle-readback-pending");
-                        q.ready.wait_for(lock, std::chrono::milliseconds(1),
-                                         [&] { return q.stopping || !q.queue.empty() || q.poll_now; });
-                    }
-                    if (q.queue.empty() && !q.stopping) {
-                        q.poll_now = false;
-                        lock.unlock();
-                        poll_readbacks();
-                        continue;
-                    }
-                } else {
-                    sync_stats::Wait idle("gl-idle-no-work");
-                    q.ready.wait(lock, [&] { return q.stopping || !q.queue.empty(); });
-                }
-                if (q.queue.empty()) break;
-                op = std::move(q.queue.front());
-                q.queue.pop_front();
-            }
-            run_task(op);
-        }
-        if (q.unbind) q.unbind();
     }
     explicit Impl(GlesLimits budget)
         : limits(budget), capture_cache({budget.texture_bytes, std::min<std::size_t>(budget.textures, 256)}),
@@ -1913,7 +1754,7 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
             std::memcpy(destination, contents, required);
             ++g.stats.known_copies;
         } else if (returns) {
-            write_back = g.write_backs.create(p, token, required, g.submission.running);
+            write_back = g.write_backs.create(p, token, required, g.submission.running());
         }
         const auto target = g.direct->resident_copy(p, token, destination, capacity,
                                                     write_back ? write_back->sequence : 0, contents != nullptr);
@@ -1955,7 +1796,7 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     if (g.failed) throw std::runtime_error("GLES renderer failed; destroy it before further rendering");
     try {
         // Without a GL thread, collect here.
-        if (!g.submission.running) g.write_backs.collect();
+        if (!g.submission.running()) g.write_backs.collect();
         while (auto* w = g.write_backs.oldest(through)) {
             if (!g.write_backs.arrived(*w)) {
                 if (!wait) return false;
@@ -1982,33 +1823,22 @@ void GlesRenderer::Impl::wait_write_back(const WriteBack& w) {
     if (w.copier) write_backs.wait_copied(w.sequence);
 }
 // Waits for a readback the GL thread collects, leaving later GL work queued. A host's GL thread runs collect as a task.
-template <class Collect, class Arrived>
-void GlesRenderer::Impl::wait_collected(Collect collect, Arrived arrived, const char* timeout) {
-    auto& q = submission;
-    if (!q.running || q.post || std::this_thread::get_id() == q.id) {
-        execute(
-            [&] {
-                try {
-                    collect();
-                } catch (...) {
-                    failed = true;
-                    throw;
-                }
-            },
-            true);
+void GlesRenderer::Impl::wait_collected(const std::function<void()>& collect, const std::function<bool()>& arrived,
+                                        const char* timeout) {
+    if (submission.collects_between_tasks()) {
+        submission.wait_until(arrived, timeout);
         return;
     }
-    std::unique_lock<std::mutex> lock(q.mutex);
-    if (q.failure) std::rethrow_exception(q.failure);
-    q.poll_now = true;
-    q.ready.notify_one();
-    bool done;
-    {
-        sync_stats::Wait blocked(sync_stats::context("gl-sync-other"));
-        done = q.done.wait_for(lock, std::chrono::seconds(2), [&] { return arrived() || q.failure; });
-    }
-    if (q.failure) std::rethrow_exception(q.failure);
-    if (!done) throw std::runtime_error(timeout);
+    execute(
+        [&] {
+            try {
+                collect();
+            } catch (...) {
+                failed = true;
+                throw;
+            }
+        },
+        true);
 }
 void GlesRenderer::release_resident(std::uint32_t token, std::size_t bytes) {
     STARLET_GX_TRACE_RENDERER(release_resident, [&](trace::Encoder& e) {
@@ -2421,36 +2251,18 @@ void GlesRenderer::start_submission(std::function<void()> release, std::function
                                     std::function<void()> unbind) {
     auto& g = *impl_;
     g.require_ready();
-    auto& q = g.submission;
-    if (q.running) throw std::logic_error("GLES submission thread already running");
+    if (g.submission.running()) throw std::logic_error("GLES submission thread already running");
     release();
-    q.stopping = false;
-    q.failure = nullptr;
-    q.unbind = std::move(unbind);
-    std::promise<std::thread::id> started;
-    auto id = started.get_future();
-    q.thread = std::thread([&g, bind = std::move(bind), &started] {
-        bind();
-        started.set_value(std::this_thread::get_id());
-        g.run_submission();
-    });
-    q.id = id.get();
-    q.running = true;
+    g.submission.start(std::move(bind), std::move(unbind));
     // Submission serves only the direct path.
     g.ensure_direct();
 }
 void GlesRenderer::start_submission_on(std::function<void(std::function<void()>)> post) {
     auto& g = *impl_;
     g.require_ready();
-    auto& q = g.submission;
-    if (q.running) throw std::logic_error("GLES submission already running");
+    if (g.submission.running()) throw std::logic_error("GLES submission already running");
     if (!post) throw std::invalid_argument("GLES submission needs a task poster");
-    q.stopping = false;
-    q.failure = nullptr;
-    q.unbind = nullptr;
-    q.post = std::move(post);
-    q.id = std::this_thread::get_id();
-    q.running = true;
+    g.submission.start_on(std::move(post));
     g.ensure_direct();
 }
 void GlesRenderer::skip_frame() {
@@ -2504,8 +2316,7 @@ void GlesRenderer::present_into(unsigned framebuffer, int source_width, int sour
         for (int v : {source_width, source_height, x, y, width, height}) e.w.i32(v);
     });
     auto& g = *impl_;
-    if (!g.submission.post || std::this_thread::get_id() != g.submission.id)
-        throw std::logic_error("present_into runs on the host's GL thread");
+    if (!g.submission.on_host_thread()) throw std::logic_error("present_into runs on the host's GL thread");
     if (g.failed) throw std::runtime_error("GLES renderer failed; destroy it before further rendering");
     if (width <= 0 || height <= 0 || source_width <= 0 || source_height <= 0 || source_width > g.efb.width ||
         source_height > g.efb.height)
@@ -2525,35 +2336,17 @@ void GlesRenderer::present_into(unsigned framebuffer, int source_width, int sour
 }
 void GlesRenderer::stop_submission() {
     auto& g = *impl_;
-    auto& q = g.submission;
-    if (!q.running) return;
+    if (!g.submission.running()) return;
     g.write_backs.start_batch();
     g.flush_copies();
     if (g.direct) g.direct->flush();
-    if (q.post) {
-        std::unique_lock<std::mutex> lock(q.mutex);
-        q.done.wait(lock, [&] { return q.completed >= q.submitted; });
-        q.post = nullptr;
-        q.running = false;
-        q.id = {};
-        lock.unlock();
-        g.presentation.stop();
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(q.mutex);
-        q.stopping = true;
-    }
-    q.ready.notify_all();
-    q.thread.join();
-    q.running = false;
-    q.id = {};
+    g.submission.stop();
     g.presentation.stop();
 }
 void GlesRenderer::start_presentation(std::function<void()> bind, std::function<void()> unbind) {
     auto& g = *impl_;
     g.require_ready();
-    if (g.submission.running || g.presentation.running())
+    if (g.submission.running() || g.presentation.running())
         throw std::logic_error("GLES presentation thread must start before submission");
     g.presentation.start(std::move(bind), std::move(unbind));
 }
