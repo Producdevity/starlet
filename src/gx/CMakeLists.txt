@@ -40,6 +40,7 @@ endif()
 if(STARLET_GLES_INCLUDE_DIR)
     add_library(starlet_gx_gles_objects OBJECT
         gles/renderer.cpp
+        gles/copy_rules.cpp
         gles/copy_textures.cpp
         gles/culling.cpp
         gles/direct.cpp
