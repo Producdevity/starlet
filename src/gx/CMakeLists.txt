@@ -29,6 +29,8 @@ endif()
 target_include_directories(starlet_gx PUBLIC "${PROJECT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(starlet_gx PUBLIC cxx_std_17)
 set_target_properties(starlet_gx PROPERTIES CXX_EXTENSIONS OFF)
+find_package(Threads REQUIRED)
+target_link_libraries(starlet_gx PUBLIC Threads::Threads)
 
 # Only STARLET_GLES links the GL library, so host tests can supply their own GL functions.
 find_path(STARLET_GLES_INCLUDE_DIR GLES3/gl31.h)
@@ -36,7 +38,6 @@ if(STARLET_GLES AND NOT STARLET_GLES_INCLUDE_DIR)
     message(FATAL_ERROR "STARLET_GLES requires OpenGL ES 3.1 headers (set STARLET_GLES_INCLUDE_DIR)")
 endif()
 if(STARLET_GLES_INCLUDE_DIR)
-    find_package(Threads REQUIRED)
     add_library(starlet_gx_gles_objects OBJECT
         gles/renderer.cpp
         gles/direct.cpp
@@ -45,7 +46,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/program_list.cpp
     )
     target_include_directories(starlet_gx_gles_objects PRIVATE "${STARLET_GLES_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_link_libraries(starlet_gx_gles_objects PUBLIC starlet_gx Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(starlet_gx_gles_objects PUBLIC starlet_gx ${CMAKE_DL_LIBS})
 endif()
 if(STARLET_GLES)
     find_library(STARLET_GLES_LIBRARY GLESv2 REQUIRED)
