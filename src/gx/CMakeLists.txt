@@ -43,6 +43,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/copy_textures.cpp
         gles/culling.cpp
         gles/direct.cpp
+        gles/draw_preparation.cpp
         gles/geometry_cache.cpp
         gles/memory_textures.cpp
         gles/gl_objects.cpp
