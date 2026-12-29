@@ -968,4 +968,4 @@ StreamResult StreamGeometry::update(const State& state, const Draw& draw, Memory
     return result_;
 }
 
-} // namespace starlet::gx
+}

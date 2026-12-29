@@ -91,7 +91,7 @@ extern std::vector<std::pair<GLuint, std::array<GLint, 4>>> array_draws;
 extern std::array<GLint, 4> copy_rect;
 extern GLint draw_buffer_limit;
 extern std::vector<std::array<GLint, 2>> last_ivec2s;
-} // namespace fake
+}
 using namespace starlet::gx;
 using namespace starlet::gx::test;
 namespace {
@@ -987,7 +987,7 @@ void validation_precedes_mutation() {
     rejects([&] { renderer.present(0, 480); }, "invalid drawable rejected");
     renderer.present(640, 480);
 }
-} // namespace
+}
 void explicit_completion() {
     GlesRenderer renderer;
     renderer.wait_until_idle();

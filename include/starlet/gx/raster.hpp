@@ -125,4 +125,4 @@ constexpr int fog_columns = 640;
 // The range factor of each column of pixels, which are divisor EFB pixels wide, as std140 vec4s (GXInitFogAdjTable).
 std::array<std::array<float, 4>, fog_columns> fog_range_columns(const GlesRasterPlan::Fog&, int divisor);
 
-} // namespace starlet::gx
+}

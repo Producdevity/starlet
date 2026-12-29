@@ -217,7 +217,7 @@ constexpr OSError OS_ERROR_MAX = 17;
 using OSThreadStartFunction = void* (*)(void*);
 using OSSwitchThreadCallback = void (*)(OSThread* from, OSThread* to);
 
-} // namespace starlet::sdk
+}
 
 // Define STARLET_SDK_TYPES_ONLY to include this next to a decompilation's own OS headers.
 #ifndef STARLET_SDK_TYPES_ONLY

@@ -137,4 +137,4 @@ private:
     std::optional<SuspendedView> suspended_view_;
 };
 
-} // namespace aurora::starlet_backend
+}

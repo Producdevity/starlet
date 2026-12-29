@@ -93,7 +93,7 @@ void counts_copies_after_the_last_drain() {
     check(d.lost_copies() == 1, "a new one is");
     check(!d.drain(true, true), "each frame says when its commands are complete");
 }
-} // namespace
+}
 
 int main() {
     try {

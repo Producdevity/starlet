@@ -64,7 +64,7 @@ private:
     bool entered_ = false, outermost_ = false, recorded_ = false, boundary_ = false;
 };
 
-} // namespace starlet::gx::trace
+}
 
 #define STARLET_GX_TRACE_RENDERER(op, ...)                                                                             \
     ::starlet::gx::trace::RendererCall starlet_trace_call(this, ::starlet::gx::trace::Op::op, ##__VA_ARGS__)

@@ -74,4 +74,4 @@ std::string_view pixel_glsl();
 // uvec4 destination_codes, ivec2 efb, uint forced_alpha).
 std::string pixel_stage_glsl(const PixelPlan&);
 
-} // namespace starlet::gx
+}

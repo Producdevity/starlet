@@ -34,4 +34,4 @@ struct Texture {
     GLuint name = 0;               // GL thread
 };
 
-} // namespace aurora::starlet_backend::rmlui
+}

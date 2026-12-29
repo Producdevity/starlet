@@ -10,4 +10,4 @@ inline void configure_direct(starlet::gx::GlesDirectLimits& direct) {
     // GLES viewports are whole pixels; Animal Crossing draws its inventory hand half a pixel off.
     direct.fractional_viewport = starlet::gx::FractionalViewport::round;
 }
-} // namespace aurora::starlet_backend
+}

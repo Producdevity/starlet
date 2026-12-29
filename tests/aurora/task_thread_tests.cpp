@@ -52,7 +52,7 @@ void a_failed_task_does_not_stop_the_next() {
     TaskThread refused(failed);
     check(!refused.start([] { return false; }, [] {}), "a thread that cannot begin does not start");
 }
-} // namespace
+}
 
 int main() {
     try {

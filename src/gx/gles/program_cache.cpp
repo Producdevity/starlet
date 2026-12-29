@@ -120,7 +120,7 @@ bool entry_name(const char* name, bool& temporary) {
     temporary = !std::strcmp(name + 20, ".tmp");
     return temporary || name[20] == '\0';
 }
-} // namespace
+}
 
 GlesProgramCache::GlesProgramCache(std::string directory) : directory_(std::move(directory)) {
     if (directory_.empty()) return;
@@ -356,4 +356,4 @@ unsigned link_program(const std::string& vertex_source, const std::string& fragm
     return program;
 }
 
-} // namespace starlet::gx
+}

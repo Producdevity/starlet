@@ -173,4 +173,4 @@ TransformShader generate_transform_glsl(const TransformPipeline&, TransformArith
                                         bool batched = false, std::uint8_t affine = 0, bool compact = false,
                                         bool instanced = false, std::uint8_t fog = 0);
 
-} // namespace starlet::gx
+}

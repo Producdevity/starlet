@@ -33,4 +33,4 @@ inline void draw(Frame&, int, int) {}
 inline void shutdown_gl() {}
 #endif
 
-} // namespace aurora::starlet_backend::rmlui
+}

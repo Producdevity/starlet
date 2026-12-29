@@ -40,7 +40,7 @@ template <class F> bool sampled_blocks(std::size_t blocks, F f) {
         if (!f(block)) return false;
     return !blocks || f(blocks - 1);
 }
-} // namespace
+}
 namespace {
 // With a wider stride, the blocks between the tile rows are not the copy's.
 template <class F> bool stamp_blocks(const GlesResidentCopy& c, F f) {
@@ -48,7 +48,7 @@ template <class F> bool stamp_blocks(const GlesResidentCopy& c, F f) {
     const auto per_row = c.rows.bytes / 32, stride = c.rows.stride / 32;
     return sampled_blocks(c.rows.count * per_row, [&](std::size_t i) { return f(i / per_row * stride + i % per_row); });
 }
-} // namespace
+}
 void GlesResidentCopy::write_stamps() const {
     stamp_blocks(*this, [this](std::size_t block) {
         const auto word = stamp_word(stamp, block);
@@ -102,7 +102,7 @@ namespace {
 bool same_encoding(const MemoryArrayView& view, std::uint8_t native_unit, bool host_order) {
     return view.host_order == host_order && (host_order || view.native_unit == native_unit);
 }
-} // namespace
+}
 namespace {
 // Leaves resized elements uninitialized: uniform blocks are always written whole.
 template <class T> struct UninitializedAllocator : std::allocator<T> {
@@ -4638,4 +4638,4 @@ GlesDirectStats GlesDirect::stats() const {
     return result;
 }
 
-} // namespace starlet::gx
+}

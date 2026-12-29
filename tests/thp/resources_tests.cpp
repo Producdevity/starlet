@@ -132,7 +132,7 @@ void movie(const char* path, const char* dump) {
         platform::read_thp_frame_sizes(assets::ByteView(broken.data(), broken.size()), comp, sound.sndNumTracks);
     });
 }
-} // namespace
+}
 int main(int argc, char** argv) {
     try {
         audio();

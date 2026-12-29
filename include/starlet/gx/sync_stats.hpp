@@ -46,4 +46,4 @@ void tick(const char* counter);
 // A "name=value" line for each report; replaces the last one of that name.
 void state(const std::string& text);
 
-} // namespace starlet::gx::sync_stats
+}

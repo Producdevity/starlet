@@ -52,7 +52,7 @@ void motor() {
           "PADControlAllMotors sets every channel");
 }
 
-} // namespace
+}
 
 int main() {
     published_state();

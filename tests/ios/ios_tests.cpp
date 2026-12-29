@@ -490,7 +490,7 @@ void bluetooth() {
     call(2, fd, {});
 }
 
-} // namespace
+}
 
 int main() {
     bool refused = false;

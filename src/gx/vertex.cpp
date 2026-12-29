@@ -571,4 +571,4 @@ VertexResult capture_vertices(const State& state, const Draw& draw, MemoryReader
     return {VertexError::none, {}, std::move(result)};
 }
 
-} // namespace starlet::gx
+}

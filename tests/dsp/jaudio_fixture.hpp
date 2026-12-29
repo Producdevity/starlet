@@ -149,4 +149,4 @@ inline std::uint32_t hash(const std::uint8_t* p, std::uint32_t n) {
     return h;
 }
 
-} // namespace jaudio_fixture
+}

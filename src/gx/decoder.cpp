@@ -398,7 +398,7 @@ struct HostCallback {
     explicit HostCallback(bool& flag) : active(flag) { active = true; }
     ~HostCallback() { active = was; }
 };
-} // namespace
+}
 
 bool Decoder::stream_bp(std::uint32_t word) {
     const auto address = static_cast<std::uint8_t>(word >> 24);
@@ -882,4 +882,4 @@ Status Decoder::write_f32(float value) {
     return write_u32(word);
 }
 
-} // namespace starlet::gx
+}

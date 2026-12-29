@@ -71,7 +71,7 @@ std::vector<Command> flat(std::vector<Command>& commands, std::vector<SavedLayer
     }
     return out;
 }
-} // namespace
+}
 
 void flatten(Frame& frame) {
     std::vector<SavedLayer> saved;
@@ -306,4 +306,4 @@ void Recording::hoist(int layer) {
     frame_->hoisted = true;
 }
 
-} // namespace aurora::starlet_backend::rmlui
+}

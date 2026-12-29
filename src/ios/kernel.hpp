@@ -100,4 +100,4 @@ void add_di();
 void add_stm();
 void add_bluetooth();
 
-} // namespace starlet::ios
+}

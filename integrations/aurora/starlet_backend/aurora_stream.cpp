@@ -73,7 +73,7 @@ void copy_tile(std::uint32_t format, std::uint32_t& width, std::uint32_t& blocks
     default: width = 4; break;
     }
 }
-} // namespace
+}
 
 AuroraStream::AuroraStream(HostMemory& memory, starlet::gx::Decoder& decoder, EfbTarget& efb)
     : memory_(memory), decoder_(decoder), efb_(efb) {}
@@ -844,4 +844,4 @@ bool AuroraStream::draw_indexed(const std::uint8_t* payload, std::size_t availab
     return failure_.empty();
 }
 
-} // namespace aurora::starlet_backend
+}

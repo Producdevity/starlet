@@ -103,4 +103,4 @@ private:
     bool running_ = false, stopping_ = false;
 };
 
-} // namespace aurora::starlet_backend
+}

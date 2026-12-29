@@ -143,4 +143,4 @@ private:
     unsigned updates_ = 0;
 };
 
-} // namespace starlet::gx
+}

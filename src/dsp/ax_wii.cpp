@@ -507,10 +507,10 @@ private:
                          true};
 };
 
-} // namespace
+}
 
 std::unique_ptr<Microcode> create_ax_wii(Host& host, const Options& options) {
     return std::make_unique<AxWii>(host, options);
 }
 
-} // namespace starlet::dsp
+}

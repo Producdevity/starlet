@@ -94,4 +94,4 @@ struct FloatArray {
     }
 };
 
-} // namespace starlet::gx
+}

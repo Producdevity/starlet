@@ -344,4 +344,4 @@ inline void MemoryMirror::set_version(Range& range, std::uint32_t version) {
     }
 }
 
-} // namespace aurora::starlet_backend
+}

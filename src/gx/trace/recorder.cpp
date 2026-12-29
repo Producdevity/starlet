@@ -242,7 +242,7 @@ void finalize_locked(const char* why) {
     std::fprintf(stderr, "starlet: gx trace: %u frames written to %s (%s)\n", g.frames, g.file_path.c_str(), why);
 }
 
-} // namespace
+}
 
 struct DecoderTap {
     DecoderTap(Decoder* d, MemoryReader& m, CommandSink& s, const Limits& l, EfbLayout e)
@@ -698,4 +698,4 @@ RendererCall::~RendererCall() {
     std::fprintf(stderr, "starlet: gx trace: recording %u frames from boundary %u\n", g.config.frames, g.boundaries);
 }
 
-} // namespace starlet::gx::trace
+}

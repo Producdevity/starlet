@@ -270,7 +270,7 @@ void frame_clear_leftovers() {
         check(has(e.what(), " fog=") && !has(e.what(), "gen="), "only the fog register is named");
     }
 }
-} // namespace
+}
 
 int main() {
     try {

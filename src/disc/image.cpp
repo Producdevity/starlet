@@ -554,4 +554,4 @@ std::vector<std::uint8_t> GameVolume::fst() {
     return bytes;
 }
 
-} // namespace starlet::disc
+}

@@ -113,4 +113,4 @@ struct LatchedNormal {
 unsigned capture_normal(const State&, const Draw&, MemoryReader&, LatchedNormal& latch);
 void decode_normal(const LatchedNormal&, std::array<float, 9>& normal);
 
-} // namespace starlet::gx
+}

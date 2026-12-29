@@ -242,10 +242,10 @@ private:
     RenderThread thread_{[this] { return synthesize(); }};
 };
 
-} // namespace
+}
 
 std::unique_ptr<Microcode> create_jasystem(Host& host, const Options& options) {
     return std::make_unique<Jasystem>(host, options);
 }
 
-} // namespace starlet::dsp
+}

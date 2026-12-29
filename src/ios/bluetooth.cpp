@@ -946,11 +946,11 @@ struct BluetoothService final : Service {
     }
 } bluetooth_service;
 
-} // namespace
+}
 
 void add_bluetooth() {
     bluetooth = Bluetooth{};
     add_service("/dev/usb/oh1/57e/305", &bluetooth_service);
 }
 
-} // namespace starlet::ios
+}

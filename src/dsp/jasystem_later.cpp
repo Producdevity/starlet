@@ -237,7 +237,7 @@ private:
     RenderThread thread_{[this] { return apply_next(); }, true};
 };
 
-} // namespace
+}
 
 std::unique_ptr<Microcode> create_jasystem_later(Host& host, std::uint32_t hash, const Options& options) {
     const auto variant = hash == kPikmin2Hash            ? JaudioDsp::Variant::Pikmin2
@@ -247,4 +247,4 @@ std::unique_ptr<Microcode> create_jasystem_later(Host& host, std::uint32_t hash,
     return std::make_unique<JasystemLater>(host, variant, options);
 }
 
-} // namespace starlet::dsp
+}

@@ -48,7 +48,7 @@ void decode_channel(const std::uint8_t* data, const Channel& channel, unsigned s
         yn1 = value;
     }
 }
-} // namespace
+}
 
 sdk::THPHeader read_header(const std::uint8_t* data, std::size_t size, std::uint64_t file_bytes) {
     const View bytes(data, size);
@@ -160,4 +160,4 @@ unsigned decode_audio(const std::uint8_t* record, std::size_t size, std::int16_t
     }
     return samples;
 }
-} // namespace starlet::thp
+}

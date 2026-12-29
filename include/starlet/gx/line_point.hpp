@@ -24,4 +24,4 @@ LinePointResult expand_lines_points(std::uint8_t primitive, const std::uint8_t* 
                                     std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
                                     std::uint32_t first_index);
 
-} // namespace starlet::gx
+}

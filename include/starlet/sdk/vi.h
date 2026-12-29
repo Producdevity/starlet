@@ -42,7 +42,7 @@ using VIRetraceCallback = void (*)(u32 retraceCount);
 
 struct GXRenderModeObj;
 
-} // namespace starlet::sdk
+}
 
 extern "C" {
 

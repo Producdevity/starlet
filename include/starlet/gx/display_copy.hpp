@@ -32,4 +32,4 @@ public:
     virtual ~DisplayCopyBackend() = default;
     virtual void copy_display(const DisplayCopy&, std::uint8_t* destination, std::size_t capacity) = 0;
 };
-} // namespace starlet::gx
+}

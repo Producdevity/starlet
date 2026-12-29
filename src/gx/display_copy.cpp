@@ -16,7 +16,7 @@ std::array<std::uint8_t, 4> rgb(int y, int u_twice, int v_twice) {
              byte(std::max(0, 1164 * l - 392 * u - 813 * v + 1000) / 2000),
              byte(std::max(0, 1164 * l + 2017 * u + 1000) / 2000), 255}};
 }
-} // namespace
+}
 std::size_t display_copy_bytes(const DisplayCopy& p) {
     const int efb_width = EfbLayout::width, efb_height = p.efb.height;
     if (!p.efb.valid() || p.x < 0 || p.y < 0 || p.width <= 0 || p.height <= 0 || p.x > efb_width || p.y > efb_height ||
@@ -100,4 +100,4 @@ std::vector<std::uint8_t> decode_framebuffer_reference(const FramebufferView& f)
         }
     return result;
 }
-} // namespace starlet::gx
+}

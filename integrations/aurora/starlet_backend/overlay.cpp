@@ -150,7 +150,7 @@ bool start() {
     Log.info("overlay: sbc-port-overlay {}", spo_version());
     return true;
 }
-} // namespace
+}
 
 void frame(int width, int height) {
     std::lock_guard lock(g_lock);
@@ -247,12 +247,12 @@ void shutdown() {
     }
     spo_shutdown();
 }
-} // namespace aurora::starlet_backend::overlay
+}
 #else
 namespace aurora::starlet_backend::overlay {
 void frame(int, int) {}
 bool event(SDL_Event&) { return false; }
 void shutdown() {}
 bool add_option(const aurora_starlet_option&) { return false; }
-} // namespace aurora::starlet_backend::overlay
+}
 #endif

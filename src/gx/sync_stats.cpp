@@ -68,7 +68,7 @@ void report(State& s, long long now) {
     s.counters.clear();
     s.last = now;
 }
-} // namespace
+}
 
 bool enabled() { return st().on; }
 
@@ -155,4 +155,4 @@ void state(const std::string& text) {
     s.states[Text(text.data(), std::min(text.find('='), text.size()))] = text.c_str();
 }
 
-} // namespace starlet::gx::sync_stats
+}

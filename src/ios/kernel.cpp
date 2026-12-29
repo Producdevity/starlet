@@ -84,7 +84,7 @@ Result dispatch(Request& r) {
     }
 }
 
-} // namespace
+}
 
 void add_service(const std::string& path, Service* s) { services[path] = s; }
 void set_file_service(Service* s) { files = s; }
@@ -225,4 +225,4 @@ void stop() noexcept {
     ++generation;
 }
 
-} // namespace starlet::ios
+}

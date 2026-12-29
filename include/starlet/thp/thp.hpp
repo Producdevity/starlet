@@ -53,4 +53,4 @@ std::array<std::uint32_t, 16> read_frame_sizes(const std::uint8_t* frame, std::s
 unsigned decode_audio(const std::uint8_t* record, std::size_t size, std::int16_t* output, std::size_t output_samples,
                       unsigned max_samples, bool planar = false);
 
-} // namespace starlet::thp
+}

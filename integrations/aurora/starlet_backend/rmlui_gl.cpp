@@ -980,7 +980,7 @@ void release(Frame& frame) {
     frame.dead_geometry.clear();
     frame.dead_textures.clear();
 }
-} // namespace
+}
 
 void prepare(Frame& frame) {
     if ((frame.layered || !frame.prelude.empty()) && program(kPassthroughProgram) == nullptr) {
@@ -1052,5 +1052,5 @@ void shutdown_gl() {
     gl = {};
 }
 
-} // namespace aurora::starlet_backend::rmlui
+}
 #endif

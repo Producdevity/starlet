@@ -76,4 +76,4 @@ const ProgramWork& program_work();
 // The cached binary, or compiled, linked and stored. Throws on compile or link errors.
 unsigned link_program(const std::string& vertex, const std::string& fragment, GlesProgramCache&);
 
-} // namespace starlet::gx
+}

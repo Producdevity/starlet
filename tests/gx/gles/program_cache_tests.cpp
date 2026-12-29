@@ -25,7 +25,7 @@ extern std::vector<unsigned char> program_binary, loaded_binary;
 extern unsigned retrievable_hints;
 extern std::chrono::milliseconds link_time;
 extern const char* renderer_name;
-} // namespace fake
+}
 using starlet::gx::GlesProgramCache;
 namespace {
 void check(bool value, const char* message) {
@@ -411,7 +411,7 @@ void lists_requested_programs_once_built(const std::string& directory) {
     fake::links = GL_FALSE;
     check(!request(1) && read_program_list(own).size() == 1, "a program the driver rejects is not");
 }
-} // namespace
+}
 
 int main() {
     if (!dlopen(STARLET_FAKE_EGL, RTLD_NOW)) {

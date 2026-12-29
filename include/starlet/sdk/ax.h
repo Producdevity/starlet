@@ -246,7 +246,7 @@ constexpr u32 AX_SYNC_FLAG_COPYSTATE = 1u << 2;
 constexpr u32 AX_SYNC_FLAG_COPYMXRCTRL = 1u << 1;
 constexpr u32 AX_SYNC_FLAG_COPYSELECT = 1u << 0;
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {

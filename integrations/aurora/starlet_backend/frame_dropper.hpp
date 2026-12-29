@@ -66,4 +66,4 @@ private:
     std::uint64_t lost_copies_ = 0;
 };
 
-} // namespace aurora::starlet_backend
+}

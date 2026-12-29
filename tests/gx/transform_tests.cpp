@@ -834,7 +834,7 @@ void fixtures(const std::string& directory) {
         write_fixture(directory, "color_texgen", f, input);
     }
 }
-} // namespace
+}
 void clip_disabled_domain() {
     TransformPipeline pipeline;
     pipeline.clipping_disabled = true;

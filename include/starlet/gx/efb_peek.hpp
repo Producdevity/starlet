@@ -34,4 +34,4 @@ public:
     virtual void retain_snapshot(int) {}
     virtual void release_snapshots() {}
 };
-} // namespace starlet::gx
+}

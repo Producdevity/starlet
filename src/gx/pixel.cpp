@@ -237,4 +237,4 @@ std::string pixel_stage_glsl(const PixelPlan& p) {
     return g + "    return c;\n}\n";
 }
 
-} // namespace starlet::gx
+}

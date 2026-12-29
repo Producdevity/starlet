@@ -434,4 +434,4 @@ std::vector<Extracted> install_discs(const std::vector<DiscImage*>& images, cons
     return results;
 }
 
-} // namespace starlet::disc
+}

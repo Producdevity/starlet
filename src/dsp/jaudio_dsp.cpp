@@ -173,7 +173,7 @@ inline s16 mid_sat(s64 acc) {
 // Rounds to the high part, ties to even.
 inline s64 round_mid(s64 p) { return (p + ((p & 0x10000) ? 0x8000 : 0x7FFF)) & ~static_cast<s64>(0xFFFF); }
 
-} // namespace
+}
 
 JaudioDsp::JaudioDsp(Host& host, Variant variant, const Options& options)
     : host_(host), variant_(variant), verbosity_(options.verbosity), skip_voices_(options.skip_voices),
@@ -1594,4 +1594,4 @@ void JaudioDsp::mix_positional() {
     }
 }
 
-} // namespace starlet::dsp
+}

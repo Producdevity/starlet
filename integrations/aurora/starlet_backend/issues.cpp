@@ -59,7 +59,7 @@ void dump(const starlet::gx::State& state) {
         Log.warn("[starlet-issue]   xf {:04x}:{}", row, words);
     }
 }
-} // namespace
+}
 
 Occurrence note(std::string_view kind) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -104,4 +104,4 @@ void write(std::string_view kind, Occurrence when, const starlet::gx::State* sta
 
 void set_frame(std::uint64_t frame) { current_frame.store(frame, std::memory_order_relaxed); }
 
-} // namespace aurora::starlet_backend::issues
+}

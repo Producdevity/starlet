@@ -45,4 +45,4 @@ inline std::array<float, kWeights> weights(float sigma) {
     return w;
 }
 
-} // namespace aurora::starlet_backend::ui_blur
+}

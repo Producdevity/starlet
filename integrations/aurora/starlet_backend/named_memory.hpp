@@ -124,4 +124,4 @@ inline bool registers_only(const std::uint8_t* data, std::size_t size) {
     return true;
 }
 
-} // namespace aurora::starlet_backend
+}

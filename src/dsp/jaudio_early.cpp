@@ -117,10 +117,10 @@ private:
     }};
 };
 
-} // namespace
+}
 
 std::unique_ptr<Microcode> create_jaudio_early(Host& host, std::uint32_t hash, const Options& options) {
     return std::make_unique<JaudioEarly>(host, hash == kAnimalCrossingHash, options);
 }
 
-} // namespace starlet::dsp
+}

@@ -23,4 +23,4 @@ public:
     virtual void clear_efb(const EfbClear&) = 0;
 };
 
-} // namespace starlet::gx
+}

@@ -67,4 +67,4 @@ inline constexpr unsigned depth_glsl_version = 1;
 // and the resulting code. controls: z_mode and pixel_control, without bit 6 (early Z) under a Z texture.
 std::string_view depth_glsl();
 
-} // namespace starlet::gx
+}

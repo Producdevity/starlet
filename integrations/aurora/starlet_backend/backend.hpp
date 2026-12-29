@@ -7,7 +7,7 @@ union SDL_Event;
 namespace Rml {
 class Context;
 class RenderInterface;
-} // namespace Rml
+}
 
 // Draws Aurora's GX commands with Starlet's OpenGL ES renderer when AURORA_RENDERER=starlet is set. On upstream trees
 // the bridge owns the GL context and presents. In the GLES fork Aurora's render worker owns it and calls present().
@@ -63,7 +63,7 @@ void note_pointer_write();
 // reading its bytes.
 void note_display_list(const void* data, std::size_t size);
 
-} // namespace aurora::starlet_backend
+}
 
 extern "C" {
 // For the game's DCStoreRange and DCFlushRange stubs.

@@ -301,4 +301,4 @@ std::array<std::array<float, 4>, fog_columns> fog_range_columns(const GlesRaster
     return columns;
 }
 
-} // namespace starlet::gx
+}

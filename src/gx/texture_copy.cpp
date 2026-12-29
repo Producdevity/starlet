@@ -302,4 +302,4 @@ void store_texture_copy(const TextureCopy& p, ByteView decoded, std::uint8_t* de
             }
         }
 }
-} // namespace starlet::gx
+}

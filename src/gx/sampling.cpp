@@ -31,4 +31,4 @@ vec4 gxSampleMip(highp sampler2D image, vec2 uv, vec4 controls) {
 }
 )";
 }
-} // namespace starlet::gx
+}

@@ -6,7 +6,7 @@
 namespace aurora::starlet_backend::rmlui {
 struct Geometry {};
 struct Texture {};
-} // namespace aurora::starlet_backend::rmlui
+}
 
 using namespace aurora::starlet_backend::rmlui;
 namespace {
@@ -413,7 +413,7 @@ void saving_needs_a_layer() {
     recording.set_scissor({0, 0, 0, 10});
     check(!recording.saveable_region(), "an empty scissor saves nothing");
 }
-} // namespace
+}
 
 int main() {
     try {

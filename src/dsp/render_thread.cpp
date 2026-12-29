@@ -29,7 +29,7 @@ template <class Ready> bool spin(Ready ready, std::chrono::microseconds budget) 
     }
 }
 
-} // namespace
+}
 
 std::uint64_t thread_cpu_ns() {
     timespec t{};
@@ -108,4 +108,4 @@ void RenderThread::work() {
     }
 }
 
-} // namespace starlet::dsp
+}

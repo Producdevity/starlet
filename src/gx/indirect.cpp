@@ -118,4 +118,4 @@ ivec2 gxIndirectOffset(ivec4 sampleValue, ivec4 rowS, ivec4 rowT, ivec3 bias) {
 }
 )";
 }
-} // namespace starlet::gx
+}

@@ -24,4 +24,4 @@ __attribute__((format(printf, 2, 3)))
 #endif
 void logf(Host&, const char* format, ...);
 
-} // namespace starlet::dsp
+}

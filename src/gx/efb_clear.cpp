@@ -93,4 +93,4 @@ EfbClear plan_copy_clear(const State& state, RasterRect rectangle) {
     c.tile.fill(color);
     return c;
 }
-} // namespace starlet::gx
+}

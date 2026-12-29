@@ -56,7 +56,7 @@ template <class H> struct StmService final : Service {
 StmService<EventHook> eventhook_service;
 StmService<Immediate> immediate_service;
 
-} // namespace
+}
 
 void add_stm() {
     hook.reset();
@@ -64,4 +64,4 @@ void add_stm() {
     add_service("/dev/stm/immediate", &immediate_service);
 }
 
-} // namespace starlet::ios
+}

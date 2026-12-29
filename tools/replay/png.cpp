@@ -17,7 +17,7 @@ void chunk(std::vector<std::uint8_t>& out, const char* type, const std::vector<s
     out.insert(out.end(), data.begin(), data.end());
     be32(out, std::uint32_t(crc32(0, out.data() + start, uInt(out.size() - start))));
 }
-} // namespace
+}
 
 bool write_png(const std::string& path, const Image& image) {
     std::vector<std::uint8_t> raw;

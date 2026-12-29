@@ -48,4 +48,4 @@ inline bool indirect_coordinates(const IndirectSnapshot& snapshot) {
 // base is an ivec2 expression in S17.7.
 std::string indirect_wrap_glsl(const IndirectStage&, const std::string& base);
 
-} // namespace starlet::gx
+}

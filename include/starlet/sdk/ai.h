@@ -12,7 +12,7 @@ constexpr u32 AI_STREAM_START = 1;
 constexpr u32 AI_SAMPLERATE_32KHZ = 0;
 constexpr u32 AI_SAMPLERATE_48KHZ = 1;
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {

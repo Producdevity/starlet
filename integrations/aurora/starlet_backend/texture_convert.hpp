@@ -20,4 +20,4 @@ void tile_rgba8(const std::uint8_t* source, std::uint32_t width, std::uint32_t h
 std::size_t cmpr_tiled_size(std::uint32_t width, std::uint32_t height);
 void tile_bc1_as_cmpr(const std::uint8_t* source, std::uint32_t width, std::uint32_t height, std::uint8_t* tiles);
 
-} // namespace aurora::starlet_backend
+}

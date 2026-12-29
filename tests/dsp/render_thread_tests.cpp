@@ -71,7 +71,7 @@ void destruction() {
     unused.drain();
 }
 
-} // namespace
+}
 
 int main() {
     ring(true);

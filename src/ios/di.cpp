@@ -150,8 +150,8 @@ struct DriveService final : Service {
 };
 DriveService drive_service;
 
-} // namespace
+}
 
 void add_di() { add_service("/dev/di", &drive_service); }
 
-} // namespace starlet::ios
+}

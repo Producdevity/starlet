@@ -74,4 +74,4 @@ void TraceAccess::load(Decoder& decoder, trace::Reader& r) {
     for (auto& layout : decoder.layouts_) layout.revision = ~std::uint64_t{0};
 }
 
-} // namespace starlet::gx
+}

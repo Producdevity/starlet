@@ -317,7 +317,7 @@ std::string alpha_comparison_expression(TevCompare op, unsigned index) {
     const char* operators[] = {"", "<", "==", "<=", ">", "!=", ">=", ""};
     return "(alpha " + std::string(operators[code(op)]) + " uGxTevAlphaRef[" + std::to_string(index) + "])";
 }
-} // namespace
+}
 
 TevInputUse tev_input_use(const TevStage& stage) {
     const bool texture = uses_texture(stage);
@@ -547,4 +547,4 @@ TevShader generate_tev_shader(const TevPipeline& pipeline, TevArithmeticModel mo
                       "    if (!gxTevAlphaPass(color.a)) discard;\n    gxFragmentColor = vec4(color) / 255.0;\n}\n";
     return result;
 }
-} // namespace starlet::gx
+}

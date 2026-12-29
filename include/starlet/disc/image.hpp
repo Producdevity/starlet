@@ -113,4 +113,4 @@ private:
     std::size_t partition_ = 0;
 };
 
-} // namespace starlet::disc
+}

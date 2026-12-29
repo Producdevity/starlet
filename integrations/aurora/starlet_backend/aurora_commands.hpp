@@ -25,7 +25,7 @@ inline std::uint64_t be64(const std::uint8_t* p) { return std::uint64_t{be32(p)}
 inline const void* host_pointer(std::uint64_t value) {
     return reinterpret_cast<const void*>(static_cast<std::uintptr_t>(value));
 }
-} // namespace aurora::starlet_backend
+}
 
 namespace aurora::starlet_backend::commands {
 
@@ -167,4 +167,4 @@ constexpr bool unique_ids() {
 }
 static_assert(unique_ids());
 
-} // namespace aurora::starlet_backend::commands
+}

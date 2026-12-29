@@ -25,4 +25,4 @@ public:
     virtual void end_bloom(const EfbBloom&) = 0;
 };
 
-} // namespace starlet::gx
+}

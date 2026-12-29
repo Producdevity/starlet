@@ -4153,7 +4153,7 @@ std::uint32_t packed_depth(const std::uint8_t* p) {
     return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
 }
 std::uint32_t argb(const std::uint8_t* p) { return (std::uint32_t(p[3]) << 24) | packed_depth(p); }
-} // namespace
+}
 bool GlesRenderer::peek_depth_snapshot(int index, int x, int y, std::uint32_t& value) const {
     const auto& g = *impl_;
     if (x >= 0 && x < g.efb_width && y >= g.efb_height && y < EfbLayout::rows && g.snapshot_ready(index)) {
@@ -4684,4 +4684,4 @@ GlesStats GlesRenderer::stats() const {
     return result;
 }
 
-} // namespace starlet::gx
+}

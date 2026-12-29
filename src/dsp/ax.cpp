@@ -861,11 +861,11 @@ template <bool Early> void Ax<Early>::unsupported(const char* format, ...) {
     logf(host_, "DSP: AX %s not modelled", line);
 }
 
-} // namespace
+}
 
 std::unique_ptr<Microcode> create_ax(Host& host, std::uint32_t hash, const Options& options) {
     if (hash == kAxEarlyHash) return std::make_unique<Ax<true>>(host, options);
     return std::make_unique<Ax<false>>(host, options);
 }
 
-} // namespace starlet::dsp
+}

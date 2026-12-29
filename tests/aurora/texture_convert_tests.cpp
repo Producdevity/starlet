@@ -132,7 +132,7 @@ void bc1(unsigned width, unsigned height) {
         }
     }
 }
-} // namespace
+}
 
 int main() {
     try {

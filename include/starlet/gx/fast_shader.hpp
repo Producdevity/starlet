@@ -36,4 +36,4 @@ std::optional<unsigned> alpha_test_minimum(const TevPipeline&, const std::array<
 // Whether no texture or raster color lets a fragment pass such an alpha test.
 bool alpha_test_always_fails(const TevPipeline&, const TevUniforms&);
 
-} // namespace starlet::gx
+}

@@ -47,5 +47,5 @@ inline void volume_arm(std::uint16_t* samples, std::uint16_t* scratch, std::uint
     }
 }
 
-} // namespace starlet::dsp::ax_detail
+}
 #endif

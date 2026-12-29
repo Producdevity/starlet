@@ -147,4 +147,4 @@ inline GLuint link_shaders(std::initializer_list<ShaderSource> sources,
     return program;
 }
 
-} // namespace starlet::gx::gl
+}

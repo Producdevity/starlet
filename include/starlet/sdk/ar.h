@@ -23,4 +23,4 @@ constexpr u32 ARAM_DIR_ARAM_TO_MRAM = 1;
 constexpr u32 ARQ_TYPE_MRAM_TO_ARAM = ARAM_DIR_MRAM_TO_ARAM;
 constexpr u32 AR_ARAM_USR_BASE_ADDR = 0x4000;
 
-} // namespace starlet::sdk
+}

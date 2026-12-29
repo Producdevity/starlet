@@ -376,7 +376,7 @@ Recorder& recorder() {
     static auto* instance = new Recorder(effects());
     return *instance;
 }
-} // namespace
+}
 
 bool effects() {
     static const bool on = [] {
@@ -396,12 +396,12 @@ void rmlui_record(Rml::Context& context, int x, int y, int width, int height) {
     recorder().record(context, x, y, width, height);
 }
 
-} // namespace aurora::starlet_backend::rmlui
+}
 
 namespace aurora::starlet_backend {
 Rml::RenderInterface* rmlui_interface() { return rmlui::rmlui_interface(); }
 void rmlui_record(Rml::Context& context, int x, int y, int width, int height) {
     rmlui::rmlui_record(context, x, y, width, height);
 }
-} // namespace aurora::starlet_backend
+}
 #endif

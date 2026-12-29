@@ -716,7 +716,7 @@ std::optional<MainReport> main_report(Backend& b) {
 #endif
     return report;
 }
-} // namespace
+}
 
 bool enabled() noexcept {
     static const bool on = [] {
@@ -1164,7 +1164,7 @@ void note_display_list(const void* data, std::size_t size) {
     gx::fifo::write_u64(b->memory.stamp(data, size));
 }
 
-} // namespace aurora::starlet_backend
+}
 
 extern "C" void aurora_starlet_note_write(const void* pointer, unsigned size) {
     aurora::starlet_backend::note_write(pointer, size);

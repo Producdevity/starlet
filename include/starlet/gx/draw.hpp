@@ -79,4 +79,4 @@ std::string gles_fragment_source(const TevPipeline&, const std::string& tev_func
                                  std::uint8_t maps, std::uint8_t mip_maps, const PixelPlan* rgba6, bool needs_fetch,
                                  FramebufferFetch, bool early_depth, int efb_height, const ZTextureProgram& = {});
 
-} // namespace starlet::gx
+}

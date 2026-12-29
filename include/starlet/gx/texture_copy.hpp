@@ -66,4 +66,4 @@ public:
     // The range was unregistered.
     virtual void release_resident(std::uint32_t, std::size_t) {}
 };
-} // namespace starlet::gx
+}

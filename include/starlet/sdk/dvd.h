@@ -65,7 +65,7 @@ constexpr s32 DVD_STATE_CANCELED = 10;
 constexpr u32 DVD_COMMAND_READ = 1;
 constexpr u32 DVD_COMMAND_CHANGE_DISK = 3;
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {

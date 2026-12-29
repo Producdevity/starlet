@@ -454,7 +454,7 @@ void ensure_file(const std::string& nand, const std::vector<std::uint8_t>& conte
     }
 }
 
-} // namespace
+}
 
 void add_fs(const std::string& nand) {
     root = nand;
@@ -474,4 +474,4 @@ void add_fs(const std::string& nand) {
     set_file_service(&file_service);
 }
 
-} // namespace starlet::ios
+}

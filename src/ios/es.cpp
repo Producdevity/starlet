@@ -111,8 +111,8 @@ struct EsService final : Service {
 };
 EsService es_service;
 
-} // namespace
+}
 
 void add_es() { add_service("/dev/es", &es_service); }
 
-} // namespace starlet::ios
+}

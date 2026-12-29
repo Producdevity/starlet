@@ -101,7 +101,7 @@ struct Ev {
 
 bool cpu_event(Event e) { return e == Event::MailIn || e == Event::Control || e == Event::Aram; }
 
-} // namespace
+}
 
 namespace DSP::Host {
 u8 ReadHostMemory(u32 addr) { return aram[addr & (kAramSize - 1)]; }
@@ -154,7 +154,7 @@ void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size) {
     std::printf("LLE: microcode loaded, %zu bytes, hash %08x\n", size, fnv(ptr, u32(size)));
     dsp.DSPState().GetAnalyzer().Analyze(dsp.DSPState());
 }
-} // namespace DSP::Host
+}
 
 namespace {
 
@@ -210,7 +210,7 @@ std::vector<Ev> parse(Reader& r) {
     return out;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     if (argc < 3) {

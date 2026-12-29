@@ -200,4 +200,4 @@ private:
     std::function<void()> drain_;
 };
 
-} // namespace starlet::dsp
+}

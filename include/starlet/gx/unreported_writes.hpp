@@ -75,4 +75,4 @@ private:
     std::map<Key, std::uint64_t> ranges_;
 };
 
-} // namespace starlet::gx
+}

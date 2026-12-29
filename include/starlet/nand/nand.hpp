@@ -18,4 +18,4 @@ void start(const char* directory, const Hooks& hooks = {});
 // Runs the queued requests first. Call it with no other thread inside a NAND call, never from a callback.
 void stop() noexcept;
 
-} // namespace starlet::nand
+}

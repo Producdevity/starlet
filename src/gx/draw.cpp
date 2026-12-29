@@ -566,4 +566,4 @@ std::string gles_fragment_source(const TevPipeline& tev_pipeline, const std::str
     return fragment.str();
 }
 
-} // namespace starlet::gx
+}

@@ -514,4 +514,4 @@ starlet::gx::MemoryArrayView HostMemory::find_array_view(std::uint32_t address, 
     return view;
 }
 
-} // namespace aurora::starlet_backend
+}

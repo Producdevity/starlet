@@ -16,4 +16,4 @@ inline std::int16_t signed11(std::uint32_t value) {
     return static_cast<std::int16_t>(static_cast<int>(value & 1023) - static_cast<int>(value & 1024));
 }
 
-} // namespace starlet::gx
+}

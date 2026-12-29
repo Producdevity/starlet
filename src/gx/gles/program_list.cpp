@@ -18,7 +18,7 @@ std::uint64_t key(const std::vector<std::uint32_t>& words) {
     }
     return h;
 }
-} // namespace
+}
 
 std::vector<std::vector<std::uint32_t>> read_program_list(const std::string& path, bool* complete) {
     std::vector<std::vector<std::uint32_t>> lists;
@@ -102,4 +102,4 @@ void ProgramList::record(const std::vector<std::uint32_t>& words) {
     std::fflush(file_);
 }
 
-} // namespace starlet::gx
+}

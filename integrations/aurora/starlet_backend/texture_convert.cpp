@@ -6,7 +6,7 @@
 namespace aurora::starlet_backend {
 namespace {
 std::uint32_t blocks(std::uint32_t texels, std::uint32_t tile) { return (texels + tile - 1) / tile; }
-} // namespace
+}
 
 std::size_t i8_tiled_size(std::uint32_t width, std::uint32_t height) {
     return std::size_t{blocks(width, 8)} * blocks(height, 4) * 32;
@@ -74,4 +74,4 @@ void tile_bc1_as_cmpr(const std::uint8_t* source, std::uint32_t width, std::uint
     }
 }
 
-} // namespace aurora::starlet_backend
+}

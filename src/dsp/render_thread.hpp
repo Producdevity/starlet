@@ -50,4 +50,4 @@ private:
     std::thread worker_;
 };
 
-} // namespace starlet::dsp
+}

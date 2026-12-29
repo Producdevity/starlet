@@ -225,4 +225,4 @@ private:
     Counts counts_;
 };
 
-} // namespace starlet::gx
+}

@@ -89,4 +89,4 @@ LinePointResult expand_lines_points(std::uint8_t primitive, const std::uint8_t* 
     return result;
 }
 
-} // namespace starlet::gx
+}

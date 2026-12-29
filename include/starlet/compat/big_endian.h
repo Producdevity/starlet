@@ -37,7 +37,7 @@ template <typename T> constexpr T swap_bytes(T value) {
 template <typename T> constexpr T from_big_endian(T stored) { return swap_bytes(stored); }
 template <typename T> constexpr T to_big_endian(T value) { return swap_bytes(value); }
 
-} // namespace starlet_compat
+}
 
 template <typename T> struct BE {
     static_assert(std::is_arithmetic<T>::value || std::is_enum<T>::value, "BE<T> holds numbers");

@@ -610,7 +610,7 @@ private:
     std::string error_;
 };
 
-} // namespace
+}
 
 int check_shaders(const std::vector<std::string>& lists) {
     try {

@@ -15,4 +15,4 @@ void shutdown();
 // Any thread; see aurora_starlet_overlay_option.
 bool add_option(const struct ::aurora_starlet_option& option);
 
-} // namespace aurora::starlet_backend::overlay
+}

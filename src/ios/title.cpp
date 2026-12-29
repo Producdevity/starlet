@@ -8,7 +8,7 @@ namespace {
 constexpr std::uint64_t kPartitionTable = 0x40000;
 constexpr std::uint32_t kDataPartition = 0;
 
-} // namespace
+}
 
 std::uint32_t Title::ios() const { return tmd.size() >= 0x18C ? be32(&tmd[0x188]) : 0; }
 
@@ -41,4 +41,4 @@ Title read_title(disc::DiscImage& image) {
     throw disc::DiscError("the disc has no DATA partition");
 }
 
-} // namespace starlet::ios
+}

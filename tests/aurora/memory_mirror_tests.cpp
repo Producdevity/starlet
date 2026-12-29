@@ -379,7 +379,7 @@ void the_decoder_overlaps_the_next_comparison() {
     decoder.join();
     check(!failed, "each frame reads its own bytes");
 }
-} // namespace
+}
 
 int main() {
     try {

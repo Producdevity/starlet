@@ -57,7 +57,7 @@ void animal_crossing_hand() {
     const auto& s = p.plan.scissor;
     check(s.x == 161 && s.y == 207 && s.width == 64 && s.height == 64, "scissor clipped to the hand");
 }
-} // namespace
+}
 
 int main() {
     try {

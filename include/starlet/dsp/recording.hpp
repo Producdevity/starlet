@@ -77,4 +77,4 @@ private:
     std::vector<Touch> touched_;
 };
 
-} // namespace starlet::dsp
+}

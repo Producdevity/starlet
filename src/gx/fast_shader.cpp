@@ -396,4 +396,4 @@ std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot&
     return f.str();
 }
 
-} // namespace starlet::gx
+}

@@ -545,7 +545,7 @@ void wii_compressor() {
     check(host.lines.empty(), "ax wii compressor: logs nothing");
 }
 
-} // namespace
+}
 
 int main() {
     coefficients();

@@ -161,4 +161,4 @@ void main() {
 )";
 static_assert(ui_blur::kSize == 7 && ui_blur::kWeights == 4, "kBlur and kBlurVertex hard-code the blur size");
 
-} // namespace aurora::starlet_backend::rmlui
+}

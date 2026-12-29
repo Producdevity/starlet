@@ -18,4 +18,4 @@ public:
     virtual void fill_by_alpha(const EfbAlphaFill&) = 0;
 };
 
-} // namespace starlet::gx
+}

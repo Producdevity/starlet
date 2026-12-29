@@ -39,4 +39,4 @@ private:
 // A name that is valid on FAT, exFAT and APFS and maps back uniquely: other bytes become %XX.
 std::string host_name(std::string_view fst_name);
 
-} // namespace starlet::disc
+}

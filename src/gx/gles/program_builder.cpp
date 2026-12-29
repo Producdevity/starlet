@@ -29,7 +29,7 @@ constexpr EGLint egl_config_id = 0x3028, egl_surface_type = 0x3033, egl_pbuffer_
                  egl_renderable_type = 0x3040, egl_opengl_es3_bit = 0x0040, egl_none = 0x3038, egl_extensions = 0x3055,
                  egl_height = 0x3056, egl_width = 0x3057, egl_context_major_version = 0x3098,
                  egl_context_minor_version = 0x30fb;
-} // namespace
+}
 
 struct GlesProgramBuilder::Context {
     EGLDisplay (*current_display)() = nullptr;
@@ -105,7 +105,7 @@ void lower_priority() {
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
 #endif
 }
-} // namespace
+}
 
 GlesProgramBuilder::GlesProgramBuilder(GlesProgramCache& cache, std::vector<std::string> lists, FramebufferFetch fetch,
                                        unsigned workers, GlesProgramBuilderPolicy policy, GlesInternalPrograms internal,
@@ -387,4 +387,4 @@ void GlesProgramBuilder::work(unsigned index) {
     if (current) c.make_current(c.display, nullptr, nullptr, nullptr);
 }
 
-} // namespace starlet::gx
+}

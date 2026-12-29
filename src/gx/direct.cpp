@@ -278,7 +278,7 @@ auto fields(const DirectProgram& p) {
                     p.batched_options, p.vertex_materials, p.instanced, p.affine, p.biased_maps, p.fog, p.z_texture.op,
                     p.z_texture.type, p.z_texture.depth, p.indirect.lookup_mask, p.vertex, p.fragment);
 }
-} // namespace
+}
 
 bool same_direct_program(const DirectProgram& a, const DirectProgram& b) {
     return fields(a) == fields(b) && fields(a.transform) == fields(b.transform) &&
@@ -493,4 +493,4 @@ bool batched_zero_alpha_exact(const DirectProgram& program, const DirectRasterSt
            !(r.depth_test && r.depth_write) && !s.alpha_write;
 }
 
-} // namespace starlet::gx
+}

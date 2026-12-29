@@ -182,4 +182,4 @@ private:
     std::vector<std::shared_ptr<Texture>> dead_textures_;
 };
 
-} // namespace aurora::starlet_backend::rmlui
+}

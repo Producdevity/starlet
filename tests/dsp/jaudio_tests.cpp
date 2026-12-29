@@ -315,7 +315,7 @@ void dma_kinds() {
     check(ok, "jasystem: DMAs name voice blocks, tables, effects, samples and outputs");
 }
 
-} // namespace
+}
 
 int main() {
     selection();

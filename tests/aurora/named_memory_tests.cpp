@@ -153,7 +153,7 @@ void register_writes_are_told_from_the_rest() {
     check(!with([](List& l) { l.be(0x90, 1).be(0, 2); }), "a draw");
     check(!with([](List& l) { l.be(0x40, 1).be(0, 8); }), "a display list");
 }
-} // namespace
+}
 
 int main() {
     try {

@@ -10,7 +10,7 @@ namespace {
 
 enum : std::uint8_t { byte_unknown, byte_in_replay, byte_touched_in_step };
 
-} // namespace
+}
 
 Recorder::Recorder(std::uint32_t main_size) : mask_(main_size) {}
 
@@ -150,4 +150,4 @@ void Recorder::aram_write(std::uint32_t address, const std::uint8_t* data, std::
     block(Event::Aram, address, data, size);
 }
 
-} // namespace starlet::dsp
+}

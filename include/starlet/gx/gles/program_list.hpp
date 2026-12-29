@@ -38,4 +38,4 @@ private:
     std::unordered_set<std::uint64_t> known_;
 };
 
-} // namespace starlet::gx
+}

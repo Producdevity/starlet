@@ -460,4 +460,4 @@ TextureResult capture_texture(const State& state, std::uint8_t map, MemoryReader
     }
     return {TextureError::none, {}, std::move(out)};
 }
-} // namespace starlet::gx
+}

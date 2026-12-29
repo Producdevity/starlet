@@ -162,7 +162,7 @@ private:
     View data_;
     std::size_t at_ = 0;
 };
-} // namespace
+}
 
 struct VideoDecoder::Impl {
     std::array<std::array<float, 64>, 4> quantization{};
@@ -392,4 +392,4 @@ bool frame_size(const std::uint8_t* frame, std::size_t size, unsigned& width, un
     }
     return false;
 }
-} // namespace starlet::thp
+}

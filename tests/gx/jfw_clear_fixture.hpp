@@ -72,4 +72,4 @@ inline void jfw_clear_efb(Fixture& f, std::array<std::uint8_t, 4> color, bool al
                                              std::uint8_t(c[1]), std::uint8_t(c[2]), std::uint8_t(c[3])});
     }
 }
-} // namespace starlet::gx::test
+}

@@ -80,4 +80,4 @@ std::vector<std::string> find_disc_images(const std::string& directory, unsigned
 std::string prepared_marker(const Game&, const SupportedDisc&);
 bool is_prepared(const std::string& port, const Game&);
 
-} // namespace starlet::disc
+}

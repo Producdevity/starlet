@@ -85,4 +85,4 @@ std::uint32_t microcode_hash(const std::uint8_t* iram, std::uint32_t size);
 // nullptr for a microcode without a model. The host outlives the model.
 std::unique_ptr<Microcode> create_microcode(std::uint32_t hash, Host&, const Options& = {});
 
-} // namespace starlet::dsp
+}

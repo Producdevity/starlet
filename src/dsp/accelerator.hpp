@@ -110,4 +110,4 @@ template <class Memory> struct Accelerator {
     }
 };
 
-} // namespace starlet::dsp
+}

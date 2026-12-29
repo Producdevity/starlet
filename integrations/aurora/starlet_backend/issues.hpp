@@ -23,4 +23,4 @@ inline void report(std::string_view kind, const starlet::gx::State* state = null
 }
 void set_frame(std::uint64_t frame);
 
-} // namespace aurora::starlet_backend::issues
+}

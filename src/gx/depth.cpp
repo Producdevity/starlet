@@ -87,4 +87,4 @@ uvec3 gx_depth(uint incoming, uint stored, bool alpha, uvec2 controls) {
 }
 )GLSL";
 }
-} // namespace starlet::gx
+}

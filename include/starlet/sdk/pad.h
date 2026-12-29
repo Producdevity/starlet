@@ -26,7 +26,7 @@ constexpr u32 PAD_MOTOR_STOP_HARD = 2;
 constexpr s8 PAD_ERR_NONE = 0;
 constexpr s8 PAD_ERR_NO_CONTROLLER = -1;
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {

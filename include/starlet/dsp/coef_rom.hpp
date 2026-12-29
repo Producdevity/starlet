@@ -9,4 +9,4 @@ namespace starlet::dsp {
 constexpr std::uint32_t kCoefRomWords = 0x800;
 const std::int16_t* coef_rom();
 
-} // namespace starlet::dsp
+}

@@ -99,7 +99,7 @@ static_assert(offsetof(GXRenderModeObj, fbWidth) == 0x04 && offsetof(GXRenderMod
                   offsetof(GXRenderModeObj, xFBmode) == 0x14 && offsetof(GXRenderModeObj, vfilter) == 0x32,
               "the SDK's render mode");
 
-} // namespace starlet::sdk
+}
 
 extern "C" {
 

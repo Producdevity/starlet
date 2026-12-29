@@ -9,7 +9,7 @@ int failures = 0;
 void equal(std::uint32_t actual, std::uint32_t expected, const char* what) {
     if (actual != expected) std::printf("FAIL %s: %08x, expected %08x\n", what, actual, expected), ++failures;
 }
-} // namespace
+}
 
 int main() {
     volatile float negative = -0.25f, positive = 0.25f;

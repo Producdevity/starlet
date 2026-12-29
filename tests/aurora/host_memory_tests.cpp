@@ -263,7 +263,7 @@ void a_texture_where_a_copy_was_destroyed_reads_the_memory() {
         f.arena[0] = 0;
     }
 }
-} // namespace
+}
 
 int main() {
     try {

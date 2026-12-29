@@ -135,4 +135,4 @@ std::optional<std::uint32_t> FileTable::resolve(std::string_view text, std::uint
     return cwd;
 }
 
-} // namespace starlet::disc
+}

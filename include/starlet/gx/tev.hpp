@@ -172,4 +172,4 @@ struct TevShader {
 };
 TevShader generate_tev_shader(const TevPipeline&, TevArithmeticModel, bool include_source = true);
 
-} // namespace starlet::gx
+}

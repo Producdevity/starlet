@@ -44,7 +44,7 @@ struct THPAudioInfo {
     u32 sndNumTracks;
 };
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {
@@ -54,6 +54,5 @@ starlet::sdk::BOOL THPInit();
 starlet::sdk::s32 THPVideoDecode(void* file, void* tileY, void* tileU, void* tileV, void* work);
 // The record as read from the disc. Returns the samples per channel.
 starlet::sdk::u32 THPAudioDecode(starlet::sdk::s16* audioBuffer, starlet::sdk::u8* audioFrame, starlet::sdk::s32 flag);
-
-} // extern "C"
+}
 #endif

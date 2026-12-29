@@ -159,7 +159,7 @@ void hold_readback() {
     while (hold_readbacks.load()) std::this_thread::yield();
     readback_held = false;
 }
-} // namespace fake
+}
 namespace {
 std::size_t transfer_bytes(GLsizei width, GLsizei height, bool pack) {
     const auto length = fake::pixel[pack ? GL_PACK_ROW_LENGTH : GL_UNPACK_ROW_LENGTH];
@@ -180,7 +180,7 @@ void uniform(GLint location, std::array<double, 4> values) {
     ++fake::uniform_updates;
     fake::uniform_values[location] = values;
 }
-} // namespace
+}
 extern "C" {
 void glActiveTexture(GLenum texture) {
     fake::active = texture - GL_TEXTURE0;

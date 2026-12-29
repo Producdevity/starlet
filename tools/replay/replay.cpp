@@ -1284,7 +1284,7 @@ int run_bench(const Options& options) {
     return 0;
 }
 
-} // namespace
+}
 
 // Covers the renderer's links on the GL thread and the builder's workers.
 extern "C" GL_APICALL void GL_APIENTRY glLinkProgram(GLuint program) {

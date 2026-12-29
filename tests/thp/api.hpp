@@ -30,7 +30,7 @@ private:
     const std::uint8_t* data_ = nullptr;
     std::size_t size_ = 0;
 };
-} // namespace assets
+}
 namespace platform {
 using ThpPlane = starlet::thp::Plane;
 class ThpVideoDecoder {
@@ -57,5 +57,5 @@ inline unsigned decode_thp_audio(assets::ByteView b, std::int16_t* output, std::
                                  bool planar = false) {
     return starlet::thp::decode_audio(b.data(), b.size(), output, capacity, max_samples, planar);
 }
-} // namespace platform
-} // namespace test
+}
+}

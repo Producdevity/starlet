@@ -102,4 +102,4 @@ DrawStatus plan_direct_state(const State&, const DirectProgram&, TextureCmprMode
 // Whether batched_zero_alpha gives the same EFB as discarding.
 bool batched_zero_alpha_exact(const DirectProgram&, const DirectRasterState&);
 
-} // namespace starlet::gx
+}

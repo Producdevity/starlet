@@ -55,11 +55,11 @@ struct CoefRom {
     }
 };
 
-} // namespace
+}
 
 const std::int16_t* coef_rom() {
     static const CoefRom rom;
     return rom.data;
 }
 
-} // namespace starlet::dsp
+}

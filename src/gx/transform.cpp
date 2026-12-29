@@ -162,7 +162,7 @@ std::string vertex_color_glsl(const TransformPipeline& p, unsigned channel) {
     const auto source = vertex_color_source(p, channel);
     return source < 2 ? "round(a_color" + index(source) + "*255.0)" : "vec4(255.0)";
 }
-} // namespace
+}
 
 static_assert(sizeof(TransformLight) == 80 && sizeof(TransformUniforms) == 3376, "std140 uniform layout");
 static_assert(offsetof(TransformUniforms, normal) == 64 * 16 &&
@@ -314,7 +314,7 @@ TransformEvaluation evaluate_prepared(const TransformPipeline& p, const Transfor
     return r;
 }
 
-} // namespace
+}
 
 TransformEvaluator::TransformEvaluator(const TransformSnapshot& snapshot, TransformArithmetic model)
     : snapshot_(snapshot) {
@@ -922,4 +922,4 @@ void main() {
     r.source = g.str();
     return r;
 }
-} // namespace starlet::gx
+}

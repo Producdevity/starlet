@@ -107,7 +107,7 @@ struct NANDBanner {
 
 using NANDCallback = void (*)(s32 result, NANDCommandBlock* block);
 
-} // namespace starlet::sdk
+}
 
 #ifndef STARLET_SDK_TYPES_ONLY
 extern "C" {
@@ -156,6 +156,5 @@ starlet::sdk::s32 NANDPrivateDeleteAsync(const char* path, starlet::sdk::NANDCal
                                          starlet::sdk::NANDCommandBlock* block);
 void NANDInitBanner(starlet::sdk::NANDBanner* banner, starlet::sdk::u32 flags, const starlet::sdk::u16* title,
                     const starlet::sdk::u16* comment);
-
-} // extern "C"
+}
 #endif

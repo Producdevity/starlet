@@ -24,7 +24,7 @@ std::string sources(const std::vector<std::uint32_t>& words) {
     }
     return all.size() == 3 ? std::string() : all;
 }
-} // namespace
+}
 
 int main(int argc, char** argv) {
     if (argc < 3) {

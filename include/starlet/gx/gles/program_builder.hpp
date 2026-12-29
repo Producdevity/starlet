@@ -151,4 +151,4 @@ private:
     std::atomic<unsigned> reading_{0};
 };
 
-} // namespace starlet::gx
+}

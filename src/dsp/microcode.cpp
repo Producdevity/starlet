@@ -62,4 +62,4 @@ void logf(Host& host, const char* format, ...) {
     host.log(line);
 }
 
-} // namespace starlet::dsp
+}

@@ -456,11 +456,11 @@ inline void get(Reader& r, Header& h) {
     h.source.assign(s.begin(), s.end());
 }
 
-} // namespace starlet::gx::trace
+}
 
 namespace starlet::gx {
 struct TraceAccess {
     static void save(const Decoder&, trace::Writer&);
     static void load(Decoder&, trace::Reader&);
 };
-} // namespace starlet::gx
+}

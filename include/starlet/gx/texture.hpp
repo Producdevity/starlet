@@ -171,4 +171,4 @@ TextureResult capture_texture(const State&, std::uint8_t map, MemoryReader&,
                               TextureCmprModel = TextureCmprModel::reject_unverified, TextureLimits = {},
                               TextureCache* = nullptr);
 
-} // namespace starlet::gx
+}

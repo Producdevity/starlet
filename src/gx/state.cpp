@@ -375,4 +375,4 @@ bool State::palette_generation(std::size_t offset, std::size_t size, std::uint64
     return true;
 }
 
-} // namespace starlet::gx
+}

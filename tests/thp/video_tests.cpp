@@ -303,7 +303,7 @@ void synthetic() {
     progressive.frame_marker = 0xc2;
     malformed(encode(progressive), 16, 16);
 }
-} // namespace
+}
 #ifdef STARLET_THP_SDK_TESTS
 std::vector<std::pair<const void*, std::size_t>> reported;
 std::size_t game_heap_allocations = 0;

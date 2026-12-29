@@ -176,4 +176,4 @@ private:
     mutable std::array<std::uint64_t, 2> xf_dirty_{};
 };
 
-} // namespace starlet::gx
+}

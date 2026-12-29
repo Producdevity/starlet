@@ -32,7 +32,7 @@ void weights_sum_to_one() {
     const auto delta = weights(0.05f);
     check(near(delta[0], 1.f) && near(delta[1], 0.f), "tiny sigma passes the centre texel only");
 }
-} // namespace
+}
 
 int main() {
     try {
