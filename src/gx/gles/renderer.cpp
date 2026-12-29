@@ -3,6 +3,7 @@
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
 #include "gl_util.hpp"
+#include "uniforms.hpp"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -208,17 +209,6 @@ public:
     }
 };
 
-template <class T> struct UniformValue {
-    GLint location = -1;
-    T value{};
-    bool initialized = false;
-    bool update(const T& next) {
-        if (location < 0 || (initialized && !std::memcmp(value.data(), next.data(), sizeof(T)))) return false;
-        value = next;
-        initialized = true;
-        return true;
-    }
-};
 }
 
 // The GL thread is submission's, or the owner's while that does not run. Functions here that call GL run on it; those

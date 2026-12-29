@@ -6,8 +6,10 @@
 #include "starlet/gx/vertex.hpp"
 #include "culling.hpp"
 #include "gl_util.hpp"
+#include "hash.hpp"
 #include "line_point_setup.hpp"
 #include "resident_ranges.hpp"
+#include "uniforms.hpp"
 
 #include <tuple>
 #include <algorithm>
@@ -38,94 +40,6 @@ bool same_encoding(const MemoryArrayView& view, std::uint8_t native_unit, bool h
 }
 }
 namespace {
-// Leaves resized elements uninitialized: uniform blocks are always written whole.
-template <class T> struct UninitializedAllocator : std::allocator<T> {
-    template <class U> struct rebind {
-        using other = UninitializedAllocator<U>;
-    };
-    UninitializedAllocator() = default;
-    template <class U> UninitializedAllocator(const UninitializedAllocator<U>&) noexcept {}
-    template <class U> void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
-    template <class U, class... A> void construct(U* p, A&&... a) {
-        ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
-    }
-};
-using UniformBytes = std::vector<std::uint8_t, UninitializedAllocator<std::uint8_t>>;
-std::uint64_t hash_words(const std::vector<std::uint32_t>& words) {
-    std::uint64_t h = 14695981039346656037ull;
-    for (auto w : words) {
-        h ^= w;
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-struct HashLanes {
-    std::uint64_t a, b, c, d;
-    static std::uint64_t rotate(std::uint64_t x, unsigned r) { return (x << r) | (x >> (64 - r)); }
-    HashLanes(const std::uint8_t* p, std::size_t n) {
-        constexpr std::uint64_t k = 0x9e3779b97f4a7c15ull;
-        a = n;
-        b = k;
-        c = ~k;
-        d = n * k;
-        std::size_t i = 0;
-        for (; i + 32 <= n; i += 32) {
-            std::uint64_t w[4];
-            std::memcpy(w, p + i, 32);
-            a = rotate(a ^ w[0], 29) * k;
-            b = rotate(b ^ w[1], 31) * k;
-            c = rotate(c ^ w[2], 27) * k;
-            d = rotate(d ^ w[3], 33) * k;
-        }
-        for (; i < n; ++i) a = rotate(a ^ p[i], 7) * k;
-    }
-    std::uint64_t low() const {
-        return rotate(a, 1) ^ rotate(b, 7) ^ rotate(c, 13) ^ rotate(d, 19) ^ (a * b) ^ (c + d);
-    }
-    std::uint64_t high() const {
-        const auto mix = [](std::uint64_t x) {
-            x ^= x >> 32;
-            x *= 0xd6e8feb86659fd93ull;
-            x ^= x >> 32;
-            x *= 0xd6e8feb86659fd93ull;
-            return x ^ (x >> 32);
-        };
-        std::uint64_t high = mix(a);
-        high = mix(high ^ b);
-        high = mix(high ^ c);
-        return mix(high ^ d);
-    }
-};
-// 64 bits suffice, because a collision only matters against the same key's previous content.
-std::uint64_t hash_bytes(const std::uint8_t* p, std::size_t n) { return HashLanes(p, n).low(); }
-struct Hash128 {
-    std::uint64_t low, high;
-};
-Hash128 hash_bytes128(const std::uint8_t* p, std::size_t n) {
-    const HashLanes lanes(p, n);
-    return {lanes.low(), lanes.high()};
-}
-std::pair<std::uint64_t, std::uint64_t> hash_words_twice(const std::vector<std::uint32_t>& words) {
-    std::uint64_t h = 14695981039346656037ull, g = 0xcbf29ce484222325ull ^ 0x517cc1b727220a95ull;
-    for (auto w : words) {
-        h ^= w;
-        h *= 1099511628211ull;
-        g = (g ^ w) * 0xbf58476d1ce4e5b9ull;
-        g ^= g >> 31;
-    }
-    return {h, g};
-}
-template <class T> struct Cached {
-    GLint location = -1;
-    T value{};
-    bool set = false;
-    bool update(const T& next) {
-        if (location < 0 || (set && !std::memcmp(value.data(), next.data(), sizeof(T)))) return false;
-        value = next;
-        set = true;
-        return true;
-    }
-};
 // The GPU then reuses shaded vertices where strips and fans repeat them.
 void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
                               std::size_t stride) {
@@ -173,20 +87,20 @@ struct GlesDirect::Impl {
         std::uint64_t source_hash = 0;
         std::shared_ptr<const DirectProgram> plan;
         GLuint name = 0;
-        std::array<Cached<TevSignedColor>, 4> registers{};
-        std::array<Cached<TevColor>, 4> konst{};
-        std::array<Cached<std::array<float, 2>>, 16> scales{}, image_sizes{};
-        std::array<Cached<std::array<float, 4>>, 4> indirect_scales{};
-        std::array<Cached<std::array<std::int32_t, 4>>, 6> indirect_rows{};
-        std::array<Cached<std::array<float, 4>>, 8> sampler_lod{};
-        Cached<std::array<std::uint8_t, 2>> alpha;
-        Cached<std::array<std::uint32_t, 4>> pixel;
-        std::array<Cached<std::array<float, 1>>, 8> bias{};
-        Cached<std::array<float, 3>> constant_alpha;
-        Cached<std::array<float, 4>> fog;
-        Cached<std::array<float, 3>> fog_color;
-        Cached<std::array<float, 1>> fog_start;
-        Cached<std::array<std::uint32_t, 1>> z_bias;
+        std::array<UniformValue<TevSignedColor>, 4> registers{};
+        std::array<UniformValue<TevColor>, 4> konst{};
+        std::array<UniformValue<std::array<float, 2>>, 16> scales{}, image_sizes{};
+        std::array<UniformValue<std::array<float, 4>>, 4> indirect_scales{};
+        std::array<UniformValue<std::array<std::int32_t, 4>>, 6> indirect_rows{};
+        std::array<UniformValue<std::array<float, 4>>, 8> sampler_lod{};
+        UniformValue<std::array<std::uint8_t, 2>> alpha;
+        UniformValue<std::array<std::uint32_t, 4>> pixel;
+        std::array<UniformValue<std::array<float, 1>>, 8> bias{};
+        UniformValue<std::array<float, 3>> constant_alpha;
+        UniformValue<std::array<float, 4>> fog;
+        UniformValue<std::array<float, 3>> fog_color;
+        UniformValue<std::array<float, 1>> fog_start;
+        UniformValue<std::array<std::uint32_t, 1>> z_bias;
         std::uint64_t used = 0, segment = 0;
         bool batchable = false, rejectable = false;
         Program* batched = nullptr;
@@ -2526,9 +2440,9 @@ struct GlesDirect::Impl {
         return false;
     }
     std::uint64_t geometry_hash(const Draw& draw) {
-        const auto h = hash_bytes128(draw.vertices.data, draw.vertices.size);
-        draw_hash2 = h.high ^ (geometry_key_hash2 * 0x9e3779b97f4a7c15ull);
-        return h.low ^ (geometry_key_hash * 0x9e3779b97f4a7c15ull);
+        const HashLanes lanes(draw.vertices.data, draw.vertices.size);
+        draw_hash2 = lanes.high() ^ (geometry_key_hash2 * 0x9e3779b97f4a7c15ull);
+        return lanes.low() ^ (geometry_key_hash * 0x9e3779b97f4a7c15ull);
     }
     void build_geometry_key(const State& state, const Draw& draw, const StreamFormat& format, bool bases = true) {
         auto& k = geometry_key;
