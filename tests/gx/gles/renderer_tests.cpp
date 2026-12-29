@@ -1405,7 +1405,7 @@ void direct_draw_path() {
               fake::draw_first == 0x17,
           "verification hashes every use and splits submissions on new content");
 }
-// The RGB XFB presentation shader's mapping (renderer.cpp) against a nearest blit's.
+// The RGB XFB presentation shader's mapping (internal_shaders.cpp) against a nearest blit's.
 void present_mapping() {
     for (const auto& [source, destination] : std::vector<std::pair<int, int>>{
              {448, 480}, {456, 480}, {480, 480}, {640, 640}, {640, 720}, {456, 720}, {608, 640}, {448, 1080}}) {
