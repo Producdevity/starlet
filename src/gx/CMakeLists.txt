@@ -48,6 +48,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/efb_effects.cpp
         gles/fence.cpp
         gles/geometry_cache.cpp
+        gles/materializer.cpp
         gles/memory_textures.cpp
         gles/gl_objects.cpp
         gles/gpu_traits.cpp
@@ -66,6 +67,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/segment_renderer.cpp
         gles/state_planner.cpp
         gles/stream_cache.cpp
+        gles/texel_store.cpp
         gles/vertex_arrays.cpp
     )
     target_include_directories(starlet_gx_gles_objects PRIVATE "${STARLET_GLES_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")

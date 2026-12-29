@@ -8,8 +8,10 @@
 #include "gl_util.hpp"
 #include "gpu_traits.hpp"
 #include "internal_shaders.hpp"
+#include "materializer.hpp"
 #include "packet_renderer.hpp"
 #include "pass_context.hpp"
+#include "texel_store.hpp"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -82,9 +84,6 @@ struct GlesRenderer::Impl {
     // Without and with colour.
     std::array<GLuint, 2> pack_programs{};
     std::array<GLint, 2> pack_positions{{-1, -1}};
-    GLuint store_program = 0, materialize_buffer = 0;
-    GLint store_source = -1, store_offset = -1;
-    GLsizeiptr materialize_bytes = 0;
     GLuint copy_program = 0, present_program = 0, copy_framebuffer = 0, copy_texture = 0;
     GLint copy_geometry = -1, copy_filter = -1, present_source = -1, present_destination = -1;
     // Fast shading keeps XFB copies in RGB, without the YUYV encode and VI decode passes.
@@ -100,6 +99,8 @@ struct GlesRenderer::Impl {
     std::atomic<GlesDirect*> shared_direct{nullptr};
     const InternalShaders shaders{efb, gpu, shared_direct};
     PassContext passes{render_pass, shaders, stats, vao, {}};
+    TexelStore texel_store{render_pass, stats};
+    Materializer materializer{render_pass, gpu, texel_store};
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
     // mode: copy_mode, with the target count less one in bits 14 and 15.
@@ -571,7 +572,7 @@ struct GlesRenderer::Impl {
         }
         if (gpu.compute_readback) {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            store_texels(texture, r->pack, 0, 0, r->width, r->height, 0, r->width);
+            texel_store.store(texture, r->pack, 0, 0, r->width, r->height, 0, r->width);
         } else {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, r->pack);
             render_pass.bind(GL_READ_FRAMEBUFFER, framebuffer);
@@ -1077,8 +1078,8 @@ struct GlesRenderer::Impl {
         if (depth) glDeleteTextures(1, &depth);
         for (const GLuint program : pack_programs)
             if (program) glDeleteProgram(program);
-        if (store_program) glDeleteProgram(store_program);
-        if (materialize_buffer) glDeleteBuffers(1, &materialize_buffer);
+        texel_store.destroy();
+        materializer.destroy();
         if (color) glDeleteTextures(1, &color);
         if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
         if (color_framebuffer) glDeleteFramebuffers(1, &color_framebuffer);
@@ -1114,7 +1115,7 @@ struct GlesRenderer::Impl {
                                [&g](const GlesResidentCopy& copy) {
                                    sync_stats::Context ctx(sync_stats::context("materialize"));
                                    g.flush_copies();
-                                   g.execute([&g, &copy] { g.materialize(copy); }, true);
+                                   g.execute([&g, &copy] { g.materializer.store(copy); }, true);
                                },
                                [&g](std::function<void()> op, bool wait) { g.execute(std::move(op), wait, true); },
                                strip_framebuffer, efb.divisor, [&g] { return g.settle_strip(); },
@@ -1257,45 +1258,12 @@ struct GlesRenderer::Impl {
                   GLuint depth_texture = 0, GLuint color_texture = 0);
     // y is an EFB row below the frame.
     std::uint32_t peek_strip(int x, int y, bool color);
-    // As glReadPixels would; offset and stride count texels.
-    void store_texels(GLuint texture, GLuint buffer, int x, int y, int width, int height, int offset, int stride) {
-        if (!store_program) {
-            const std::string source = R"GLSL(#version 310 es
-precision highp float;precision highp int;
-layout(local_size_x=64)in;
-uniform highp sampler2D uImage;
-uniform ivec4 uSource;
-uniform int uOffset;
-layout(std430,binding=0)writeonly buffer Pack{highp uint texels[];};
-void main(){
-ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(p.x>=uSource.z)return;
-texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0));
-})GLSL";
-            store_program = link_shaders({{GL_COMPUTE_SHADER, source}});
-            ++stats.shader_compiles;
-            glUseProgram(store_program);
-            glUniform1i(glGetUniformLocation(store_program, "uImage"), 0);
-            store_source = glGetUniformLocation(store_program, "uSource");
-            store_offset = glGetUniformLocation(store_program, "uOffset");
-        }
-        glUseProgram(store_program);
-        glUniform1i(store_offset, offset);
-        glUniform4i(store_source, x, y, width, stride);
-        glActiveTexture(GL_TEXTURE0);
-        glBindSampler(0, 0);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
-        glDispatchCompute(GLuint(width + 63) / 64, GLuint(height), 1);
-        render_pass.end();
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
-        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-    }
     // At a whole readback's offsets.
     void store_snapshot(const Snapshot& snapshot, int row0, int row_count, int column0, int column_count) {
         const int columns = efb.width / snapshot.scale;
         for (int block = 0; block < 2; ++block)
-            store_texels(snapshot.textures[block], snapshot.pack, column0, row0, column_count, row_count,
-                         row0 * 2 * columns + block * columns + column0, 2 * columns);
+            texel_store.store(snapshot.textures[block], snapshot.pack, column0, row0, column_count, row_count,
+                              row0 * 2 * columns + block * columns + column0, 2 * columns);
     }
     // Draw-sync callbacks peek single pixels, so fast shading keeps a quarter of the resolution.
     int snapshot_scale() const {
@@ -1713,49 +1681,6 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
             },
             false, true);
         pending_copies.clear();
-    }
-    void materialize(const GlesResidentCopy& c) {
-        if (!c.intact()) {
-            c.overwritten = true;
-            return;
-        }
-        if (c.landed) return;
-        const auto width = c.plan.destination_width(), height = c.plan.destination_height();
-        if (!gpu.compute_readback) {
-            std::vector<std::uint8_t> pixels(std::size_t(width) * height * 4);
-            render_pass.bind(GL_FRAMEBUFFER, c.framebuffer);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            pack_tightly();
-            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-            gl_check("resident texture-copy materialization");
-            c.store(pixels);
-            return;
-        }
-        const auto bytes = GLsizeiptr(width) * height * 4;
-        if (bytes > materialize_bytes) {
-            if (!materialize_buffer) glGenBuffers(1, &materialize_buffer);
-            glBindBuffer(GL_COPY_READ_BUFFER, materialize_buffer);
-            glBufferData(GL_COPY_READ_BUFFER, bytes, nullptr, GL_STREAM_READ);
-            materialize_bytes = bytes;
-        }
-        store_texels(c.texture, materialize_buffer, 0, 0, width, height, 0, width);
-        const auto done = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!done) throw std::runtime_error("resident texture-copy fence allocation failed");
-        sync_stats::Wait blocked("materialize-fence");
-        render_pass.end();
-        const bool finished = retired(done, GL_SYNC_FLUSH_COMMANDS_BIT, "resident texture-copy materialization");
-        glDeleteSync(done);
-        if (!finished) throw std::runtime_error("resident texture-copy materialization did not retire");
-        glBindBuffer(GL_COPY_READ_BUFFER, materialize_buffer);
-        const auto* mapped =
-            static_cast<const std::uint8_t*>(glMapBufferRange(GL_COPY_READ_BUFFER, 0, bytes, GL_MAP_READ_BIT));
-        if (!mapped) throw std::runtime_error("resident texture-copy materialization map failed");
-        // Panfrost maps buffers write-combined, so the encoder reads a cached copy.
-        std::vector<std::uint8_t> pixels(mapped, mapped + bytes);
-        glUnmapBuffer(GL_COPY_READ_BUFFER);
-        glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        c.store(pixels);
-        gl_check("resident texture-copy materialization");
     }
 };
 
