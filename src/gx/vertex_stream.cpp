@@ -331,7 +331,23 @@ template <unsigned IndexBytes, unsigned Format, unsigned Components> bool number
 template <unsigned IndexBytes, unsigned Format> bool color_column(const Column& c) {
     const auto& in = c.in;
     InPlace array(in, c.bounded);
-    for (std::size_t i = 0; i < c.count; ++i) {
+    std::size_t start = 0;
+    if constexpr (Format == 5) {
+        if (!c.disabled && IndexBytes && array.data) {
+            const FloatArray words{{array.data, array.size}, in.stride,     true,
+                                   c.fifo + in.fifo_offset,  c.fifo_stride, c.count};
+            FloatArray::Output output{c.out + in.output, c.out_stride, c.arrays.spans && !c.bounded};
+            start = words.gather<IndexBytes, 1>(nullptr, &output);
+            array.first = output.first;
+            array.end = output.end;
+        } else if (!c.disabled && !IndexBytes) {
+            const auto* from = c.fifo + in.fifo_offset;
+            auto* to = c.out + in.output;
+            const std::size_t count = c.count, from_stride = c.fifo_stride, to_stride = c.out_stride;
+            for (; start < count; ++start) std::memcpy(to + start * to_stride, from + start * from_stride, 4);
+        }
+    }
+    for (std::size_t i = start; i < c.count; ++i) {
         if (c.disabled && c.disabled[i]) continue;
         const auto* data = c.fifo + i * c.fifo_stride + in.fifo_offset;
         if constexpr (IndexBytes != 0) {
@@ -563,25 +579,31 @@ StreamResult convert_records(const State& state, const Draw& draw, MemoryReader&
         }
     }
     if (bounds) *bounds = {{INFINITY, INFINITY, INFINITY, -INFINITY, -INFINITY, -INFINITY}};
-    for (unsigned k = 0; k < input_count; ++k) {
-        const auto& in = inputs[k];
-        if (!(columns & (1u << in.array))) continue;
-        const auto& mask = known_disabled ? *known_disabled : disabled;
-        const bool bounded = known_spans && known_spans->arrays[in.array].end > known_spans->arrays[in.array].first;
-        const bool apart = moving && in.array < 2;
-        const Column column{in,
-                            draw.vertices.data,
-                            layout.stride,
-                            apart ? moving : vertices.data() + vertex_start,
-                            apart ? format.moving_stride() : format.stride,
-                            count,
-                            mask.empty() ? nullptr : mask.data(),
-                            arrays,
-                            bounded,
-                            in.array == 0 ? bounds : nullptr};
-        if (!column_function(in)(column))
-            return restore(VertexError::memory_read, in.kind == Input::color ? "GX indexed color unavailable"
-                                                                             : "GX indexed vertex data unavailable");
+    // Every column passes over the same records, so a block has to stay in the L1 cache.
+    constexpr std::uint32_t block = 128;
+    const auto& mask = known_disabled ? *known_disabled : disabled;
+    for (std::uint32_t first = 0; first < count; first += block) {
+        for (unsigned k = 0; k < input_count; ++k) {
+            const auto& in = inputs[k];
+            if (!(columns & (1u << in.array))) continue;
+            const bool bounded = known_spans && known_spans->arrays[in.array].end > known_spans->arrays[in.array].first;
+            const bool apart = moving && in.array < 2;
+            const std::size_t out_stride = apart ? format.moving_stride() : format.stride;
+            const Column column{in,
+                                draw.vertices.data + std::size_t{first} * layout.stride,
+                                layout.stride,
+                                (apart ? moving : vertices.data() + vertex_start) + first * out_stride,
+                                out_stride,
+                                std::min(block, count - first),
+                                mask.empty() ? nullptr : mask.data() + first,
+                                arrays,
+                                bounded,
+                                in.array == 0 ? bounds : nullptr};
+            if (!column_function(in)(column))
+                return restore(VertexError::memory_read, in.kind == Input::color
+                                                             ? "GX indexed color unavailable"
+                                                             : "GX indexed vertex data unavailable");
+        }
     }
     result.vertices = count;
     return result;

@@ -238,7 +238,10 @@ void randomized() {
         const std::uint8_t primitives[] = {0x80, 0x90, 0x98, 0xa0};
         draw.primitive = primitives[pick(4)];
         const unsigned unit = draw.primitive == 0x80 ? 4 : (draw.primitive == 0x90 ? 3 : 1);
-        draw.vertex_count = static_cast<std::uint16_t>(draw.primitive >= 0x98 ? 3 + pick(40) : unit * (1 + pick(12)));
+        const bool several_blocks = pick(8) == 0;
+        draw.vertex_count =
+            static_cast<std::uint16_t>(draw.primitive >= 0x98 ? 3 + pick(several_blocks ? 600 : 40)
+                                                              : unit * (1 + pick(several_blocks ? 150 : 12)));
         if (draw.primitive == 0x80 && pick(4) == 0) draw.vertex_count += 3;
         std::vector<std::uint8_t> fifo(draw.layout.stride * draw.vertex_count);
         for (auto& byte : fifo) byte = static_cast<std::uint8_t>(random());
@@ -707,6 +710,76 @@ void write_during_conversion() {
     require(cached.settled(), "memory stable across the conversion settles");
 }
 
+void rgba8_colors_over_several_blocks() {
+    constexpr unsigned count = 300, colors = 200;
+    for (unsigned mode : {1u, 2u, 3u}) {
+        Fixture f;
+        f.cp(0x50, (2u << 9) | (mode << 13) | (mode << 15));
+        f.cp(0x70, 1u | (3u << 1) | (1u << 13) | (5u << 14) | (1u << 17) | (5u << 18));
+        f.cp(0xa0, 0x1000);
+        f.cp(0xb0, 6);
+        f.memory.regions[0x1000] = std::vector<std::uint8_t>(250 * 6, 3);
+        for (unsigned array : {2, 3}) {
+            const auto base = 0x1000 * array;
+            f.cp(0xa0 + array, base);
+            f.cp(0xb0 + array, 5);
+            auto& bytes = f.memory.regions[base];
+            bytes.resize((colors - 1) * 5 + 4);
+            for (unsigned i = 0; i < bytes.size(); ++i) bytes[i] = i * 7 + array;
+            f.memory.generations[base] = 1;
+        }
+        Draw draw;
+        draw.primitive = 0x90;
+        draw.vertex_count = count;
+        std::string error;
+        require(f.decoder.state().vertex_layout(0, draw.layout, error), error);
+        std::vector<std::uint8_t> fifo;
+        for (unsigned v = 0; v < count; ++v) {
+            fifo.push_back(v % 250);
+            for (unsigned c = 0; c < 2; ++c) {
+                const unsigned index = (v * 13 + c) % (colors - 1);
+                if (mode == 1) fifo.insert(fifo.end(), {std::uint8_t(v), std::uint8_t(v >> 8), std::uint8_t(c), 255});
+                if (mode == 3) fifo.push_back(0);
+                if (mode != 1) fifo.push_back(index);
+            }
+        }
+        draw.vertices = {fifo.data(), fifo.size()};
+        const std::string name = "RGBA8 colors, mode " + std::to_string(mode);
+        compare(f, draw, 7, name);
+
+        const auto format = stream_format(draw.layout);
+        StreamGeometry cached;
+        require(bool(cached.update(f.decoder.state(), draw, f.memory, format)), name + ": cached");
+        f.memory.regions[0x2000][5] ^= 255;
+        ++f.memory.generations[0x2000];
+        std::vector<std::uint8_t> vertices;
+        std::vector<std::uint32_t> indices;
+        require(append_stream_vertices(f.decoder.state(), draw, f.memory, format, vertices, indices, 0) &&
+                    cached.update(f.decoder.state(), draw, f.memory, format),
+                name + ": changed color");
+        for (std::size_t i = 0; i < indices.size(); ++i)
+            require(!std::memcmp(vertices.data() + indices[i] * format.stride,
+                                 cached.vertices().data() + cached.indices()[i] * format.stride, format.stride),
+                    name + ": changed color");
+
+        auto* last = fifo.data() + (count - 1) * draw.layout.stride;
+        if (mode != 1) {
+            last[draw.layout.stride - 1] = colors - 1;
+            compare(f, draw, 7, name + ", last array entry");
+            last[draw.layout.stride - 1] = colors;
+            compare(f, draw, 7, name + ", past the array in the last block");
+            vertices.assign(7, 0);
+            indices.clear();
+            require(append_stream_vertices(f.decoder.state(), draw, f.memory, format, vertices, indices, 0).error ==
+                            VertexError::memory_read &&
+                        vertices.size() == 7 && indices.empty(),
+                    name + ": a miss in the last block restores the output");
+        }
+        last[0] = 255;
+        compare(f, draw, 7, name + ", disabled triangle in the last block");
+    }
+}
+
 int main() {
     try {
         eye_transform_parity();
@@ -717,6 +790,7 @@ int main() {
         changed_columns();
         merged_tuple_updates();
         large_merged_tuple_updates();
+        rgba8_colors_over_several_blocks();
         indexed_float_records();
         indexed_float_bounds();
         cached_gather_bounds();
