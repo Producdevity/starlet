@@ -12,6 +12,7 @@
 #include "packet_renderer.hpp"
 #include "pass_context.hpp"
 #include "texel_store.hpp"
+#include "write_backs.hpp"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -101,6 +102,22 @@ struct GlesRenderer::Impl {
     PassContext passes{render_pass, shaders, stats, vao, {}};
     TexelStore texel_store{render_pass, stats};
     Materializer materializer{render_pass, gpu, texel_store};
+    WriteBacks write_backs{passes, gpu, texel_store, [this](std::shared_ptr<Readback> r) { read_back(std::move(r)); }};
+    // After the copies' passes.
+    void read_back(std::shared_ptr<Readback> r) {
+        flush_copies();
+        sync_stats::Context ctx("gl: write-back readback");
+        execute(
+            [this, r = std::move(r)] {
+                try {
+                    write_backs.read_back(r, framebuffer);
+                } catch (...) {
+                    failed = true;
+                    throw;
+                }
+            },
+            false);
+    }
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
     // mode: copy_mode, with the target count less one in bits 14 and 15.
@@ -335,309 +352,8 @@ struct GlesRenderer::Impl {
         std::uint64_t generation;
     };
     std::vector<PendingRead> pending_reads;
-    // Owner thread. Copies the game's CPU also reads.
-    std::vector<std::pair<std::uint32_t, std::size_t>> write_back_ranges;
-    struct WriteBack {
-        std::uint64_t sequence = 0;
-        std::uint32_t token = 0;
-        std::size_t bytes = 0; // the copy's span from token
-        // In RGBA8 pixels. packed: the GPU wrote the copy's own encoded bytes, four to a pixel.
-        int width = 0, height = 0;
-        bool packed = false;
-        GLuint texture = 0, framebuffer = 0; // the copy's resident target
-        int row = 0;                         // its first row in its readback
-        // Copied out on the copier's thread.
-        bool copier = false;
-        std::vector<std::uint8_t> texels;
-    };
-    // Write-backs read back together, rows stacked: a readback costs the GL thread about 1 ms at any size on the Flip's
-    // Mali.
-    struct Readback {
-        std::vector<std::shared_ptr<WriteBack>> write_backs;
-        int width = 0, height = 0;
-        bool copier = false;
-        GLuint pack = 0; // GL thread, as are fence and flushed
-        GLsync fence = nullptr;
-        // A flush can end a render pass early on a tiler, so polls flush once.
-        bool flushed = false;
-        // The GL thread unmaps it after the copier hands pack back (released_packs).
-        const std::uint8_t* mapped = nullptr;
-        std::uint64_t last() const { return write_backs.back()->sequence; }
-    };
-    // A thread of its own, because the Flip's Mali reads mappings at about 85 MB/s. copied: the last sequence copied
-    // out.
-    struct Copier {
-        std::thread thread;
-        std::mutex mutex;
-        std::condition_variable wake, done;
-        std::deque<std::shared_ptr<Readback>> queue;
-        std::atomic<std::uint64_t> copied{0};
-        bool stopping = false;
-    } copier;
-    void copy_out(Readback& r) {
-        const auto start = std::chrono::steady_clock::now();
-        const std::size_t stride = std::size_t(r.width) * 4;
-        for (const auto& w : r.write_backs) {
-            const std::size_t row_bytes = std::size_t(w->width) * 4;
-            w->texels.resize(row_bytes * std::size_t(w->height));
-            const std::uint8_t* from = r.mapped + std::size_t(w->row) * stride;
-            if (row_bytes == stride) std::memcpy(w->texels.data(), from, w->texels.size());
-            else
-                for (int y = 0; y < w->height; ++y)
-                    std::memcpy(w->texels.data() + std::size_t(y) * row_bytes, from + std::size_t(y) * stride,
-                                row_bytes);
-        }
-        {
-            std::lock_guard<std::mutex> lock(released_mutex);
-            released_packs.emplace_back(r.pack, GLsizeiptr(stride) * r.height);
-        }
-        r.mapped = nullptr;
-        write_back_copy_us.fetch_add(std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                       std::chrono::steady_clock::now() - start)
-                                                       .count()),
-                                     std::memory_order_relaxed);
-    }
-    void start_copier() {
-        if (copier.thread.joinable()) return;
-        copier.thread = std::thread([this] {
-#if defined(__linux__)
-            pthread_setname_np(pthread_self(), "gx-copy-out");
-#endif
-            for (;;) {
-                std::shared_ptr<Readback> r;
-                {
-                    std::unique_lock<std::mutex> lock(copier.mutex);
-                    copier.wake.wait(lock, [this] { return copier.stopping || !copier.queue.empty(); });
-                    if (copier.stopping) return;
-                    r = copier.queue.front();
-                }
-                copy_out(*r);
-                {
-                    std::lock_guard<std::mutex> lock(copier.mutex);
-                    copier.queue.pop_front();
-                    copier.copied.store(r->last(), std::memory_order_release);
-                }
-                copier.done.notify_all();
-            }
-        });
-    }
-    void stop_copier() {
-        if (!copier.thread.joinable()) return;
-        {
-            std::lock_guard<std::mutex> lock(copier.mutex);
-            copier.stopping = true;
-        }
-        copier.wake.notify_all();
-        copier.thread.join();
-    }
-    std::mutex released_mutex;
-    std::vector<std::pair<GLuint, GLsizeiptr>> released_packs; // copier -> GL thread
-    void reuse_released_packs() {
-        std::vector<std::pair<GLuint, GLsizeiptr>> released;
-        {
-            std::lock_guard<std::mutex> lock(released_mutex);
-            released.swap(released_packs);
-        }
-        for (const auto& b : released) {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, b.first);
-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-            spare_packs.push_back(b);
-            if (spare_packs.size() > 8) {
-                glDeleteBuffers(1, &spare_packs.front().first);
-                spare_packs.erase(spare_packs.begin());
-            }
-        }
-        if (!released.empty()) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    }
-    GLuint pack_program = 0;
-    GLint pack_origin = -1;
-    struct PackTarget {
-        int width = 0, height = 0;
-        GLuint texture = 0, framebuffer = 0;
-    };
-    std::vector<PackTarget> pack_targets;
-    static bool packs_bytes(const TextureCopy& p) {
-        const int width = p.destination_width(), height = p.destination_height();
-        return texture_copy_sample_format(p) == 1 && width % 8 == 0 && height % 4 == 0 &&
-               p.stride == std::size_t(width / 8) * 32;
-    }
-    // In the copy's tiled byte order: pixel (x, w.row + y) holds bytes 4x to 4x + 3 of tile row y.
-    void pack_tiles(const WriteBack& w) {
-        glViewport(0, w.row, w.width, w.height);
-        glUniform2i(pack_origin, 0, w.row);
-        glBindTexture(GL_TEXTURE_2D, w.texture);
-        render_pass.draw_full_viewport();
-    }
-    void begin_packing(const PackTarget& target) {
-        if (!pack_program) {
-            pack_program = shaders.link(Internal::tile_pack);
-            ++stats.shader_compiles;
-            glUseProgram(pack_program);
-            glUniform1i(glGetUniformLocation(pack_program, "uCopy"), 0);
-            pack_origin = glGetUniformLocation(pack_program, "uOrigin");
-        }
-        fullscreen_state();
-        render_pass.bind(GL_FRAMEBUFFER, target.framebuffer);
-        glBindVertexArray(vao);
-        glUseProgram(pack_program);
-        glActiveTexture(GL_TEXTURE0);
-        glBindSampler(0, 0);
-    }
-    const PackTarget& pack_target(int width, int height) {
-        for (const auto& t : pack_targets)
-            if (t.width == width && t.height == height) return t;
-        PackTarget t{width, height, 0, 0};
-        glActiveTexture(GL_TEXTURE0);
-        glGenTextures(1, &t.texture);
-        glBindTexture(GL_TEXTURE_2D, t.texture);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
-        glGenFramebuffers(1, &t.framebuffer);
-        render_pass.bind(GL_FRAMEBUFFER, t.framebuffer);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.texture, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            throw std::runtime_error("write-back packing framebuffer is incomplete");
-        // Batch sizes change with the stage.
-        if (pack_targets.size() >= 8) {
-            glDeleteFramebuffers(1, &pack_targets.front().framebuffer);
-            glDeleteTextures(1, &pack_targets.front().texture);
-            pack_targets.erase(pack_targets.begin());
-        }
-        pack_targets.push_back(t);
-        return pack_targets.back();
-    }
-    // Owner thread, down to write_back_sequence.
-    std::deque<std::shared_ptr<WriteBack>> issued_write_backs; // not yet landed
-    std::vector<std::shared_ptr<WriteBack>> unpacked;          // packed ones not yet read back
-    std::chrono::steady_clock::time_point last_unpacked;       // when the last one was issued
-    std::uint64_t write_back_sequence = 0;
-    std::atomic<std::uint64_t> read_write_backs{0};
-    std::deque<std::shared_ptr<Readback>> fenced_readbacks; // GL thread
-    std::atomic<std::uint64_t> write_back_issue_us{0}, write_back_copy_us{0};
-    std::vector<std::pair<GLuint, GLsizeiptr>> spare_packs; // GL thread
-    bool writes_back(std::uint32_t token, std::size_t bytes) const {
-        for (const auto& r : write_back_ranges)
-            if (token < std::uint64_t{r.first} + r.second && r.first < std::uint64_t{token} + bytes) return true;
-        return false;
-    }
-    // After the copies' passes.
-    void read_back(std::vector<std::shared_ptr<WriteBack>> write_backs) {
-        if (write_backs.empty()) return;
-        flush_copies();
-        auto r = std::make_shared<Readback>();
-        r->copier = write_backs.front()->copier;
-        for (const auto& w : write_backs) {
-            w->row = r->height;
-            r->height += w->height;
-            r->width = std::max(r->width, w->width);
-        }
-        r->write_backs = std::move(write_backs);
-        sync_stats::Context ctx("gl: write-back readback");
-        execute(
-            [this, r] {
-                try {
-                    read_back_gl(r);
-                } catch (...) {
-                    failed = true;
-                    throw;
-                }
-            },
-            false);
-    }
-    void read_back_unpacked() {
-        std::vector<std::shared_ptr<WriteBack>> write_backs;
-        write_backs.swap(unpacked);
-        read_back(std::move(write_backs));
-    }
-    void read_back_gl(const std::shared_ptr<Readback>& r) {
-        const auto start = std::chrono::steady_clock::now();
-        const GLsizeiptr bytes = GLsizeiptr(r->width) * r->height * 4;
-        reuse_released_packs();
-        auto spare =
-            std::find_if(spare_packs.begin(), spare_packs.end(), [&](const auto& b) { return b.second == bytes; });
-        if (spare != spare_packs.end()) {
-            r->pack = spare->first;
-            spare_packs.erase(spare);
-        } else {
-            glGenBuffers(1, &r->pack);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, r->pack);
-            glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
-        }
-        GLuint texture = r->write_backs.front()->texture, framebuffer = r->write_backs.front()->framebuffer;
-        if (r->write_backs.front()->packed) {
-            const auto& target = pack_target(r->width, r->height);
-            begin_packing(target);
-            for (const auto& w : r->write_backs) pack_tiles(*w);
-            texture = target.texture;
-            framebuffer = target.framebuffer;
-        }
-        if (gpu.compute_readback) {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            texel_store.store(texture, r->pack, 0, 0, r->width, r->height, 0, r->width);
-        } else {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, r->pack);
-            render_pass.bind(GL_READ_FRAMEBUFFER, framebuffer);
-            pack_tightly();
-            glReadPixels(0, 0, r->width, r->height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        }
-        render_pass.bind(GL_FRAMEBUFFER, this->framebuffer);
-        r->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!r->fence) throw std::runtime_error("write-back fence allocation failed");
-        fenced_readbacks.push_back(r);
-        gl_check("texture-copy write-back readback");
-        write_back_issue_us.fetch_add(std::uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                        std::chrono::steady_clock::now() - start)
-                                                        .count()),
-                                      std::memory_order_relaxed);
-    }
-    // Forces readbacks up to sequence through. flush: submit queued commands first, for an idle GL thread.
-    void collect_write_backs(std::uint64_t through = 0, bool flush = false) {
-        while (!fenced_readbacks.empty()) {
-            auto& r = *fenced_readbacks.front();
-            const bool forced = r.write_backs.front()->sequence <= through;
-            const bool flushing = forced || (flush && !r.flushed);
-            const GLbitfield flags = flushing ? GL_SYNC_FLUSH_COMMANDS_BIT : 0;
-            if (flags) render_pass.end();
-            const bool done = forced ? retired(r.fence, flags, "texture-copy write-back")
-                                     : signalled(glClientWaitSync(r.fence, flags, 0));
-            // One flush covers every earlier fence.
-            if (flushing)
-                for (const auto& f : fenced_readbacks) f->flushed = true;
-            if (!done) {
-                if (forced) throw std::runtime_error("texture-copy write-back did not retire");
-                return;
-            }
-            glDeleteSync(r.fence);
-            r.fence = nullptr;
-            const GLsizeiptr bytes = GLsizeiptr(r.width) * r.height * 4;
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, r.pack);
-            r.mapped =
-                static_cast<const std::uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            if (!r.mapped) throw std::runtime_error("texture-copy write-back map failed");
-            if (r.copier) {
-                {
-                    std::lock_guard<std::mutex> lock(copier.mutex);
-                    copier.queue.push_back(fenced_readbacks.front());
-                }
-                copier.wake.notify_one();
-            } else {
-                copy_out(r);
-            }
-            read_write_backs.store(r.last(), std::memory_order_release);
-            fenced_readbacks.pop_front();
-            flush = false;
-        }
-    }
     template <class Collect, class Arrived> void wait_collected(Collect collect, Arrived arrived, const char* timeout);
-    void wait_write_back(std::uint64_t sequence);
-    void wait_copied(std::uint64_t sequence) {
-        std::unique_lock<std::mutex> lock(copier.mutex);
-        sync_stats::Wait blocked(sync_stats::context("write-back-copy-wait"));
-        if (!copier.done.wait_for(lock, std::chrono::seconds(2),
-                                  [&] { return copier.copied.load(std::memory_order_acquire) >= sequence; }))
-            throw std::runtime_error("texture-copy write-back was not copied out within two seconds");
-    }
+    void wait_write_back(const WriteBack& w);
     // wait forces that slot's readback. flush: submit queued commands first, for an idle GL thread.
     void collect_snapshots(int wait = -1, bool flush = false) {
         for (auto it = pending_reads.begin(); it != pending_reads.end();) {
@@ -955,7 +671,7 @@ struct GlesRenderer::Impl {
             op();
             if (!pending_reads.empty()) collect_snapshots();
             if (depth_readbacks_pending()) collect_depth_readbacks();
-            if (!fenced_readbacks.empty()) collect_write_backs();
+            if (write_backs.pending()) write_backs.collect();
         } catch (...) {
             latch_failure();
         }
@@ -972,7 +688,7 @@ struct GlesRenderer::Impl {
         try {
             if (!pending_reads.empty()) collect_snapshots(-1, true);
             if (depth_readbacks_pending()) collect_depth_readbacks();
-            if (!fenced_readbacks.empty()) collect_write_backs(0, true);
+            if (write_backs.pending()) write_backs.collect(0, true);
         } catch (...) {
             latch_failure();
         }
@@ -988,7 +704,7 @@ struct GlesRenderer::Impl {
             std::function<void()> op;
             {
                 std::unique_lock<std::mutex> lock(q.mutex);
-                if (depth_readbacks_pending() || !pending_reads.empty() || !fenced_readbacks.empty()) {
+                if (depth_readbacks_pending() || !pending_reads.empty() || write_backs.pending()) {
                     // Publishes a readback soon after its fence signals.
                     {
                         sync_stats::Wait idle("gl-idle-readback-pending");
@@ -1018,7 +734,7 @@ struct GlesRenderer::Impl {
           geometry_cache(budget.geometry) {}
     ~Impl() {
         if (owner != std::this_thread::get_id()) std::terminate();
-        stop_copier();
+        write_backs.stop();
         stop_presentation();
         if (!context_valid) return;
         shared_direct.store(nullptr, std::memory_order_release);
@@ -1040,18 +756,7 @@ struct GlesRenderer::Impl {
                 glBindBuffer(GL_PIXEL_PACK_BUFFER, snapshots[i].pack);
                 glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
             }
-        for (const auto& r : fenced_readbacks) {
-            glDeleteSync(r->fence);
-            glDeleteBuffers(1, &r->pack);
-        }
-        for (const auto& r : copier.queue) glDeleteBuffers(1, &r->pack);
-        for (const auto& b : released_packs) glDeleteBuffers(1, &b.first);
-        for (const auto& t : pack_targets) {
-            glDeleteFramebuffers(1, &t.framebuffer);
-            glDeleteTextures(1, &t.texture);
-        }
-        if (pack_program) glDeleteProgram(pack_program);
-        for (const auto& b : spare_packs) glDeleteBuffers(1, &b.first);
+        write_backs.destroy();
         for (const auto& d : depth_readbacks) {
             if (d.fence) glDeleteSync(d.fence);
             if (d.pack) glDeleteBuffers(1, &d.pack);
@@ -2101,7 +1806,7 @@ void GlesRenderer::copy_display(const DisplayCopy& p, std::uint8_t* destination,
     auto& g = *impl_;
     g.require_ready();
     if (p.efb != g.limits.efb) throw std::invalid_argument("display copy planned for another EFB layout");
-    g.read_back_unpacked();
+    g.write_backs.start_batch();
     const auto required = display_copy_bytes(p);
     const auto address = reinterpret_cast<std::uintptr_t>(destination);
     if (!destination || (address & 31) || capacity < required || capacity > UINTPTR_MAX - address)
@@ -2292,11 +1997,7 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
     if (contents && !p.clear) {
         // The EFB stays as it is and the bytes are known, so memory takes them as a host write would.
         try {
-            std::uint64_t earlier = 0;
-            for (const auto& w : g.issued_write_backs)
-                if (w->token < std::uint64_t{token} + required && token < std::uint64_t{w->token} + w->bytes)
-                    earlier = w->sequence;
-            if (earlier) land_write_backs(earlier, true);
+            if (const auto earlier = g.write_backs.newest_in(token, required)) land_write_backs(earlier, true);
             for (const auto& c : g.pending_copies)
                 if (c.token < std::uint64_t{token} + required && token < c.token + c.bytes) {
                     g.flush_copies();
@@ -2324,46 +2025,23 @@ void GlesRenderer::copy_texture_known(const TextureCopy& p, std::uint8_t* destin
         if (!g.rules.merges(g.pending_copies, p, token, required)) g.flush_copies();
         g.flush_direct();
         if (p.clear) g.count_strip_write(*p.clear);
-        std::shared_ptr<Impl::WriteBack> write_back;
-        if (contents || g.writes_back(token, required)) {
+        const bool returns = !contents && g.write_backs.watches(token, required);
+        std::shared_ptr<WriteBack> write_back;
+        if (contents || returns) {
             // Copies reach memory in issue order, as on the console.
-            std::uint64_t earlier = 0;
-            for (const auto& w : g.issued_write_backs)
-                if (w->token < std::uint64_t{token} + required && token < std::uint64_t{w->token} + w->bytes)
-                    earlier = w->sequence;
-            if (earlier) land_write_backs(earlier, true);
+            if (const auto earlier = g.write_backs.newest_in(token, required)) land_write_backs(earlier, true);
         }
         if (contents) {
             std::memcpy(destination, contents, required);
             ++g.stats.known_copies;
-        } else if (g.writes_back(token, required)) {
-            write_back = std::make_shared<Impl::WriteBack>();
-            write_back->sequence = ++g.write_back_sequence;
-            write_back->token = token;
-            write_back->bytes = required;
-            write_back->copier = g.submission.running;
-            if (write_back->copier) g.start_copier();
-            write_back->packed = Impl::packs_bytes(p);
-            write_back->width = p.destination_width();
-            write_back->height = write_back->packed ? p.destination_height() / 4 : p.destination_height();
+        } else if (returns) {
+            write_back = g.write_backs.create(p, token, required, g.submission.running);
         }
         const auto target = g.direct->resident_copy(p, token, destination, capacity,
                                                     write_back ? write_back->sequence : 0, contents != nullptr);
         g.direct->flush();
         g.pending_copies.push_back({p, target, token, required});
-        if (write_back) {
-            write_back->texture = target.texture;
-            write_back->framebuffer = target.framebuffer;
-            g.issued_write_backs.push_back(write_back);
-            if (!write_back->packed) {
-                g.read_back_unpacked();
-                g.read_back({write_back});
-            } else {
-                g.unpacked.push_back(write_back);
-                g.last_unpacked = std::chrono::steady_clock::now();
-                if (g.unpacked.size() == 8) g.read_back_unpacked();
-            }
-        }
+        if (write_back) g.write_backs.issue(write_back, target);
         // The clear changes what a later copy reads; strip_run keeps such copies apart.
         if (p.clear && !g.rules.strip_tile(p)) g.flush_copies();
     } catch (...) {
@@ -2379,12 +2057,9 @@ void GlesRenderer::write_back(std::uint32_t token, std::size_t bytes, bool on) {
     });
     auto& g = *impl_;
     g.check_owner();
-    auto& ranges = g.write_back_ranges;
-    const auto found = std::find(ranges.begin(), ranges.end(), std::make_pair(token, bytes));
-    if (on && found == ranges.end()) ranges.emplace_back(token, bytes);
-    if (!on && found != ranges.end()) ranges.erase(found);
+    g.write_backs.watch(token, bytes, on);
 }
-std::uint64_t GlesRenderer::write_backs_issued() const { return impl_->write_back_sequence; }
+std::uint64_t GlesRenderer::write_backs_issued() const { return impl_->write_backs.issued(); }
 bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     STARLET_GX_TRACE_RENDERER(land_write_backs, [&](trace::Encoder& e) {
         e.w.u64(through);
@@ -2392,44 +2067,41 @@ bool GlesRenderer::land_write_backs(std::uint64_t through, bool wait) {
     });
     auto& g = *impl_;
     g.check_owner();
-    auto& issued = g.issued_write_backs;
-    // Packed copies share a readback until 2 ms pass without another: Bianco Hills copies five goop maps in a row.
-    if (!g.unpacked.empty() && std::chrono::steady_clock::now() - g.last_unpacked >= std::chrono::milliseconds(2)) {
-        try {
-            g.read_back_unpacked();
-        } catch (...) {
-            g.failed = true;
-            throw;
-        }
+    try {
+        g.write_backs.start_idle_batch();
+    } catch (...) {
+        g.failed = true;
+        throw;
     }
-    if (issued.empty() || issued.front()->sequence > through) return true;
+    if (!g.write_backs.oldest(through)) return true;
     if (g.failed) throw std::runtime_error("GLES renderer failed; destroy it before further rendering");
     try {
-        auto& q = g.submission;
         // Without a GL thread, collect here.
-        if (!q.running) g.collect_write_backs();
-        while (!issued.empty() && issued.front()->sequence <= through) {
-            const auto& w = issued.front();
-            const bool ready = w->copier ? g.copier.copied.load(std::memory_order_acquire) >= w->sequence
-                                         : g.read_write_backs.load(std::memory_order_acquire) >= w->sequence;
-            if (!ready) {
+        if (!g.submission.running) g.write_backs.collect();
+        while (auto* w = g.write_backs.oldest(through)) {
+            if (!g.write_backs.arrived(*w)) {
                 if (!wait) return false;
                 ++g.stats.write_back_waits;
                 sync_stats::Context ctx("write-back-wait");
-                if (!g.unpacked.empty() && g.unpacked.front()->sequence <= w->sequence) g.read_back_unpacked();
-                if (g.read_write_backs.load(std::memory_order_acquire) < w->sequence) g.wait_write_back(w->sequence);
-                if (w->copier) g.wait_copied(w->sequence);
+                g.wait_write_back(*w);
             }
             if (g.direct && g.direct->land_write_back(w->token, w->sequence, std::move(w->texels), w->packed))
                 ++g.stats.write_backs;
             else ++g.stats.write_backs_dropped;
-            issued.pop_front();
+            g.write_backs.landed();
         }
     } catch (...) {
         g.failed = true;
         throw;
     }
     return true;
+}
+void GlesRenderer::Impl::wait_write_back(const WriteBack& w) {
+    write_backs.start_through(w.sequence);
+    if (!write_backs.read(w.sequence))
+        wait_collected([&] { write_backs.collect(w.sequence); }, [&] { return write_backs.read(w.sequence); },
+                       "texture-copy write-back did not arrive within two seconds");
+    if (w.copier) write_backs.wait_copied(w.sequence);
 }
 // Waits for a readback the GL thread collects, leaving later GL work queued. A host's GL thread runs collect as a task.
 template <class Collect, class Arrived>
@@ -2459,11 +2131,6 @@ void GlesRenderer::Impl::wait_collected(Collect collect, Arrived arrived, const 
     }
     if (q.failure) std::rethrow_exception(q.failure);
     if (!done) throw std::runtime_error(timeout);
-}
-void GlesRenderer::Impl::wait_write_back(std::uint64_t sequence) {
-    wait_collected([&] { collect_write_backs(sequence); },
-                   [&] { return read_write_backs.load(std::memory_order_acquire) >= sequence; },
-                   "texture-copy write-back did not arrive within two seconds");
 }
 void GlesRenderer::release_resident(std::uint32_t token, std::size_t bytes) {
     STARLET_GX_TRACE_RENDERER(release_resident, [&](trace::Encoder& e) {
@@ -2982,7 +2649,7 @@ void GlesRenderer::stop_submission() {
     auto& g = *impl_;
     auto& q = g.submission;
     if (!q.running) return;
-    g.read_back_unpacked();
+    g.write_backs.start_batch();
     g.flush_copies();
     if (g.direct) g.direct->flush();
     if (q.post) {
@@ -3322,8 +2989,8 @@ const UnreportedWrites& GlesRenderer::unreported_writes() const {
 bool GlesRenderer::failed() const { return impl_->failed; }
 GlesStats GlesRenderer::stats() const {
     auto result = impl_->stats;
-    result.write_back_issue_us = impl_->write_back_issue_us.load(std::memory_order_relaxed);
-    result.write_back_copy_us = impl_->write_back_copy_us.load(std::memory_order_relaxed);
+    result.write_back_issue_us = impl_->write_backs.issue_us();
+    result.write_back_copy_us = impl_->write_backs.copy_us();
     result.render_passes = impl_->render_pass.passes.load(std::memory_order_relaxed);
     result.pass_switches_avoided = impl_->render_pass.switches_avoided.load(std::memory_order_relaxed);
     result.capture_cache = impl_->capture_cache.stats();

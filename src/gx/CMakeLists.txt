@@ -69,6 +69,8 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/stream_cache.cpp
         gles/texel_store.cpp
         gles/vertex_arrays.cpp
+        gles/write_back_copier.cpp
+        gles/write_backs.cpp
     )
     target_include_directories(starlet_gx_gles_objects PRIVATE "${STARLET_GLES_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(starlet_gx_gles_objects PUBLIC starlet_gx ${CMAKE_DL_LIBS})
