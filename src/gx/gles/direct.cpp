@@ -12,6 +12,8 @@
 #include "program_table.hpp"
 #include "recording_clock.hpp"
 #include "resident_ranges.hpp"
+#include "segment.hpp"
+#include "segment_renderer.hpp"
 #include "stream_cache.hpp"
 #include "uniforms.hpp"
 #include "vertex_arrays.hpp"
@@ -73,83 +75,10 @@ struct GlesDirect::Impl {
         // Source bytes as last decoded; see update_rows.
         std::vector<std::uint8_t> shadow;
     };
-    struct Run {
-        StreamFormat format;
-        std::uint32_t base = 0, vertices = 0;
-    };
-    // Offsets in the segment's uniforms. post is no_block for programs without GXPost.
-    static constexpr std::uint32_t no_block = ~0u;
-    struct Blocks {
-        std::uint32_t matrices = 0, shared = 0, post = no_block;
-        bool operator==(const Blocks& o) const {
-            return matrices == o.matrices && shared == o.shared && post == o.post;
-        }
-        bool operator!=(const Blocks& o) const { return !(*this == o); }
-    };
-    struct Record {
-        Program* program;
-        bool resident; // Draws geometry instead of the segment run.
-        GeometryDraw geometry;
-        std::uint32_t state;
-        Blocks blocks;
-        std::uint32_t run, first, count, low, high;
-        std::array<GLuint, 8> textures, samplers;
-        std::array<std::uint32_t, 3> latches;
-        // instance_offset is into the segment's uniforms.
-        std::uint32_t instances = 0, instance_offset = 0;
-        std::uint16_t uniform_changes = 0xffff;
-        std::uint8_t texture_changes = 0xff;
-        bool raster_changed = true;
-    };
-    struct StateGroups {
-        std::uint64_t raster = 0, textures = 0, tev = 0;
-    };
-    struct DrawStateRecord {
-        std::uint32_t raster = 0;
-        const DirectTextureState* textures = nullptr;
-        TevUniforms tev;
-        StateGroups groups;
-        bool expanded = false;
-    };
-    struct DrawStateView {
-        const DirectRasterState& raster_state;
-        const TevUniforms& tev;
-        const decltype(DirectRasterState::raster)& raster;
-        const decltype(DirectRasterState::pixel_controls)& pixel_controls;
-        const decltype(DirectRasterState::alpha_write)& alpha_write;
-        const decltype(DirectRasterState::constant_alpha)& constant_alpha;
-        const decltype(DirectTextureState::coordinate_scale)& coordinate_scale;
-        const decltype(DirectTextureState::image_size)& image_size;
-        const decltype(DirectTextureState::indirect_scale)& indirect_scale;
-        const decltype(DirectTextureState::sampler_lod)& sampler_lod;
-        const decltype(DirectTextureState::indirect_rows)& indirect_rows;
-        const decltype(DirectTextureState::textures)& textures;
-        DrawStateView(const DirectRasterState& r, const DirectTextureState& t, const TevUniforms& v)
-            : raster_state(r), tev(v), raster(r.raster), pixel_controls(r.pixel_controls), alpha_write(r.alpha_write),
-              constant_alpha(r.constant_alpha), coordinate_scale(t.coordinate_scale), image_size(t.image_size),
-              indirect_scale(t.indirect_scale), sampler_lod(t.sampler_lod), indirect_rows(t.indirect_rows),
-              textures(t.textures) {}
-    };
-    // before runs first, then the draws, then after (deletions of objects they used).
-    struct Segment {
-        std::vector<std::function<void()>> before, after;
-        std::vector<Program*> warm;
-        std::vector<Record> records;
-        std::vector<DrawStateRecord> states;
-        std::vector<DirectRasterState> raster_states;
-        std::vector<std::shared_ptr<const void>> plans;
-        std::vector<Run> runs;
-        std::vector<std::uint8_t> vertices;
-        UniformBytes dynamic_vertices;
-        UniformBytes uniforms;
-        std::vector<std::uint32_t> indices;
-        bool drop = false;
-        std::optional<StripTile> tile;
-    };
     std::uint64_t rendered_flushes = 0, strip_states = 0;
     std::vector<Program*> warming;
-    std::mutex spare_mutex;
-    std::vector<std::shared_ptr<Segment>> spare_segments;
+    bool first_covers = false; // Of the segment's first draw (covers_scissor).
+    SegmentPool spare_segments;
 
     GlesDirectLimits limits;
     FramebufferFetch fetch;
@@ -167,7 +96,7 @@ struct GlesDirect::Impl {
     StreamCache streams{limits, clock, stats, unreported, objects};
     ProgramTable programs{limits, fetch, clock, stats, [this](auto program) { evicted(std::move(program)); }};
     std::optional<ProgramLinker> linker;
-    std::atomic<std::uint64_t> unready_draws{0};
+    std::optional<SegmentRenderer> renderer;
     std::vector<std::unique_ptr<Texture>> textures;
     std::unordered_multimap<std::uint64_t, Texture*> texture_index;
     std::vector<std::pair<std::uint32_t, GLuint>> samplers;
@@ -235,7 +164,7 @@ struct GlesDirect::Impl {
         std::uint32_t offset = 0;
     } last_post;
     std::vector<std::uint32_t> indices;
-    std::vector<Record> records;
+    std::vector<DrawRecord> records;
     std::vector<DrawStateRecord> states;
     std::vector<DirectRasterState> raster_states;
     // Recorded draws may still point at these plans.
@@ -266,7 +195,7 @@ struct GlesDirect::Impl {
         return index;
     }
     std::uint64_t next_state_group = 1;
-    std::vector<Run> runs;
+    std::vector<VertexRun> runs;
     template <class Result, std::size_t N> struct GroupPlan {
         std::uint64_t hash = 0, id = 0;
         TextureCmprModel cmpr{};
@@ -446,7 +375,7 @@ struct GlesDirect::Impl {
         std::uint64_t memory = 0, registers = 0, indices = 0, segment = 0, latch = 0;
         const Program* program = nullptr;
         bool full = false;
-        Blocks blocks;
+        UniformBlocks blocks;
         std::array<std::uint32_t, 3> latches{};
     } last_uniform;
     // The normal, binormal and tangent the XF latched; latch_components is 0, 3 or 9.
@@ -610,14 +539,6 @@ struct GlesDirect::Impl {
         last_textures.valid = false;
         batch.valid = false;
     }
-    GLuint vao = 0, vbo = 0, ibo = 0, ubo = 0, dynamic_vbo = 0;
-    struct FogRange {
-        float center;
-        std::array<float, 10> table;
-        GLuint buffer = 0;
-    };
-    std::array<FogRange, 4> fog_ranges{};
-    unsigned next_fog_range = 0;
     GLint uniform_alignment = 256;
 
     Impl(GlesDirectLimits l, FramebufferFetch f, Target t) : limits(l), fetch(f), target(std::move(t)) {
@@ -626,16 +547,8 @@ struct GlesDirect::Impl {
             [this] {
                 glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uniform_alignment);
                 if (uniform_alignment <= 0) uniform_alignment = 256;
-                glGenVertexArrays(1, &vao);
-                glGenBuffers(1, &vbo);
-                glGenBuffers(1, &ibo);
-                glGenBuffers(1, &ubo);
-                glGenBuffers(1, &dynamic_vbo);
-                glBindVertexArray(vao);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-                glBindVertexArray(0);
-                gl_check("direct renderer initialization");
                 linker.emplace(limits, fetch, [this](const auto& words) { return internal_sources(words); });
+                renderer.emplace(target, pass, *linker, vertex_arrays);
             },
             true);
     }
@@ -672,12 +585,7 @@ struct GlesDirect::Impl {
                     geometries.destroy_arenas();
                     vertex_arrays.destroy();
                     objects.destroy_names();
-                    glDeleteBuffers(1, &vbo);
-                    glDeleteBuffers(1, &ibo);
-                    glDeleteBuffers(1, &ubo);
-                    glDeleteBuffers(1, &dynamic_vbo);
-                    glDeleteVertexArrays(1, &vao);
-                    for (const auto& r : fog_ranges) glDeleteBuffers(1, &r.buffer);
+                    if (renderer) renderer->destroy();
                 },
                 true);
         } catch (...) {
@@ -717,7 +625,7 @@ struct GlesDirect::Impl {
     } instance_group;
     bool join_instances(Program& p, const State& state, const Draw& draw, const GeometryDraw& geometry,
                         std::uint32_t count, std::uint32_t low, std::uint32_t high,
-                        const std::array<std::uint32_t, 3>& latches, const Blocks& blocks) {
+                        const std::array<std::uint32_t, 3>& latches, const UniformBlocks& blocks) {
         if (!p.instanceable || records.empty() || geometry.format.matrices) return false;
         const unsigned pn = state.matrix_index(0);
         if (pn > 61) return false;
@@ -1851,7 +1759,7 @@ struct GlesDirect::Impl {
         // shared.
         std::array<std::uint32_t, 3> latches;
         pack_matrix_rows(state, p->plan->transform, true, latches);
-        const Blocks blocks{matrix_block(), shared_offset(state, *p, 0), post_offset(state, *p)};
+        const UniformBlocks blocks{matrix_block(), shared_offset(state, *p, 0), post_offset(state, *p)};
         // The batched vertex has no normals. With vertex materials, colour c holds what channel c reads, including its
         // register material parts.
         const auto materials = p->plan->vertex_materials;
@@ -2044,7 +1952,7 @@ struct GlesDirect::Impl {
                                      last_uniform.indices == state.matrix_index_revision() &&
                                      last_uniform.segment == clock.segment && last_uniform.latch == latch_used &&
                                      last_uniform.program == &p && last_uniform.full == full;
-        Blocks blocks;
+        UniformBlocks blocks;
         std::array<std::uint32_t, 3> latches{};
         if (uniform_current) {
             blocks = last_uniform.blocks;
@@ -2128,7 +2036,7 @@ struct GlesDirect::Impl {
                 part.index_offset += first * (g->short_indices ? 2 : 4);
                 low += g->vertex_base;
                 high += g->vertex_base;
-                const auto follows = [&](const Record& last) {
+                const auto follows = [&](const DrawRecord& last) {
                     auto next = last.geometry;
                     next.index_offset += last.count * (g->short_indices ? 2 : 4);
                     return next == part;
@@ -2223,7 +2131,7 @@ struct GlesDirect::Impl {
         check_segment();
     }
     void push_record(Program& p, std::uint32_t first, std::uint32_t count, std::uint32_t low, std::uint32_t high,
-                     const std::array<std::uint32_t, 3>& latches, std::uint32_t state, const Blocks& blocks,
+                     const std::array<std::uint32_t, 3>& latches, std::uint32_t state, const UniformBlocks& blocks,
                      const std::array<GLuint, 8>& bound, const std::array<GLuint, 8>& samplers_used) {
         const auto run_index = static_cast<std::uint32_t>(runs.size() - 1);
         if (!records.empty()) {
@@ -2244,285 +2152,6 @@ struct GlesDirect::Impl {
             limits.segment_bytes)
             flush();
     }
-    void bind_run(const Run& run) {
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        bind_format(run.format, run.base);
-    }
-    // tile: the framebuffer of the strip tile being drawn, or 0.
-    void fixed_state(bool depth, GLuint tile) {
-        gl.valid = false;
-        // Leaving an open pass makes a tiler store and load the whole EFB.
-        const bool stays_in_pass = !tile && !depth && target.color_framebuffer && pass.open(target.framebuffer);
-        if (stays_in_pass) pass.count(pass.switches_avoided);
-        efb_framebuffer = tile                                                  ? tile
-                          : depth || stays_in_pass || !target.color_framebuffer ? target.framebuffer
-                                                                                : target.color_framebuffer;
-        pass.bind(GL_FRAMEBUFFER, efb_framebuffer);
-        gl.strip = tile != 0;
-        glBindVertexArray(vao);
-        glDisable(GL_DITHER);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_RASTERIZER_DISCARD);
-        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-        glDisable(GL_SAMPLE_COVERAGE);
-        glEnable(GL_SCISSOR_TEST);
-        glFrontFace(GL_CW);
-        glBlendEquation(GL_FUNC_ADD);
-        for (unsigned i = 1; i < 14; ++i) glVertexAttrib4f(i, 0, 0, 0, 0);
-    }
-    GLuint efb_framebuffer = 0;
-    bool first_covers = false; // Of the segment's first draw (covers_scissor).
-    int tile_offset = 0;       // From the strip's columns to the tile's.
-    // Mali revalidates draw state on every call, so only changed fields are sent.
-    struct GlRaster {
-        bool valid = false, strip = false;
-        RasterRect viewport, scissor;
-        std::array<float, 2> depth_range{};
-        bool depth_mask = false, depth_test = false, cull = false, blend = false, subtract = false;
-        GLenum depth_func = 0, cull_face = 0, source = 0, destination = 0;
-        bool blend_alpha = false;
-        std::uint8_t alpha_factors = 0;
-        std::array<bool, 2> color_mask{};
-    } gl;
-    static bool same(const RasterRect& a, const RasterRect& b) {
-        return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
-    }
-    // lower: a split draw's part in the EFB rows below the frame.
-    void apply_raster(const DrawStateView& s, bool lower) {
-        const auto& r = s.raster;
-        bool fresh = !gl.valid;
-        gl.valid = true;
-        const bool strip = r.strip || lower;
-        if (gl.strip != strip) {
-            if (strip && !target.strip_framebuffer) throw std::runtime_error("direct renderer has no EFB strip target");
-            if (strip && target.strip_clears && target.strip_clears()) fresh = true;
-            else pass.bind(GL_FRAMEBUFFER, strip ? target.strip_framebuffer : efb_framebuffer);
-            gl.strip = strip;
-        }
-        const auto& viewport = lower ? r.strip_viewport : r.viewport;
-        const auto& scissor = lower ? r.strip_scissor : r.scissor;
-        if (fresh || !same(gl.viewport, viewport)) {
-            const auto v = divide_rect(viewport, target.divisor);
-            glViewport(v.x + tile_offset, v.y, v.width, v.height);
-            gl.viewport = viewport;
-        }
-        if (fresh || !same(gl.scissor, scissor)) {
-            const auto v = divide_rect(scissor, target.divisor);
-            glScissor(v.x + tile_offset, v.y, v.width, v.height);
-            gl.scissor = scissor;
-        }
-        if (fresh || gl.depth_range != r.depth_range) {
-            glDepthRangef(r.depth_range[0], r.depth_range[1]);
-            gl.depth_range = r.depth_range;
-        }
-        if (fresh || gl.depth_mask != r.depth_write) {
-            glDepthMask(r.depth_write);
-            gl.depth_mask = r.depth_write;
-        }
-        if (fresh || gl.depth_test != r.depth_test) {
-            if (r.depth_test) glEnable(GL_DEPTH_TEST);
-            else glDisable(GL_DEPTH_TEST);
-            gl.depth_test = r.depth_test;
-        }
-        if (r.depth_test) {
-            constexpr GLenum comparison[] = {GL_NEVER,   GL_LESS,     GL_EQUAL,  GL_LEQUAL,
-                                             GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-            const auto func = comparison[r.depth_compare];
-            if (fresh || gl.depth_func != func) {
-                glDepthFunc(func);
-                gl.depth_func = func;
-            }
-        }
-        const bool cull = r.cull != 0;
-        if (fresh || gl.cull != cull) {
-            if (cull) glEnable(GL_CULL_FACE);
-            else glDisable(GL_CULL_FACE);
-            gl.cull = cull;
-        }
-        if (cull) {
-            const GLenum face = r.cull == 1 ? GL_BACK : r.cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK;
-            if (fresh || gl.cull_face != face) {
-                glCullFace(face);
-                gl.cull_face = face;
-            }
-        }
-        const std::array<bool, 2> mask{{r.color_write, s.alpha_write}};
-        if (fresh || gl.color_mask != mask) {
-            glColorMask(mask[0], mask[0], mask[0], mask[1]);
-            gl.color_mask = mask;
-        }
-        if (fresh || gl.blend != r.blend) {
-            if (r.blend) glEnable(GL_BLEND);
-            else glDisable(GL_BLEND);
-            gl.blend = r.blend;
-        }
-        if (r.blend) {
-            if (fresh || gl.subtract != r.subtract || gl.alpha_factors != r.alpha_factors) {
-                const GLenum colour = r.subtract ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD;
-                glBlendEquationSeparate(colour, r.alpha_factors ? GL_FUNC_ADD : colour);
-                gl.subtract = r.subtract;
-            }
-            const auto source = blend_factor(r.source_factor, true),
-                       destination = blend_factor(r.destination_factor, false);
-            if (fresh || gl.source != source || gl.destination != destination || gl.blend_alpha != r.blend_alpha ||
-                gl.alpha_factors != r.alpha_factors) {
-                if (r.alpha_factors)
-                    glBlendFuncSeparate(source, destination, r.alpha_factors == 1 ? GL_ONE : GL_ZERO, GL_ZERO);
-                else if (r.blend_alpha) glBlendFunc(source, destination);
-                else glBlendFuncSeparate(source, destination, GL_ONE, GL_ZERO);
-                gl.source = source;
-                gl.destination = destination;
-                gl.blend_alpha = r.blend_alpha;
-                gl.alpha_factors = r.alpha_factors;
-            }
-        }
-    }
-    enum UniformChange : std::uint16_t {
-        tev_colors = 1,
-        alpha_reference = 2,
-        z_bias = 4,
-        constant_alpha = 8,
-        fog_parameters = 16,
-        coordinate_scales = 32,
-        indirect = 64,
-        lod_bias = 128
-    };
-    static std::uint16_t uniform_changes(const StateGroups& a, const StateGroups& b) {
-        std::uint16_t changes = 0;
-        if (a.tev != b.tev) changes |= tev_colors | alpha_reference | z_bias;
-        if (a.raster != b.raster) changes |= constant_alpha | fog_parameters;
-        if (a.textures != b.textures) changes |= coordinate_scales | indirect | lod_bias;
-        return changes;
-    }
-    void prepare_record_changes() {
-        const DrawStateRecord* previous = nullptr;
-        std::array<GLuint, 8> textures{}, samplers{};
-        std::uint8_t bound = 0;
-        for (auto& record : records) {
-            const auto& state = states[record.state];
-            auto& program = *record.program;
-            if (program.uniform_record_segment == clock.segment)
-                record.uniform_changes = uniform_changes(states[program.uniform_record_state].groups, state.groups);
-            program.uniform_record_segment = clock.segment;
-            program.uniform_record_state = record.state;
-            if (previous)
-                record.raster_changed =
-                    previous->groups.raster != state.groups.raster || previous->expanded != state.expanded;
-            previous = &state;
-            record.texture_changes = 0;
-            for (unsigned map = 0; map < 8; ++map)
-                if (program.plan->maps & (1u << map)) {
-                    if (!(bound & (1u << map)) || textures[map] != record.textures[map] ||
-                        samplers[map] != record.samplers[map])
-                        record.texture_changes |= 1u << map;
-                    textures[map] = record.textures[map];
-                    samplers[map] = record.samplers[map];
-                    bound |= 1u << map;
-                }
-        }
-    }
-    GLuint fog_range_buffer(const GlesRasterPlan::Fog& fog) {
-        for (const auto& r : fog_ranges)
-            if (r.buffer && r.center == fog.center && r.table == fog.table) return r.buffer;
-        auto& r = fog_ranges[next_fog_range++ % fog_ranges.size()];
-        if (!r.buffer) glGenBuffers(1, &r.buffer);
-        r.center = fog.center;
-        r.table = fog.table;
-        const auto columns = fog_range_columns(fog, target.divisor);
-        glBindBuffer(GL_UNIFORM_BUFFER, r.buffer);
-        glBufferData(GL_UNIFORM_BUFFER, sizeof(columns), columns.data(), GL_STATIC_DRAW);
-        return r.buffer;
-    }
-    void apply_fast_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
-        auto& g = p.linked;
-        if (changes & tev_colors)
-            for (unsigned i = 0; i < 4; ++i) {
-                const auto& r = s.tev.registers[i];
-                const auto& k = s.tev.konst[i];
-                if (g.registers[i].update(r))
-                    glUniform4f(g.registers[i].location, r[0] / 255.0f, r[1] / 255.0f, r[2] / 255.0f, r[3] / 255.0f);
-                if (g.konst[i].update(k))
-                    glUniform4f(g.konst[i].location, k[0] / 255.0f, k[1] / 255.0f, k[2] / 255.0f, k[3] / 255.0f);
-            }
-        if ((changes & alpha_reference) && g.alpha.update(s.tev.alpha_reference)) {
-            if (const auto minimum = alpha_test_minimum(p.plan->tev, s.tev.alpha_reference))
-                glUniform1f(g.alpha.location, (float(*minimum) - 0.5f) / 255.0f);
-            else glUniform2i(g.alpha.location, s.tev.alpha_reference[0], s.tev.alpha_reference[1]);
-        }
-        if ((changes & z_bias) && p.plan->z_texture.op && g.z_bias.update({{s.tev.z_texture_bias}}))
-            glUniform1ui(g.z_bias.location, s.tev.z_texture_bias);
-        if ((changes & constant_alpha) && p.plan->constant_alpha && g.constant_alpha.update(s.constant_alpha))
-            glUniform3f(g.constant_alpha.location, s.constant_alpha[0], s.constant_alpha[1], s.constant_alpha[2]);
-        if ((changes & fog_parameters) && (p.plan->fog & 7)) {
-            const auto& fog = s.raster.fog;
-            if (g.fog.update(fog.parameters)) glUniform4fv(g.fog.location, 1, fog.parameters.data());
-            if (g.fog_color.update(fog.color)) glUniform3fv(g.fog_color.location, 1, fog.color.data());
-            if (fast_fog_skips(p.plan->fog) && g.fog_start.update({{fog_start(fog)}}))
-                glUniform1f(g.fog_start.location, g.fog_start.value[0]);
-        }
-        if (changes & coordinate_scales)
-            for (unsigned i = 0; i < 16; ++i)
-                if (g.scales[i].update(s.coordinate_scale[i]))
-                    glUniform2f(g.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
-        if ((changes & indirect) && indirect_coordinates(p.plan->indirect)) {
-            for (unsigned i = 0; i < 16; ++i)
-                if (g.image_sizes[i].update(s.image_size[i]))
-                    glUniform2f(g.image_sizes[i].location, s.image_size[i][0], s.image_size[i][1]);
-        }
-        if ((changes & indirect) && p.plan->indirect.lookup_mask) {
-            for (unsigned i = 0; i < 4; ++i)
-                if (g.indirect_scales[i].update(s.indirect_scale[i]))
-                    glUniform4f(g.indirect_scales[i].location, s.indirect_scale[i][0], s.indirect_scale[i][1],
-                                s.indirect_scale[i][2], s.indirect_scale[i][3]);
-            const auto rows = fast_indirect_rows(s.indirect_rows);
-            for (unsigned i = 0; i < 6; ++i)
-                if (g.indirect_rows[i].update(rows[i]))
-                    glUniform4i(g.indirect_rows[i].location, rows[i][0], rows[i][1], rows[i][2], rows[i][3]);
-        }
-        if (changes & lod_bias)
-            for (unsigned map = 0; map < 8; ++map)
-                if ((p.plan->biased_maps & (1u << map)) && g.bias[map].update({{s.sampler_lod[map][0]}}))
-                    glUniform1f(g.bias[map].location, s.sampler_lod[map][0]);
-    }
-    void apply_uniforms(Program& p, const DrawStateView& s, std::uint16_t changes) {
-        auto& g = p.linked;
-        if (p.plan->fast) return apply_fast_uniforms(p, s, changes);
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto& r = s.tev.registers[i];
-            const auto& k = s.tev.konst[i];
-            if (g.registers[i].update(r)) glUniform4i(g.registers[i].location, r[0], r[1], r[2], r[3]);
-            if (g.konst[i].update(k)) glUniform4i(g.konst[i].location, k[0], k[1], k[2], k[3]);
-        }
-        if (p.plan->rgba6 && g.pixel.update(s.pixel_controls))
-            glUniform4ui(g.pixel.location, s.pixel_controls[0], s.pixel_controls[1], s.pixel_controls[2],
-                         s.pixel_controls[3]);
-        if (g.alpha.update(s.tev.alpha_reference))
-            glUniform2i(g.alpha.location, s.tev.alpha_reference[0], s.tev.alpha_reference[1]);
-        if (p.plan->z_texture.op && g.z_bias.update({{s.tev.z_texture_bias}}))
-            glUniform1ui(g.z_bias.location, s.tev.z_texture_bias);
-        for (unsigned i = 0; i < 16; ++i)
-            if (g.scales[i].update(s.coordinate_scale[i]))
-                glUniform2f(g.scales[i].location, s.coordinate_scale[i][0], s.coordinate_scale[i][1]);
-        if (indirect_coordinates(p.plan->indirect)) {
-            for (unsigned i = 0; i < 16; ++i)
-                if (g.image_sizes[i].update(s.image_size[i]))
-                    glUniform2f(g.image_sizes[i].location, s.image_size[i][0], s.image_size[i][1]);
-        }
-        if (p.plan->indirect.lookup_mask) {
-            for (unsigned i = 0; i < 4; ++i)
-                if (g.indirect_scales[i].update(s.indirect_scale[i]))
-                    glUniform4f(g.indirect_scales[i].location, s.indirect_scale[i][0], s.indirect_scale[i][1],
-                                s.indirect_scale[i][2], s.indirect_scale[i][3]);
-            for (unsigned i = 0; i < 6; ++i)
-                if (g.indirect_rows[i].update(s.indirect_rows[i]))
-                    glUniform4i(g.indirect_rows[i].location, s.indirect_rows[i][0], s.indirect_rows[i][1],
-                                s.indirect_rows[i][2], s.indirect_rows[i][3]);
-        }
-        for (unsigned map = 0; map < 8; ++map)
-            if ((p.plan->maps & (1u << map)) && g.sampler_lod[map].update(s.sampler_lod[map]))
-                glUniform4f(g.sampler_lod[map].location, s.sampler_lod[map][0], s.sampler_lod[map][1],
-                            s.sampler_lod[map][2], s.sampler_lod[map][3]);
-    }
     void flush(bool drop = false) {
         if (records.empty() && objects.empty() && warming.empty()) {
             reset_segment();
@@ -2530,17 +2159,8 @@ struct GlesDirect::Impl {
         }
         if (!drop && !records.empty()) ++rendered_flushes;
         streams.end_segment();
-        prepare_record_changes();
-        std::shared_ptr<Segment> segment_data;
-        {
-            std::lock_guard<std::mutex> lock(spare_mutex);
-            if (!spare_segments.empty()) {
-                segment_data = std::move(spare_segments.back());
-                spare_segments.pop_back();
-            }
-        }
-        if (!segment_data) segment_data = std::make_shared<Segment>();
-        auto& seg = *segment_data;
+        const auto segment = spare_segments.take();
+        auto& seg = *segment;
         seg.drop = drop;
         seg.tile = drop ? std::optional<StripTile>{} : strip_tile();
         objects.swap_creations(seg.before);
@@ -2550,6 +2170,7 @@ struct GlesDirect::Impl {
         seg.runs.swap(runs);
         seg.raster_states.swap(raster_states);
         seg.plans.swap(retired_plans);
+        seg.mark_changes(clock.segment);
         if (uniforms.size() < uniform_reach) uniforms.resize(uniform_reach);
         stats.uniform_bytes += uniforms.size();
         seg.dynamic_vertices.swap(streams.dynamic_vertices());
@@ -2558,290 +2179,12 @@ struct GlesDirect::Impl {
         seg.indices.swap(indices);
         reset_segment();
         objects.swap_deletions(seg.after);
-        run_gl([this, segment_data] { execute(segment_data); }, false);
-    }
-    void execute(const std::shared_ptr<Segment>& segment_data) {
-        auto& seg = *segment_data;
-        {
-            sync_stats::Task timed("seg: creations");
-            for (auto& op : seg.before) op();
-        }
-        if (!seg.records.empty()) {
-            if (seg.drop) {
-                // Uniform deltas are recorded against the program's previous draw, which never ran.
-                for (auto& r : seg.records) r.program->linked.uniform_chain_valid = false;
-                stats.dropped_draws += seg.records.size();
-            } else {
-                draw_segment(seg);
-            }
-        }
-        // After the visible draws, whose programs go first.
-        for (Program* p : seg.warm)
-            if (!p->linked.name && !p->linked.rejected && linker->building()) linker->ready(*p);
-        {
-            sync_stats::Task timed("seg: deletions");
-            for (auto& op : seg.after) op();
-        }
-        seg.before.clear();
-        seg.after.clear();
-        seg.warm.clear();
-        seg.records.clear();
-        seg.states.clear();
-        seg.runs.clear();
-        seg.dynamic_vertices.clear();
-        seg.vertices.clear();
-        seg.uniforms.clear();
-        seg.indices.clear();
-        seg.raster_states.clear();
-        seg.plans.clear();
-        std::lock_guard<std::mutex> lock(spare_mutex);
-        if (spare_segments.size() < 4) spare_segments.push_back(segment_data);
-    }
-    // With one fragment output and a destination factor that reads the TEV alpha, the constant alpha needs a second
-    // draw over the first one's pixels.
-    void alpha_pass(Program& p, const DrawStateView& s) {
-        auto& g = p.linked;
-        const auto& r = s.raster;
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
-        glDisable(GL_BLEND);
-        if (r.depth_test && r.depth_write) {
-            glDepthMask(GL_FALSE);
-            glDepthFunc(GL_EQUAL);
-        }
-        const std::array<float, 3> constant{{s.constant_alpha[0], 0.0f, 0.0f}};
-        if (g.constant_alpha.update(constant))
-            glUniform3f(g.constant_alpha.location, constant[0], constant[1], constant[2]);
-    }
-    void end_alpha_pass(Program& p, const DrawStateView& s) {
-        auto& g = p.linked;
-        const auto& r = s.raster;
-        glColorMask(gl.color_mask[0], gl.color_mask[0], gl.color_mask[0], gl.color_mask[1]);
-        glEnable(GL_BLEND);
-        if (r.depth_test && r.depth_write) {
-            glDepthMask(GL_TRUE);
-            glDepthFunc(gl.depth_func);
-        }
-        if (g.constant_alpha.update(s.constant_alpha))
-            glUniform3f(g.constant_alpha.location, s.constant_alpha[0], s.constant_alpha[1], s.constant_alpha[2]);
-    }
-    void draw_segment(const Segment& seg) {
-        linker->begin_segment();
-        const auto& records = seg.records;
-        const auto& states = seg.states;
-        const auto& runs = seg.runs;
-        TilePlace tile;
-        if (seg.tile && std::all_of(records.begin(), records.end(), [&](const Record& r) {
-                return r.program->linked.name || linker->ready(*r.program);
-            })) {
-            for (const auto& r : records)
-                for (unsigned maps = r.program->plan->maps; maps; maps &= maps - 1)
-                    settle_copy(r.textures[__builtin_ctz(maps)]);
-            tile = target.strip_tile(*seg.tile);
-            tile_offset = tile.column - seg.tile->rectangle.x;
-            ++stats.strip_tiles;
-        } else if (target.before_draws)
-            target.before_draws(std::any_of(records.begin(), records.end(), [&](const Record& r) {
-                const auto& raster = seg.raster_states[states[r.state].raster].raster;
-                return raster.strip || raster.split;
-            }));
-        std::optional<sync_stats::Task> phase(std::in_place, "seg: buffer data");
-        if (!seg.dynamic_vertices.empty()) {
-            glBindBuffer(GL_ARRAY_BUFFER, dynamic_vbo);
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(seg.dynamic_vertices.size()),
-                         seg.dynamic_vertices.data(), GL_STREAM_DRAW);
-        }
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(seg.vertices.size()), seg.vertices.data(),
-                     GL_STREAM_DRAW);
-        glBindVertexArray(vao);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(seg.indices.size() * 4), seg.indices.data(),
-                     GL_STREAM_DRAW);
-        glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-        glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(seg.uniforms.size()), seg.uniforms.data(),
-                     GL_STREAM_DRAW);
-        phase.reset();
-        phase.emplace("seg: draws");
-        const bool depth = std::any_of(records.begin(), records.end(), [&](const Record& r) {
-            const auto& raster = seg.raster_states[states[r.state].raster].raster;
-            return raster.depth_test && (raster.depth_compare != 7 || raster.depth_write);
-        });
-        fixed_state(depth, tile.framebuffer);
-        const Program* program = nullptr;
-        GLuint bound_vao = vao, bound_fog = 0;
-        std::uint32_t run = ~0u, state = ~0u, active_unit = ~0u;
-        Blocks bound_blocks{no_block, no_block, no_block};
-        std::array<GLuint, 8> bound{}, bound_samplers{};
-        std::array<std::uint32_t, 3> latches{{~0u, ~0u, ~0u}};
-        bool fresh = true;
-        bool raster_current = false, lower_current = false;
-        std::uint8_t texture_current = 0;
-        const Record* last_issued = nullptr;
-        const auto issue = [&](const Record& r, bool lower) {
-            // Uniform deltas are recorded against the program's previous draw.
-            if (last_issued && last_issued != &r - 1 && last_issued != &r) {
-                r.program->linked.uniform_chain_valid = false;
-                texture_current = 0;
-            }
-            const bool in_order = last_issued == &r - 1 || last_issued == &r;
-            last_issued = &r;
-            if (!r.program->plan->fast && target.format(r.program->plan->rgba6)) {
-                fixed_state(depth, 0);
-                fresh = true;
-            }
-            if (fresh) {
-                program = nullptr;
-                run = state = active_unit = ~0u;
-                bound_blocks = {no_block, no_block, no_block};
-                latches = {{~0u, ~0u, ~0u}};
-                bound_vao = vao;
-                for (unsigned i = 0; i < 8; ++i) {
-                    bound[i] = ~0u;
-                    bound_samplers[i] = ~0u;
-                }
-                fresh = false;
-                raster_current = false;
-                texture_current = 0;
-            }
-            if (!r.program->linked.name && !linker->ready(*r.program)) {
-                if (!lower) ++unready_draws;
-                r.program->linked.uniform_chain_valid = false;
-                raster_current = false;
-                texture_current &= ~r.program->plan->maps;
-                return;
-            }
-            if (program != r.program) {
-                glUseProgram(r.program->linked.name);
-                program = r.program;
-            }
-            const auto vertex_array =
-                r.resident ? vertex_arrays.of(r.geometry.buffer, r.geometry.format, r.geometry.split) : vao;
-            if (bound_vao != vertex_array) {
-                glBindVertexArray(vertex_array);
-                bound_vao = vertex_array;
-            }
-            if (r.resident && r.geometry.split) {
-                glBindVertexBuffer(0, dynamic_vbo, r.geometry.dynamic_offset, r.geometry.format.moving_stride());
-                glBindVertexBuffer(1, r.geometry.buffer, r.geometry.static_offset, r.geometry.format.stride);
-            }
-            if (!r.resident && run != r.run) {
-                bind_run(runs[r.run]);
-                run = r.run;
-            }
-            const auto& format = r.resident ? r.geometry.format : runs[r.run].format;
-            if (!format.matrices && latches != r.latches) {
-                glVertexAttribI4ui(14, r.latches[0], r.latches[1], r.latches[2], 0);
-                latches = r.latches;
-            }
-            const auto& b = r.blocks;
-            if (bound_blocks.matrices != b.matrices)
-                glBindBufferRange(GL_UNIFORM_BUFFER, 2, ubo, b.matrices, transform_matrix_bytes);
-            if (bound_blocks.shared != b.shared)
-                glBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, b.shared, transform_shared_bytes);
-            if (b.post != no_block && bound_blocks.post != b.post)
-                glBindBufferRange(GL_UNIFORM_BUFFER, 3, ubo, b.post, transform_post_bytes);
-            bound_blocks = {b.matrices, b.shared, b.post == no_block ? bound_blocks.post : b.post};
-            if (r.instances)
-                glBindBufferRange(GL_UNIFORM_BUFFER, 1, ubo, r.instance_offset,
-                                  static_cast<GLsizeiptr>(r.instances) * transform_instance_rows * 16);
-            const auto& entry = states[r.state];
-            const DrawStateView s(seg.raster_states[entry.raster], *entry.textures, entry.tev);
-            if (!raster_current || lower != lower_current || (state != r.state && (r.raster_changed || !in_order))) {
-                apply_raster(s, lower);
-                pass.drawn();
-            }
-            if (r.program->range_fog()) {
-                const auto buffer = fog_range_buffer(s.raster.fog);
-                if (bound_fog != buffer) {
-                    glBindBufferBase(GL_UNIFORM_BUFFER, 4, buffer);
-                    bound_fog = buffer;
-                }
-            }
-            state = r.state;
-            raster_current = true;
-            lower_current = lower;
-            apply_uniforms(*r.program, s, r.program->linked.uniform_chain_valid ? r.uniform_changes : 0xffff);
-            r.program->linked.uniform_chain_valid = true;
-            unsigned changed = r.texture_changes | (r.program->plan->maps & ~texture_current);
-            while (changed) {
-                const unsigned map = __builtin_ctz(changed);
-                changed &= changed - 1;
-                if (bound[map] != r.textures[map]) {
-                    if (active_unit != map) {
-                        glActiveTexture(GL_TEXTURE0 + map);
-                        active_unit = map;
-                    }
-                    glBindTexture(GL_TEXTURE_2D, r.textures[map]);
-                    bound[map] = r.textures[map];
-                }
-                if (bound_samplers[map] != r.samplers[map]) {
-                    glBindSampler(map, r.samplers[map]);
-                    bound_samplers[map] = r.samplers[map];
-                }
-            }
-            texture_current |= r.program->plan->maps;
-            // Without bounds, drivers scan the indices for the vertex range.
-            const auto submit = [&] {
-                if (r.resident && r.instances) {
-                    const auto& g = r.geometry;
-                    glDrawElementsInstancedBaseVertex(GL_TRIANGLES, static_cast<GLsizei>(r.count),
-                                                      g.short_indices ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-                                                      reinterpret_cast<const void*>(std::uintptr_t{g.index_offset}),
-                                                      static_cast<GLsizei>(r.instances), g.base_vertex);
-                } else if (r.resident) {
-                    const auto& g = r.geometry;
-                    glDrawRangeElementsBaseVertex(GL_TRIANGLES, r.low, r.high, static_cast<GLsizei>(r.count),
-                                                  g.short_indices ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-                                                  reinterpret_cast<const void*>(std::uintptr_t{g.index_offset}),
-                                                  g.base_vertex);
-                } else {
-                    glDrawRangeElements(GL_TRIANGLES, r.low, r.high, static_cast<GLsizei>(r.count), GL_UNSIGNED_INT,
-                                        reinterpret_cast<const void*>(std::uintptr_t{r.first} * 4));
-                }
-            };
-            submit();
-            ++stats.submissions;
-            if (s.raster.alpha_factors == 2 && r.program->plan->constant_alpha && s.constant_alpha[0] != 0) {
-                alpha_pass(*r.program, s);
-                submit();
-                end_alpha_pass(*r.program, s);
-                ++stats.submissions;
-            }
-        };
-        const auto lower_part = [&](const Record& r) {
-            const auto& raster = seg.raster_states[states[r.state].raster].raster;
-            return raster.strip || raster.split;
-        };
-        // Strip draws run after the frame's: the targets share no pixels, and each then needs one pass. Programs that
-        // are not fast reinterpret the EFB format in draw order.
-        const bool defer =
-            std::all_of(records.begin(), records.end(), [](const Record& r) { return r.program->plan->fast; });
-        bool any_lower = false;
-        for (auto& r : records) {
-            const auto& raster = seg.raster_states[states[r.state].raster].raster;
-            any_lower |= raster.strip || raster.split;
-            if (!defer || !raster.strip) issue(r, false);
-            else r.program->linked.uniform_chain_valid = false;
-            if (!defer && raster.split) issue(r, true);
-        }
-        if (defer && any_lower) {
-            for (auto& r : records)
-                if (lower_part(r)) {
-                    r.program->linked.uniform_chain_valid = false;
-                    issue(r, seg.raster_states[states[r.state].raster].raster.split);
-                }
-            // The next segment's deltas start from the last recorded draw.
-            for (auto& r : records) r.program->linked.uniform_chain_valid = false;
-        }
-        for (unsigned map = 0; map < 8; ++map) glBindSampler(map, 0);
-        glBindVertexArray(0);
-        if (gl.strip) {
-            pass.bind(GL_FRAMEBUFFER, efb_framebuffer);
-            gl.strip = false;
-        }
-        tile_offset = 0;
-        gl_check("direct GX segment");
-        ++stats.segments;
+        run_gl(
+            [this, segment] {
+                renderer->execute(*segment);
+                spare_segments.give_back(segment);
+            },
+            false);
     }
     void reset_segment() {
         vertices.clear();
@@ -2930,8 +2273,8 @@ GlesDirectStats GlesDirect::stats() const {
     result.textures = impl_->textures.size();
     result.geometries = impl_->geometries.size();
     result.programs = impl_->programs.size();
-    result.unready_draws = impl_->unready_draws.load();
     if (impl_->linker) impl_->linker->report(result);
+    if (impl_->renderer) impl_->renderer->report(result);
     return result;
 }
 
