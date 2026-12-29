@@ -24,130 +24,67 @@
 #include "texel_store.hpp"
 #include "write_backs.hpp"
 
-#if defined(__linux__)
-#include <pthread.h>
-#endif
 #include <algorithm>
+#include <array>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <cstdio>
-#include <deque>
-#include <functional>
-#include <exception>
-#include <future>
-#include <mutex>
-#include <optional>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
-#include <limits>
+#include <exception>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <thread>
-#include <type_traits>
-#include <tuple>
-#ifdef __linux__
-#include <sys/resource.h>
-#endif
+#include <utility>
+#include <vector>
 
 namespace starlet::gx {
 using namespace gl;
-namespace {}
+namespace {
+std::uint32_t packed_depth(const std::uint8_t* p) {
+    return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
+}
+std::uint32_t argb(const std::uint8_t* p) { return (std::uint32_t(p[3]) << 24) | packed_depth(p); }
+}
 
 // The GL thread is submission's, or the owner's while that does not run. Functions here that call GL run on it; those
 // that queue work with execute() run on the owner thread. The presentation thread has a context of its own.
 struct GlesRenderer::Impl {
     std::thread::id owner = std::this_thread::get_id();
     GlesLimits limits;
-    const EfbShape efb{limits};
-    GpuTraits gpu;
-    const CopyRules rules{efb, limits.direct.shading == DirectShading::fast};
     GlesStats stats;
-    RenderPass render_pass;
+    std::atomic<bool> failed{false};
+    bool context_valid = false;
     TextureCache capture_cache;
     VertexCache geometry_cache;
-    bool context_valid = false;
-    std::atomic<bool> failed{false};
-    bool rgba6 = false;
-    EfbSurfaces surfaces{efb, render_pass};
-    GLuint vao = 0;
-    GLuint format_program = 0;
-    GLint format_source = -1;
-    // Fast shading keeps XFB copies in RGB, without the YUYV encode and VI decode passes.
-    bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
-    FrameFences frames{render_pass};
-    PacketRenderer packets{limits, efb, gpu, stats, render_pass, vao};
     std::unique_ptr<GlesDirect> direct;
     // direct, for resident_in on other threads.
     std::atomic<GlesDirect*> shared_direct{nullptr};
+    std::function<void()> swap;
+
+    const EfbShape efb{limits};
+    const CopyRules rules{efb, limits.direct.shading == DirectShading::fast};
+    GpuTraits gpu;
+    GLuint vao = 0;
+    RenderPass render_pass;
     const InternalShaders shaders{efb, gpu, shared_direct};
     PassContext passes{render_pass, shaders, stats, vao, {}};
+    EfbSurfaces surfaces{efb, render_pass};
     TexelStore texel_store{render_pass, stats};
-    Materializer materializer{render_pass, gpu, texel_store};
-    WriteBacks write_backs{passes, gpu, texel_store, [this](std::shared_ptr<Readback> r) { read_back(std::move(r)); }};
-    // After the copies' passes.
-    void read_back(std::shared_ptr<Readback> r) {
-        flush_copies();
-        sync_stats::Context ctx("gl: write-back readback");
-        execute(
-            [this, r = std::move(r)] {
-                try {
-                    write_backs.read_back(r, surfaces.framebuffer);
-                } catch (...) {
-                    failed = true;
-                    throw;
-                }
-            },
-            false);
-    }
     EfbReader reader{efb, surfaces, passes};
     EfbSnapshots snapshots{efb, surfaces, gpu, render_pass, reader, texel_store};
     DepthReadbacks depth_readbacks{efb, surfaces, render_pass, reader};
+    Materializer materializer{render_pass, gpu, texel_store};
+    WriteBacks write_backs{passes, gpu, texel_store, [this](std::shared_ptr<Readback> r) { read_back(std::move(r)); }};
+    PacketRenderer packets{limits, efb, gpu, stats, render_pass, vao};
     CopyRenderer copy_renderer{efb, rules, surfaces, passes};
     ClearProgram clear_program{passes};
     EfbStrip strip{efb, rules, surfaces, gpu, passes, copy_renderer, clear_program};
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
-    bool bloom_open = false;
-    bool offscreen_open = false;
-    // GL thread. Constant clears wait for the next task and start its pass: [0] the EFB's, [1] an offscreen pass's.
-    std::vector<EfbClear> waiting_clears[2];
-    bool offscreen_attached = false;
-    void settle_clear() {
-        auto& waiting = waiting_clears[offscreen_attached];
-        if (waiting.empty()) return;
-        const auto operations = std::move(waiting);
-        waiting.clear();
-        for (const auto& operation : operations) clear_efb_now(operation, true);
-    }
-    // Bottom row first, as of live_depth_writes. Depth peeks share it until the next EFB write.
-    std::vector<std::uint8_t> live_depth;
-    // The strip's rows.
-    std::shared_ptr<const std::vector<std::uint8_t>> live_strip_depth;
-    std::uint64_t live_strip_writes = ~std::uint64_t{0};
-    // Clears and packet draws; GlesDirect counts its own.
-    std::uint64_t other_strip_writes = 0;
-    std::uint64_t strip_writes() const { return other_strip_writes + (direct ? direct->strip_states() : 0); }
-    void count_strip_write(const EfbClear& clear) {
-        if (clear.strip_rectangle.width && clear.strip_rectangle.height) ++other_strip_writes;
-    }
-    std::uint32_t strip_depth_at(const std::vector<std::uint8_t>& depth, int x, int y) const {
-        const auto* p = &depth[(std::size_t(EfbLayout::rows - 1 - y) * efb.width + x) *
-                               4]; // The strip's top row is its last GL row.
-        return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
-    }
-    std::uint64_t live_depth_writes = ~std::uint64_t{0};
-    std::uint64_t efb_writes = 0;
-    bool skipping = false, skip_touched = false;
-    std::uint64_t skip_flushes = 0;
-    std::array<std::uint8_t, 4> region_miss_pixel{};
-    void wait_collected(const std::function<void()>& collect, const std::function<bool()>& arrived,
-                        const char* timeout);
-    void wait_write_back(const WriteBack& w);
-    void wait_readback(int index);
-    // Null when peeks go to the live EFB.
-    const std::uint8_t* peek_snapshot(int x, int y, bool color);
-    // scale: 1, 2 or 4.
-    int snapshot(const EfbRegion& requested, int scale);
+    FrameFences frames{render_pass};
+    Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { display_copies.draw(f); }};
+    DisplayCopies display_copies{efb, surfaces, passes, presentation};
     Submission submission{failed, limits.queued_tasks,
                           [this] { return depth_readbacks.pending() || snapshots.pending() || write_backs.pending(); },
                           [this](bool idle) {
@@ -155,20 +92,33 @@ struct GlesRenderer::Impl {
                               if (depth_readbacks.pending()) depth_readbacks.collect();
                               if (write_backs.pending()) write_backs.collect(0, idle);
                           }};
-    // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
-    void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
-        if (!keeps_clears)
-            op = [this, inner = std::move(op)] {
-                strip.render_copies();
-                settle_clear();
-                inner();
-            };
-        submission.run(std::move(op), wait);
-    }
-    std::function<void()> swap;
-    Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { display_copies.draw(f); }};
-    DisplayCopies display_copies{efb, surfaces, passes, presentation};
+
+    // Owner thread.
     PresentationHistory history;
+    // Copies wait until something else reaches the renderer, because until then they read the same EFB and can share
+    // passes.
+    std::vector<PendingCopy> pending_copies;
+    bool bloom_open = false, offscreen_open = false;
+    bool skipping = false, skip_touched = false;
+    std::uint64_t skip_flushes = 0;
+    std::uint64_t efb_writes = 0;
+    // Clears and packet draws; GlesDirect counts its own.
+    std::uint64_t other_strip_writes = 0;
+    // Depth peeks share a readback until the next write. Bottom row first.
+    std::vector<std::uint8_t> live_depth;
+    std::uint64_t live_depth_writes = ~std::uint64_t{0};
+    std::shared_ptr<const std::vector<std::uint8_t>> live_strip_depth;
+    std::uint64_t live_strip_writes = ~std::uint64_t{0};
+    std::array<std::uint8_t, 4> region_miss_pixel{};
+
+    // GL thread.
+    bool rgba6 = false;
+    GLuint format_program = 0;
+    GLint format_source = -1;
+    bool offscreen_attached = false;
+    // Constant clears wait for the next task and start its pass: [0] the EFB's, [1] an offscreen pass's.
+    std::vector<EfbClear> waiting_clears[2];
+
     explicit Impl(GlesLimits budget)
         : limits(budget), capture_cache({budget.texture_bytes, std::min<std::size_t>(budget.textures, 256)}),
           geometry_cache(budget.geometry) {}
@@ -197,6 +147,56 @@ struct GlesRenderer::Impl {
         reader.destroy();
         texel_store.destroy();
         materializer.destroy();
+    }
+    // Fast shading keeps XFB copies in RGB, without the YUYV encode and VI decode passes.
+    bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
+    std::uint64_t strip_writes() const { return other_strip_writes + (direct ? direct->strip_states() : 0); }
+    void count_strip_write(const EfbClear& clear) {
+        if (clear.strip_rectangle.width && clear.strip_rectangle.height) ++other_strip_writes;
+    }
+    void wait_collected(const std::function<void()>& collect, const std::function<bool()>& arrived,
+                        const char* timeout);
+    void wait_write_back(const WriteBack& w);
+    void wait_readback(int index);
+    // Null when peeks go to the live EFB.
+    const std::uint8_t* peek_snapshot(int x, int y, bool color);
+    // scale: 1, 2 or 4.
+    int snapshot(const EfbRegion& requested, int scale);
+    // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
+    void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
+        if (!keeps_clears)
+            op = [this, inner = std::move(op)] {
+                strip.render_copies();
+                settle_clear();
+                inner();
+            };
+        submission.run(std::move(op), wait);
+    }
+    // After the copies' passes.
+    void read_back(std::shared_ptr<Readback> r) {
+        flush_copies();
+        sync_stats::Context ctx("gl: write-back readback");
+        execute(
+            [this, r = std::move(r)] {
+                try {
+                    write_backs.read_back(r, surfaces.framebuffer);
+                } catch (...) {
+                    failed = true;
+                    throw;
+                }
+            },
+            false);
+    }
+    void settle_clear() {
+        auto& waiting = waiting_clears[offscreen_attached];
+        if (waiting.empty()) return;
+        const auto operations = std::move(waiting);
+        waiting.clear();
+        for (const auto& operation : operations) clear_efb_now(operation, true);
+    }
+    std::uint32_t strip_depth_at(const std::vector<std::uint8_t>& depth, int x, int y) const {
+        // The strip's top row is its last GL row.
+        return packed_depth(&depth[(std::size_t(EfbLayout::rows - 1 - y) * efb.width + x) * 4]);
     }
     void ensure_direct() {
         if (direct) return;
@@ -352,9 +352,6 @@ struct GlesRenderer::Impl {
         render_pass.end();
         ++stats.invalidations;
     }
-    // Copies wait until something else reaches the renderer, because until then they read the same EFB and can share
-    // passes.
-    std::vector<PendingCopy> pending_copies;
     // Only a strip run has more than one clear.
     void render_copies(const std::vector<PendingCopy>& copies) {
         if (strip.tiles_hold(copies)) {
@@ -1193,12 +1190,6 @@ void GlesRenderer::wait_snapshot(int index) {
 void GlesRenderer::Impl::wait_readback(int index) {
     wait_collected([&] { snapshots.collect(index); }, [&] { return snapshots.ready(index); },
                    "EFB snapshot readback did not arrive within two seconds");
-}
-namespace {
-std::uint32_t packed_depth(const std::uint8_t* p) {
-    return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
-}
-std::uint32_t argb(const std::uint8_t* p) { return (std::uint32_t(p[3]) << 24) | packed_depth(p); }
 }
 bool GlesRenderer::peek_depth_snapshot(int index, int x, int y, std::uint32_t& value) const {
     const auto& g = *impl_;

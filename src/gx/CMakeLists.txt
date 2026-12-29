@@ -39,7 +39,6 @@ if(STARLET_GLES AND NOT STARLET_GLES_INCLUDE_DIR)
 endif()
 if(STARLET_GLES_INCLUDE_DIR)
     add_library(starlet_gx_gles_objects OBJECT
-        gles/renderer.cpp
         gles/clear_program.cpp
         gles/copy_renderer.cpp
         gles/copy_rules.cpp
@@ -56,12 +55,12 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/efb_surfaces.cpp
         gles/fence.cpp
         gles/geometry_cache.cpp
-        gles/materializer.cpp
-        gles/memory_textures.cpp
         gles/gl_objects.cpp
         gles/gpu_traits.cpp
         gles/internal_shaders.cpp
         gles/line_point_setup.cpp
+        gles/materializer.cpp
+        gles/memory_textures.cpp
         gles/packet_renderer.cpp
         gles/presentation.cpp
         gles/program_builder.cpp
@@ -69,6 +68,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/program_linker.cpp
         gles/program_list.cpp
         gles/program_table.cpp
+        gles/renderer.cpp
         gles/resident_copies.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
