@@ -52,6 +52,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/gpu_traits.cpp
         gles/internal_shaders.cpp
         gles/line_point_setup.cpp
+        gles/packet_renderer.cpp
         gles/program_builder.cpp
         gles/program_cache.cpp
         gles/program_linker.cpp

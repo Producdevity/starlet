@@ -2,13 +2,12 @@
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
 #include "copy_rules.hpp"
-#include "draw_preparation.hpp"
 #include "efb_shape.hpp"
 #include "fence.hpp"
 #include "gl_util.hpp"
 #include "gpu_traits.hpp"
 #include "internal_shaders.hpp"
-#include "uniforms.hpp"
+#include "packet_renderer.hpp"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -37,98 +36,11 @@
 
 namespace starlet::gx {
 using namespace gl;
-namespace {
-struct GpuVertex {
-    std::array<float, 3> position;
-    std::array<float, 9> normal;
-    std::array<std::array<std::uint8_t, 4>, 2> colors;
-    std::array<std::array<float, 2>, 8> texcoords;
-    std::array<std::uint32_t, 3> matrices{};
-};
-static_assert(std::is_standard_layout<GpuVertex>::value && sizeof(GpuVertex) == 132);
-std::size_t image_bytes(const TextureSnapshot& image) {
-    std::size_t bytes = 0;
-    for (const auto& level : image.levels()) bytes += level.rgba.size();
-    return bytes;
-}
-bool same_image(const TextureSnapshot& a, const TextureSnapshot& b) {
-    if (&a.levels() == &b.levels()) return true;
-    if (a.levels().size() != b.levels().size()) return false;
-    for (unsigned i = 0; i < a.levels().size(); ++i) {
-        const auto& x = a.levels()[i];
-        const auto& y = b.levels()[i];
-        if (x.width != y.width || x.height != y.height || x.rgba != y.rgba) return false;
-    }
-    return true;
-}
-bool same_texture(const TextureSnapshot& a, const TextureSnapshot& b) {
-    const auto& x = a.descriptor().sampler;
-    const auto& y = b.descriptor().sampler;
-    return x.wrap_s == y.wrap_s && x.wrap_t == y.wrap_t && x.min_filter == y.min_filter &&
-           x.linear_magnification == y.linear_magnification && same_image(a, b);
-}
-
-void append_vertices(std::vector<GpuVertex>& destination, const VertexSnapshot& source) {
-    for (const auto& v : source.vertices()) {
-        GpuVertex gpu{v.position, v.normal, v.colors, v.texcoords, {}};
-        for (unsigned i = 0; i < 9; ++i) gpu.matrices[i / 3] |= std::uint32_t(v.matrix_indices[i]) << ((i % 3) * 8);
-        gpu.matrices[0] |= std::uint32_t(transform_normal_row(v.matrix_indices[0] & 63u)) << 24;
-        destination.push_back(gpu);
-    }
-}
-bool same_rect(const RasterRect& a, const RasterRect& b) {
-    return std::tie(a.x, a.y, a.width, a.height) == std::tie(b.x, b.y, b.width, b.height);
-}
-bool same_raster(const GlesRasterPlan& a, const GlesRasterPlan& b) {
-    return same_rect(a.viewport, b.viewport) && same_rect(a.scissor, b.scissor) &&
-           !std::memcmp(a.depth_range.data(), b.depth_range.data(), sizeof(a.depth_range)) &&
-           std::tie(a.blend, a.color_write, a.depth_test, a.depth_write, a.early_depth, a.depth_compare,
-                    a.source_factor, a.destination_factor,
-                    a.cull) == std::tie(b.blend, b.color_write, b.depth_test, b.depth_write, b.early_depth,
-                                        b.depth_compare, b.source_factor, b.destination_factor, b.cull);
-}
-bool batch_compatible(const DrawPacket& a, const GlesDrawPipeline& x, const DrawPacket& b, const GlesDrawPipeline& y) {
-    if (x.key != y.key || !same_raster(x.raster, y.raster) ||
-        std::tie(x.rgba6_copy, x.full_replacement, x.alpha_write) !=
-            std::tie(y.rgba6_copy, y.full_replacement, y.alpha_write) ||
-        x.pixel_controls != y.pixel_controls ||
-        std::memcmp(x.coordinate_scale.data(), y.coordinate_scale.data(), sizeof(x.coordinate_scale)) ||
-        std::memcmp(x.image_size.data(), y.image_size.data(), sizeof(x.image_size)) ||
-        std::memcmp(x.indirect_scale.data(), y.indirect_scale.data(), sizeof(x.indirect_scale)) ||
-        std::memcmp(x.sampler_lod.data(), y.sampler_lod.data(), sizeof(x.sampler_lod)) ||
-        std::memcmp(&a.transform->uniforms, &b.transform->uniforms, sizeof(TransformUniforms)) ||
-        a.tev->uniforms.registers != b.tev->uniforms.registers || a.tev->uniforms.konst != b.tev->uniforms.konst ||
-        a.tev->uniforms.alpha_reference != b.tev->uniforms.alpha_reference ||
-        a.tev->uniforms.z_texture_bias != b.tev->uniforms.z_texture_bias)
-        return false;
-    for (unsigned i = 0; i < 3; ++i)
-        if (a.indirect->matrices[i].rows != b.indirect->matrices[i].rows) return false;
-    for (unsigned i = 0; i < 8; ++i) {
-        if (bool(a.textures[i]) != bool(b.textures[i])) return false;
-        if (a.textures[i] && !same_texture(*a.textures[i], *b.textures[i])) return false;
-    }
-    return true;
-}
-
-}
+namespace {}
 
 // The GL thread is submission's, or the owner's while that does not run. Functions here that call GL run on it; those
 // that queue work with execute() run on the owner thread. The presentation thread has a context of its own.
 struct GlesRenderer::Impl {
-    struct Program {
-        GLuint name = 0;
-        std::vector<std::uint8_t> key;
-        std::array<UniformValue<TevSignedColor>, 4> registers{};
-        std::array<UniformValue<TevColor>, 4> konst{};
-        std::array<UniformValue<std::array<float, 2>>, 16> scales{}, image_sizes{};
-        std::array<UniformValue<std::array<float, 4>>, 4> indirect_scales{};
-        std::array<UniformValue<std::array<std::int32_t, 4>>, 6> indirect_rows{};
-        std::array<UniformValue<std::array<float, 4>>, 8> sampler_lod{};
-        UniformValue<std::array<std::uint8_t, 2>> alpha;
-        UniformValue<std::array<std::uint32_t, 4>> pixel;
-        UniformValue<std::array<std::uint32_t, 1>> z_bias;
-        std::uint64_t used = 0;
-    };
     std::thread::id owner = std::this_thread::get_id();
     GlesLimits limits;
     const EfbShape efb{limits};
@@ -160,7 +72,7 @@ struct GlesRenderer::Impl {
     bool context_valid = false;
     std::atomic<bool> failed{false};
     bool rgba6 = false;
-    GLuint framebuffer = 0, color_framebuffer = 0, color = 0, depth = 0, vao = 0, vbo = 0, ibo = 0, ubo = 0;
+    GLuint framebuffer = 0, color_framebuffer = 0, color = 0, depth = 0, vao = 0;
     // Below the displayed frame.
     GLuint strip_framebuffer = 0, strip_color = 0, strip_depth = 0;
     GLuint clear_program = 0, format_program = 0;
@@ -179,18 +91,8 @@ struct GlesRenderer::Impl {
     GLint copy_rgb_geometry = -1, copy_rgb_filter = -1;
     bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
     std::array<GLint, 16> clear_colors{};
-    struct Texture {
-        GLuint name;
-        std::shared_ptr<const TextureSnapshot> image;
-        std::uint64_t used;
-    };
-    std::vector<Texture> textures;
-    std::vector<Program> programs;
     FrameFences frames{render_pass};
-    std::uint64_t sequence = 0;
-    TransformUniforms uploaded_transform{};
-    bool transform_uploaded = false;
-    std::unique_ptr<DrawPreparation> preparation;
+    PacketRenderer packets{limits, efb, gpu, stats, render_pass, vao};
     std::unique_ptr<GlesDirect> direct;
     // direct, for resident_in on other threads.
     std::atomic<GlesDirect*> shared_direct{nullptr};
@@ -1175,12 +1077,7 @@ struct GlesRenderer::Impl {
         if (merge_framebuffer) glDeleteFramebuffers(1, &merge_framebuffer);
         if (copy_texture) glDeleteTextures(1, &copy_texture);
         frames.destroy();
-        for (const auto& p : programs) glDeleteProgram(p.name);
-        for (const auto& texture : textures)
-            if (texture.name) glDeleteTextures(1, &texture.name);
-        if (vbo) glDeleteBuffers(1, &vbo);
-        if (ibo) glDeleteBuffers(1, &ibo);
-        if (ubo) glDeleteBuffers(1, &ubo);
+        packets.destroy();
         if (vao) glDeleteVertexArrays(1, &vao);
         if (depth) glDeleteTextures(1, &depth);
         for (const GLuint program : pack_programs)
@@ -1255,8 +1152,19 @@ struct GlesRenderer::Impl {
         flush_copies();
         flush_direct();
     }
-    void submit(const DrawPacket&, const GlesDrawPipeline&, const std::vector<GpuVertex>&,
-                const std::vector<std::uint16_t>&, std::size_t logical_draws);
+    void draw_packets(const DrawPacket* first, const GlesDrawPipeline* plans, std::size_t count) {
+        try {
+            packets.draw(first, plans, count, [this](const GlesDrawPipeline& p) {
+                settle_clear();
+                if (p.full_replacement) rgba6 = p.rgba6_copy;
+                else reinterpret_format(p.rgba6_copy);
+                render_pass.bind(GL_FRAMEBUFFER, framebuffer);
+            });
+        } catch (...) {
+            failed = true;
+            throw;
+        }
+    }
     void initialize() {
         if (!limits.programs || limits.programs > 256 || !limits.texture_bytes || !limits.textures ||
             limits.textures > 256)
@@ -1316,152 +1224,8 @@ struct GlesRenderer::Impl {
         render_pass.bind(GL_FRAMEBUFFER, framebuffer);
         glGenVertexArrays(1, &vao);
         glBindVertexArray(vao);
-        glGenBuffers(1, &vbo);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        auto attribute = [](unsigned location, int count, GLenum type, bool normalized, std::size_t offset) {
-            glEnableVertexAttribArray(location);
-            glVertexAttribPointer(location, count, type, normalized, sizeof(GpuVertex),
-                                  reinterpret_cast<const void*>(offset));
-        };
-        attribute(0, 3, GL_FLOAT, false, offsetof(GpuVertex, position));
-        for (unsigned i = 0; i < 3; ++i) attribute(1 + i, 3, GL_FLOAT, false, offsetof(GpuVertex, normal) + i * 12);
-        for (unsigned i = 0; i < 2; ++i)
-            attribute(4 + i, 4, GL_UNSIGNED_BYTE, true, offsetof(GpuVertex, colors) + i * 4);
-        for (unsigned i = 0; i < 8; ++i) attribute(6 + i, 2, GL_FLOAT, false, offsetof(GpuVertex, texcoords) + i * 8);
-        glEnableVertexAttribArray(14);
-        glVertexAttribIPointer(14, 3, GL_UNSIGNED_INT, sizeof(GpuVertex),
-                               reinterpret_cast<const void*>(offsetof(GpuVertex, matrices)));
-        glGenBuffers(1, &ibo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-        glGenBuffers(1, &ubo);
-        programs.reserve(limits.programs);
+        packets.initialize();
         gl_check("renderer initialization");
-    }
-    Program& program(const GlesDrawPipeline& pipeline, const DrawPacket& packet) {
-        for (auto& p : programs)
-            if (p.key == pipeline.key) {
-                p.used = ++sequence;
-                return p;
-            }
-        Program p;
-        p.key = pipeline.key;
-        const auto source = plan_gles_draw(packet, gpu.fetch);
-        if (!source || source.pipeline.key != pipeline.key)
-            throw std::runtime_error("GX shader source does not match validated pipeline key");
-        p.name = link_pipeline(source.pipeline);
-        try {
-            const auto block = glGetUniformBlockIndex(p.name, "GXTransform");
-            if (block == GL_INVALID_INDEX) throw std::runtime_error("missing GX transform uniform block");
-            GLint size = 0;
-            glGetActiveUniformBlockiv(p.name, block, GL_UNIFORM_BLOCK_DATA_SIZE, &size);
-            if (size > GLint(transform_shared_bytes)) throw std::runtime_error("GX uniform block layout mismatch");
-            glUniformBlockBinding(p.name, block, 0);
-            glUseProgram(p.name);
-            auto location = [&](const std::string& name) { return glGetUniformLocation(p.name, name.c_str()); };
-            for (unsigned i = 0; i < 4; ++i) {
-                p.registers[i].location = location("uGxTevRegisters[" + std::to_string(i) + "]");
-                p.konst[i].location = location("uGxTevKonst[" + std::to_string(i) + "]");
-            }
-            for (unsigned i = 0; i < 16; ++i)
-                p.scales[i].location = location("uGxCoordinateScale[" + std::to_string(i) + "]");
-            for (unsigned i = 0; i < 16; ++i)
-                p.image_sizes[i].location = location("uGxImageSize[" + std::to_string(i) + "]");
-            for (unsigned i = 0; i < 4; ++i)
-                p.indirect_scales[i].location = location("uGxIndirectScale[" + std::to_string(i) + "]");
-            for (unsigned i = 0; i < 6; ++i)
-                p.indirect_rows[i].location = location("uGxIndirectRows[" + std::to_string(i) + "]");
-            for (unsigned i = 0; i < 8; ++i)
-                p.sampler_lod[i].location = location("uGxSamplerLod[" + std::to_string(i) + "]");
-            p.alpha.location = location("uGxTevAlphaRef");
-            p.pixel.location = location("uGxPixel");
-            p.z_bias.location = location("uGxZBias");
-            for (unsigned i = 0; i < 8; ++i) glUniform1i(location("uGxTexture" + std::to_string(i)), i);
-            gl_check("GX program uniforms");
-            p.used = ++sequence;
-            if (programs.size() == limits.programs) {
-                auto oldest = std::min_element(programs.begin(), programs.end(),
-                                               [](const auto& a, const auto& b) { return a.used < b.used; });
-                glDeleteProgram(oldest->name);
-                *oldest = std::move(p);
-                ++stats.shader_compiles;
-                return *oldest;
-            }
-            programs.push_back(std::move(p));
-            ++stats.shader_compiles;
-            return programs.back();
-        } catch (...) {
-            glDeleteProgram(p.name);
-            throw;
-        }
-    }
-    void bind_textures(const DrawPacket& packet) {
-        std::size_t required = 0, count = 0;
-        for (unsigned i = 0; i < 8; ++i)
-            if (packet.textures[i]) {
-                bool duplicate = false;
-                for (unsigned j = 0; j < i; ++j)
-                    if (packet.textures[j] && same_texture(*packet.textures[i], *packet.textures[j])) duplicate = true;
-                if (duplicate) continue;
-                const auto bytes = image_bytes(*packet.textures[i]);
-                if (++count > limits.textures || required > limits.texture_bytes ||
-                    bytes > limits.texture_bytes - required)
-                    throw std::runtime_error("GLES active textures exceed cache budget");
-                required += bytes;
-            }
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        unpack_tightly();
-        glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0);
-        glPixelStorei(GL_UNPACK_SKIP_IMAGES, 0);
-        for (unsigned i = 0; i < 8; ++i)
-            if (packet.textures[i]) {
-                const auto& image = packet.textures[i];
-                auto found = std::find_if(textures.begin(), textures.end(),
-                                          [&](const auto& entry) { return same_texture(*entry.image, *image); });
-                glBindSampler(i, 0);
-                glActiveTexture(GL_TEXTURE0 + i);
-                if (found != textures.end()) {
-                    found->used = ++sequence;
-                    glBindTexture(GL_TEXTURE_2D, found->name);
-                    continue;
-                }
-                const auto bytes = image_bytes(*image);
-                while (textures.size() >= limits.textures || stats.texture_bytes > limits.texture_bytes - bytes) {
-                    auto oldest = textures.end();
-                    for (auto it = textures.begin(); it != textures.end(); ++it) {
-                        bool active = false;
-                        for (const auto& requested : packet.textures)
-                            if (requested && same_texture(*it->image, *requested)) active = true;
-                        if (!active && (oldest == textures.end() || it->used < oldest->used)) oldest = it;
-                    }
-                    if (oldest == textures.end())
-                        throw std::runtime_error("GLES texture eviction cannot fit active draw");
-                    glDeleteTextures(1, &oldest->name);
-                    stats.texture_bytes -= image_bytes(*oldest->image);
-                    textures.erase(oldest);
-                }
-                textures.push_back({0, image, ++sequence});
-                auto& entry = textures.back();
-                glGenTextures(1, &entry.name);
-                glBindTexture(GL_TEXTURE_2D, entry.name);
-                for (unsigned lod = 0; lod < image->levels().size(); ++lod) {
-                    const auto& level = image->levels()[lod];
-                    glTexImage2D(GL_TEXTURE_2D, lod, GL_RGBA8, level.width, level.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                                 level.rgba.data());
-                }
-                const auto& sampler = image->descriptor().sampler;
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter(sampler.min_filter));
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-                                sampler.linear_magnification ? GL_LINEAR : GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap(sampler.wrap_s));
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap(sampler.wrap_t));
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, image->levels().size() - 1);
-                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, 0);
-                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, image->levels().size() - 1);
-                gl_check("GX texture upload and sampler");
-                ++stats.texture_uploads;
-                stats.texture_bytes += bytes;
-            }
     }
     void read_depth(int x, int y, int width, int height, std::uint8_t* pixels, int snapshot);
     void clear_efb_gl(const EfbClear&);
@@ -2473,117 +2237,6 @@ void GlesRenderer::draw(const State& state, const Draw& command, MemoryReader& m
     if (!captured) throw std::runtime_error(captured.status.message);
     draw(*captured.packet);
 }
-void GlesRenderer::Impl::submit(const DrawPacket& packet, const GlesDrawPipeline& p,
-                                const std::vector<GpuVertex>& vertices, const std::vector<std::uint16_t>& indices,
-                                std::size_t logical_draws) {
-    auto& g = *this;
-    try {
-        g.settle_clear();
-        if (!p.full_replacement) g.reinterpret_format(p.rgba6_copy);
-        auto& program = g.program(p, packet);
-        glUseProgram(program.name);
-        render_pass.bind(GL_FRAMEBUFFER, g.framebuffer);
-        glBindVertexArray(g.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-        glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(GpuVertex), vertices.data(), GL_STREAM_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(std::uint16_t), indices.data(), GL_STREAM_DRAW);
-        if (!g.transform_uploaded ||
-            std::memcmp(&g.uploaded_transform, &packet.transform->uniforms, sizeof(TransformUniforms))) {
-            glBindBuffer(GL_UNIFORM_BUFFER, g.ubo);
-            glBufferData(GL_UNIFORM_BUFFER, sizeof(TransformUniforms), &packet.transform->uniforms, GL_STREAM_DRAW);
-            g.uploaded_transform = packet.transform->uniforms;
-            g.transform_uploaded = true;
-        }
-        // Block offsets in the snapshot are multiples of any uniform buffer alignment.
-        glBindBufferRange(GL_UNIFORM_BUFFER, 0, g.ubo, transform_shared_offset, transform_shared_bytes);
-        glBindBufferRange(GL_UNIFORM_BUFFER, 2, g.ubo, 0, transform_matrix_bytes);
-        glBindBufferRange(GL_UNIFORM_BUFFER, 3, g.ubo, transform_post_offset, transform_post_bytes);
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto& r = packet.tev->uniforms.registers[i];
-            const auto& k = packet.tev->uniforms.konst[i];
-            if (program.registers[i].update(r)) glUniform4i(program.registers[i].location, r[0], r[1], r[2], r[3]);
-            if (program.konst[i].update(k)) glUniform4i(program.konst[i].location, k[0], k[1], k[2], k[3]);
-        }
-        if (p.rgba6_copy && program.pixel.update(p.pixel_controls))
-            glUniform4ui(program.pixel.location, p.pixel_controls[0], p.pixel_controls[1], p.pixel_controls[2],
-                         p.pixel_controls[3]);
-        if (program.alpha.update(packet.tev->uniforms.alpha_reference))
-            glUniform2i(program.alpha.location, packet.tev->uniforms.alpha_reference[0],
-                        packet.tev->uniforms.alpha_reference[1]);
-        if (packet.tev->pipeline.z_texture_op && program.z_bias.update({{packet.tev->uniforms.z_texture_bias}}))
-            glUniform1ui(program.z_bias.location, packet.tev->uniforms.z_texture_bias);
-        for (unsigned i = 0; i < 16; ++i)
-            if (program.scales[i].update(p.coordinate_scale[i]))
-                glUniform2f(program.scales[i].location, p.coordinate_scale[i][0], p.coordinate_scale[i][1]);
-        if (indirect_coordinates(*packet.indirect)) {
-            for (unsigned i = 0; i < 16; ++i)
-                if (program.image_sizes[i].update(p.image_size[i]))
-                    glUniform2f(program.image_sizes[i].location, p.image_size[i][0], p.image_size[i][1]);
-        }
-        if (packet.indirect->lookup_mask) {
-            for (unsigned i = 0; i < 4; ++i) {
-                const auto& scale = p.indirect_scale[i];
-                if (program.indirect_scales[i].update(scale))
-                    glUniform4f(program.indirect_scales[i].location, scale[0], scale[1], scale[2], scale[3]);
-            }
-            for (unsigned i = 0; i < 6; ++i) {
-                const auto& row = packet.indirect->matrices[i / 2].rows[i % 2];
-                if (program.indirect_rows[i].update(row))
-                    glUniform4i(program.indirect_rows[i].location, row[0], row[1], row[2], row[3]);
-            }
-        }
-        for (unsigned i = 0; i < 8; ++i)
-            if (packet.textures[i]) {
-                const auto& lod = p.sampler_lod[i];
-                if (program.sampler_lod[i].update(lod))
-                    glUniform4f(program.sampler_lod[i].location, lod[0], lod[1], lod[2], lod[3]);
-            }
-        g.bind_textures(packet);
-        const auto vp = divide_rect(p.raster.viewport, efb.divisor), sc = divide_rect(p.raster.scissor, efb.divisor);
-        glViewport(vp.x, vp.y, vp.width, vp.height);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(sc.x, sc.y, sc.width, sc.height);
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_DITHER);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_RASTERIZER_DISCARD);
-        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-        glDisable(GL_SAMPLE_COVERAGE);
-        glDepthRangef(p.raster.depth_range[0], p.raster.depth_range[1]);
-        glDepthMask(p.raster.depth_write);
-        if (p.raster.depth_test) {
-            constexpr GLenum comparison[] = {GL_NEVER,   GL_LESS,     GL_EQUAL,  GL_LEQUAL,
-                                             GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(comparison[p.raster.depth_compare]);
-        }
-        if (p.raster.cull) {
-            glEnable(GL_CULL_FACE);
-            glFrontFace(GL_CW);
-            glCullFace(p.raster.cull == 1 ? GL_BACK : p.raster.cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK);
-        }
-        glColorMask(p.raster.color_write, p.raster.color_write, p.raster.color_write,
-                    p.alpha_write || (!p.rgba6_copy && p.full_replacement));
-        if (p.raster.blend) {
-            glEnable(GL_BLEND);
-            glBlendEquation(GL_FUNC_ADD);
-            glBlendFuncSeparate(blend_factor(p.raster.source_factor, true),
-                                blend_factor(p.raster.destination_factor, false), GL_ONE, GL_ZERO);
-        } else glDisable(GL_BLEND);
-        glDrawElements(GL_TRIANGLES, indices.size(), GL_UNSIGNED_SHORT, nullptr);
-        g.render_pass.drawn();
-        gl_check("GX draw");
-        g.rgba6 = p.rgba6_copy;
-        g.stats.draws += logical_draws;
-        ++g.stats.submissions;
-    } catch (...) {
-        g.failed = true;
-        throw;
-    }
-}
 void GlesRenderer::draw(const DrawPacket& packet) {
     STARLET_GX_TRACE_RENDERER(packet_draw);
     ++impl_->efb_writes;
@@ -2592,16 +2245,8 @@ void GlesRenderer::draw(const DrawPacket& packet) {
     g.require_ready();
     if (packet.raster && packet.raster->efb != g.limits.efb)
         throw std::invalid_argument("draw planned for another EFB layout");
-    const auto planned = plan_gles_draw(packet, g.gpu.fetch, false);
-    if (!planned) throw std::runtime_error(planned.status.message);
-    const auto& p = planned.pipeline;
-    if (p.raster.viewport.width > g.gpu.max_viewport[0] || p.raster.viewport.height > g.gpu.max_viewport[1])
-        throw std::runtime_error("GX viewport exceeds driver limit");
-    if (packet.vertices->indices().empty() || p.discarded) return;
-    std::vector<GpuVertex> vertices;
-    vertices.reserve(packet.vertices->vertices().size());
-    append_vertices(vertices, *packet.vertices);
-    g.submit(packet, p, vertices, packet.vertices->indices(), 1);
+    const auto plan = g.packets.plan(packet);
+    g.draw_packets(&packet, &plan, 1);
 }
 void GlesRenderer::draw_batch(const DrawPacket* packets, std::size_t count) {
     STARLET_GX_TRACE_RENDERER(packet_draw);
@@ -2610,53 +2255,8 @@ void GlesRenderer::draw_batch(const DrawPacket* packets, std::size_t count) {
     auto& g = *impl_;
     g.require_ready();
     if (count > 4096 || (!packets && count)) throw std::invalid_argument("invalid GLES draw batch span");
-    std::vector<GlesDrawPipeline> plans;
-    if (count >= 64) {
-        if (!g.preparation) g.preparation = std::make_unique<DrawPreparation>();
-        plans = g.preparation->plan(packets, count, g.gpu.fetch);
-    } else {
-        plans.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            auto planned = plan_gles_draw(packets[i], g.gpu.fetch, false);
-            if (!planned) throw std::runtime_error(planned.status.message);
-            plans.push_back(std::move(planned.pipeline));
-        }
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        if (packets[i].vertices->vertices().size() > 65535 || packets[i].vertices->indices().size() > 3 * 65535)
-            throw std::length_error("GLES draw exceeds batch geometry bounds");
-        if (plans[i].raster.viewport.width > g.gpu.max_viewport[0] ||
-            plans[i].raster.viewport.height > g.gpu.max_viewport[1])
-            throw std::runtime_error("GX viewport exceeds driver limit");
-    }
-    for (std::size_t first = 0; first < count;) {
-        if (packets[first].vertices->indices().empty() || plans[first].discarded) {
-            ++first;
-            continue;
-        }
-        std::size_t end = first + 1, vertex_count = packets[first].vertices->vertices().size(),
-                    index_count = packets[first].vertices->indices().size();
-        while (end < count && !packets[end].vertices->indices().empty() && !plans[end].discarded &&
-               packets[end].vertices->vertices().size() <= 65535 - vertex_count &&
-               packets[end].vertices->indices().size() <= 3 * 65535 - index_count &&
-               batch_compatible(packets[first], plans[first], packets[end], plans[end])) {
-            vertex_count += packets[end].vertices->vertices().size();
-            index_count += packets[end].vertices->indices().size();
-            ++end;
-        }
-        std::vector<GpuVertex> vertices;
-        vertices.reserve(vertex_count);
-        std::vector<std::uint16_t> indices;
-        indices.reserve(index_count);
-        for (std::size_t i = first; i < end; ++i) {
-            const auto base = vertices.size();
-            append_vertices(vertices, *packets[i].vertices);
-            for (auto index : packets[i].vertices->indices())
-                indices.push_back(static_cast<std::uint16_t>(base + index));
-        }
-        g.submit(packets[first], plans[first], vertices, indices, end - first);
-        first = end;
-    }
+    const auto plans = g.packets.plan(packets, count);
+    g.draw_packets(packets, plans.data(), count);
 }
 
 void GlesRenderer::present(int width, int height) {
