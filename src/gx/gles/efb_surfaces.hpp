@@ -2,6 +2,7 @@
 
 #include "efb_shape.hpp"
 #include "gl_util.hpp"
+#include "starlet/gx/raster.hpp"
 
 namespace starlet::gx::gl {
 
@@ -18,6 +19,8 @@ struct EfbSurfaces {
     // Exchanges colour and depth with a pair of their own until closed.
     void open_offscreen();
     void close_offscreen();
+    // From the EFB target bound for reading, rows from the bottom.
+    void blit(const RasterRect& rectangle, int x0, int y0, int x1, int y1, GLenum filter);
     void destroy();
 
     GLuint framebuffer = 0, color = 0, depth = 0;

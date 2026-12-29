@@ -114,6 +114,12 @@ void EfbSurfaces::swap_offscreen() {
     attach_depth();
 }
 
+void EfbSurfaces::blit(const RasterRect& rectangle, int x0, int y0, int x1, int y1, GLenum filter) {
+    const auto r = divide_rect(rectangle, efb_.divisor);
+    glBlitFramebuffer(r.x, r.y, r.x + r.width, r.y + r.height, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, filter);
+    pass_.drawn();
+}
+
 void EfbSurfaces::destroy() {
     for (const auto name : {framebuffer, color_framebuffer, strip_framebuffer, staging_framebuffer})
         if (name) glDeleteFramebuffers(1, &name);

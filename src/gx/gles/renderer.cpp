@@ -1,6 +1,7 @@
 #include "starlet/gx/gles/renderer.hpp"
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
+#include "copy_renderer.hpp"
 #include "copy_rules.hpp"
 #include "depth_readbacks.hpp"
 #include "display_copies.hpp"
@@ -100,14 +101,9 @@ struct GlesRenderer::Impl {
     EfbReader reader{efb, surfaces, passes};
     EfbSnapshots snapshots{efb, surfaces, gpu, render_pass, reader, texel_store};
     DepthReadbacks depth_readbacks{efb, surfaces, render_pass, reader};
+    CopyRenderer copy_renderer{efb, rules, surfaces, passes};
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
-    // mode: copy_mode, with the target count less one in bits 14 and 15.
-    struct ResidentProgram {
-        std::uint32_t mode = 0;
-        GLuint name = 0;
-        GLint rect = -1, filter = -1, rows = -1;
-    };
     bool bloom_open = false;
     bool offscreen_open = false;
     // GL thread. Constant clears wait for the next task and start its pass: [0] the EFB's, [1] an offscreen pass's.
@@ -237,7 +233,6 @@ struct GlesRenderer::Impl {
         strip_clears.clear();
         gl_check("EFB strip clear");
     }
-    std::vector<ResidentProgram> resident_programs;
     // Bottom row first, as of live_depth_writes. Depth peeks share it until the next EFB write.
     std::vector<std::uint8_t> live_depth;
     // The strip's rows.
@@ -298,9 +293,7 @@ struct GlesRenderer::Impl {
         if (!context_valid) return;
         shared_direct.store(nullptr, std::memory_order_release);
         direct.reset();
-        for (const auto& p : resident_programs) glDeleteProgram(p.name);
-        for (const auto& p : strip_programs)
-            if (p.name) glDeleteProgram(p.name);
+        copy_renderer.destroy();
         passes.samplers.destroy();
         bloom.destroy();
         alpha_fill.destroy();
@@ -310,7 +303,6 @@ struct GlesRenderer::Impl {
         depth_readbacks.destroy();
         if (clear_program) glDeleteProgram(clear_program);
         if (format_program) glDeleteProgram(format_program);
-        if (merge_framebuffer) glDeleteFramebuffers(1, &merge_framebuffer);
         frames.destroy();
         packets.destroy();
         if (vao) glDeleteVertexArrays(1, &vao);
@@ -485,184 +477,6 @@ struct GlesRenderer::Impl {
     // Copies wait until something else reaches the renderer, because until then they read the same EFB and can share
     // passes.
     std::vector<PendingCopy> pending_copies;
-    GLuint merge_framebuffer = 0;
-    // mode: copy_mode for copies that convert, 0 to keep the texel.
-    struct StripProgram {
-        std::uint32_t mode = 0;
-        unsigned count = 0;
-        GLuint name = 0;
-        GLint origins = -1;
-    };
-    std::vector<StripProgram> strip_programs;
-    // Leaves the merge framebuffer bound.
-    void attach_merged(const GlesDirect::ResidentTarget* targets, unsigned count) {
-        if (!merge_framebuffer) glGenFramebuffers(1, &merge_framebuffer);
-        render_pass.bind(GL_FRAMEBUFFER, merge_framebuffer);
-        GLenum buffers[strip_targets];
-        for (unsigned i = 0; i < count; ++i) {
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, targets[i].texture, 0);
-            buffers[i] = GL_COLOR_ATTACHMENT0 + i;
-        }
-        glDrawBuffers(GLsizei(count), buffers);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            throw std::runtime_error("merged texture-copy framebuffer is incomplete");
-    }
-    // Attached targets would outlive their deletion.
-    void detach_merged(unsigned count) {
-        render_pass.bind(GL_DRAW_FRAMEBUFFER, merge_framebuffer);
-        for (unsigned i = 0; i < count; ++i)
-            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0);
-    }
-    // In the bound EFB target, rows from the bottom.
-    void blit_efb(const RasterRect& rectangle, int x0, int y0, int x1, int y1, GLenum filter) {
-        const auto r = divide_rect(rectangle, efb.divisor);
-        glBlitFramebuffer(r.x, r.y, r.x + r.width, r.y + r.height, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, filter);
-        render_pass.drawn();
-    }
-    // One pass for copies that differ only in their targets. Each target's swizzle follows its own copy's format.
-    void resident_pass(const TextureCopy* plans, const GlesDirect::ResidentTarget* targets, unsigned count) {
-        const TextureCopy& p = plans[0];
-        const bool fast = rules.fast_copy(p);
-        const bool below = p.split || p.strip;
-        if (below && fast && !rules.blit_copy(p))
-            throw std::runtime_error("fast EFB copies into the rows below the frame need the blit");
-        if (count > 1) attach_merged(targets, count);
-        const GLuint destination = count > 1 ? merge_framebuffer : targets[0].framebuffer;
-        if (rules.blit_copy(p)) {
-            fullscreen_state();
-            // Before the blit: on Mali, changing a target the queued blit writes waits for it.
-            glActiveTexture(GL_TEXTURE0);
-            for (unsigned i = 0; i < count; ++i) set_copy_swizzle(plans[i], targets[i].texture);
-            const int top = p.strip ? EfbLayout::rows : efb.height;
-            render_pass.bind(GL_READ_FRAMEBUFFER, p.strip                      ? surfaces.strip_framebuffer
-                                                  : surfaces.color_framebuffer ? surfaces.color_framebuffer
-                                                                               : surfaces.framebuffer);
-            render_pass.bind(GL_DRAW_FRAMEBUFFER, destination);
-            const GLenum filter = p.half_scale ? GL_LINEAR : GL_NEAREST;
-            if (p.split) {
-                // Destination row r holds EFB row p.y + r (times two for half scale).
-                const int frame_rows = efb.height - p.y, below = p.height - frame_rows, scale = p.half_scale ? 2 : 1;
-                blit_efb({p.x, 0, p.width, frame_rows}, 0, frame_rows / scale, p.destination_width(), 0, filter);
-                render_pass.bind(GL_READ_FRAMEBUFFER, surfaces.strip_framebuffer);
-                blit_efb({p.x, efb.strip_height - below, p.width, below}, 0, p.destination_height(),
-                         p.destination_width(), frame_rows / scale, filter);
-            } else
-                blit_efb({p.x, top - p.y - p.height, p.width, p.height}, 0, p.destination_height(),
-                         p.destination_width(), 0, filter);
-            if (count > 1) detach_merged(count);
-            render_pass.bind(GL_FRAMEBUFFER, surfaces.framebuffer);
-            gl_check("resident EFB texture blit");
-            return;
-        }
-        const std::uint32_t mode = rules.copy_mode(p) | (std::uint32_t(count - 1) << 14);
-        auto found = std::find_if(resident_programs.begin(), resident_programs.end(),
-                                  [&](const auto& r) { return r.mode == mode; });
-        if (found == resident_programs.end()) {
-            ResidentProgram created;
-            created.mode = mode;
-            created.name = shaders.link(Internal::resident_copy, rules.copy_mode(p), count);
-            ++stats.shader_compiles;
-            glUseProgram(created.name);
-            glUniform1i(glGetUniformLocation(created.name, "uImage"), 0);
-            if (below) glUniform1i(glGetUniformLocation(created.name, "uStrip"), 1);
-            created.rect = glGetUniformLocation(created.name, "uRect");
-            created.filter = glGetUniformLocation(created.name, "uFilter");
-            created.rows = glGetUniformLocation(created.name, "uRows");
-            resident_programs.push_back(created);
-            found = std::prev(resident_programs.end());
-        }
-        fullscreen_state();
-        render_pass.bind(GL_FRAMEBUFFER, destination);
-        glViewport(0, 0, p.destination_width(), p.destination_height());
-        glBindVertexArray(vao);
-        glUseProgram(found->name);
-        glActiveTexture(GL_TEXTURE0);
-        for (unsigned i = 0; i < count; ++i) plain_swizzle(targets[i].texture);
-        if (below) {
-            glActiveTexture(GL_TEXTURE1);
-            glBindSampler(1, 0);
-            glBindTexture(GL_TEXTURE_2D, p.depth ? surfaces.strip_depth : surfaces.strip_color);
-            glActiveTexture(GL_TEXTURE0);
-        }
-        glBindTexture(GL_TEXTURE_2D, p.depth ? surfaces.depth : surfaces.color);
-        if (fast) {
-            glBindSampler(0, passes.samplers.get(p.half_scale));
-            glUniform3f(found->rect, float(p.x), float(p.y), p.half_scale ? 2.0f : 1.0f);
-        } else {
-            glBindSampler(0, 0);
-            glUniform2i(found->rect, p.x, p.y);
-            if (p.filtered()) {
-                const auto [top, bottom] = texture_copy_filter_rows(p);
-                glUniform3i(found->filter, p.filter[0], p.filter[1], p.filter[2]);
-                glUniform2i(found->rows, top, bottom);
-            }
-        }
-        // The copy writes every texel; without this Mali loads the old contents first.
-        GLenum outputs[merged_targets];
-        for (unsigned i = 0; i < count; ++i) outputs[i] = GL_COLOR_ATTACHMENT0 + i;
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, GLsizei(count), outputs);
-        render_pass.draw_full_viewport();
-        glBindSampler(0, 0);
-        if (count > 1) detach_merged(count);
-        gl_check("resident EFB texture copy");
-    }
-    // source: the strip's colour or tile_color. On Mali-G31 r20 every blit from the strip costs about 0.8 ms, whatever
-    // its size.
-    void strip_pass(const PendingCopy* copies, unsigned count, GLuint source) {
-        const auto mode = rules.strip_mode(copies[0].plan);
-        auto found = std::find_if(strip_programs.begin(), strip_programs.end(),
-                                  [&](const auto& s) { return s.mode == mode && s.count == count; });
-        if (found == strip_programs.end()) {
-            StripProgram program{mode, count};
-            program.name = shaders.link(Internal::strip_copy, mode, count);
-            ++stats.shader_compiles;
-            glUseProgram(program.name);
-            glUniform1i(glGetUniformLocation(program.name, "uStrip"), 0);
-            program.origins = glGetUniformLocation(program.name, "uOrigins");
-            strip_programs.push_back(program);
-            found = std::prev(strip_programs.end());
-        }
-        fullscreen_state();
-        glActiveTexture(GL_TEXTURE0);
-        glBindSampler(0, 0);
-        GlesDirect::ResidentTarget targets[strip_targets];
-        GLint origins[2 * strip_targets];
-        GLenum written[strip_targets];
-        for (unsigned i = 0; i < count; ++i) {
-            const auto& c = copies[i];
-            if (mode) plain_swizzle(c.target.texture);
-            else set_copy_swizzle(c.plan, c.target.texture);
-            targets[i] = c.target;
-            written[i] = GL_COLOR_ATTACHMENT0 + i;
-            origins[2 * i] = c.plan.x;
-            origins[2 * i + 1] = EfbLayout::rows - 1 - c.plan.y; // EFB rows run down, the strip's up.
-        }
-        attach_merged(targets, count);
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, GLsizei(count), written);
-        glViewport(0, 0, copies[0].plan.width, copies[0].plan.height);
-        glBindVertexArray(vao);
-        glUseProgram(found->name);
-        glUniform2iv(found->origins, GLsizei(count), origins);
-        glBindTexture(GL_TEXTURE_2D, source);
-        render_pass.draw_full_viewport();
-        detach_merged(count);
-        render_pass.bind(GL_FRAMEBUFFER, surfaces.framebuffer);
-        gl_check("strip texture copies");
-    }
-    // Reused targets keep the swizzle of their last use.
-    static void plain_swizzle(GLuint texture) {
-        glBindTexture(GL_TEXTURE_2D, texture);
-        set_swizzle(GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA);
-    }
-    void set_copy_swizzle(const TextureCopy& p, GLuint texture) {
-        const GLint alpha = p.rgba6 ? GL_ALPHA : GL_ONE;
-        GLint swizzle[4] = {GL_RED, GL_GREEN, GL_BLUE, p.format == 4 ? GL_ONE : alpha};
-        if (p.format == 7) std::fill(swizzle, swizzle + 4, alpha);
-        else if (p.format == 1 || p.format >= 8)
-            std::fill(swizzle, swizzle + 4, p.format == 9 ? GL_GREEN : p.format == 10 ? GL_BLUE : GL_RED);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        set_swizzle(swizzle[0], swizzle[1], swizzle[2], swizzle[3]);
-    }
     // Waiting to share a pass; plan.x is the tile target's column.
     std::vector<PendingCopy> tile_copies;
     void render_tile_copies() {
@@ -686,7 +500,7 @@ struct GlesRenderer::Impl {
                     break;
                 ++count;
             }
-            strip_pass(&copies[from], count, tile_color);
+            copy_renderer.strip_pass(&copies[from], count, tile_color);
             stats.merged_copies += count - 1;
             from += count;
         }
@@ -751,7 +565,7 @@ struct GlesRenderer::Impl {
                 // Leaves at least two for the last pass.
                 std::size_t count = std::min<std::size_t>(copies.size() - from, gpu.draw_targets);
                 if (copies.size() - from - count == 1) --count;
-                strip_pass(&copies[from], unsigned(count), surfaces.strip_color);
+                copy_renderer.strip_pass(&copies[from], unsigned(count), surfaces.strip_color);
                 stats.merged_copies += count - 1;
                 from += count;
             }
@@ -763,7 +577,7 @@ struct GlesRenderer::Impl {
         TextureCopy plans[merged_targets];
         GlesDirect::ResidentTarget targets[merged_targets];
         for (std::size_t i = 0; i < copies.size(); ++i) plans[i] = copies[i].plan, targets[i] = copies[i].target;
-        resident_pass(plans, targets, unsigned(copies.size()));
+        copy_renderer.resident_pass(plans, targets, unsigned(copies.size()));
         if (last.clear) clear_efb_gl(*last.clear);
         stats.merged_copies += copies.size() - 1;
     }
@@ -1110,7 +924,7 @@ void GlesRenderer::present(int width, int height) {
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                 g.render_pass.bind(GL_READ_FRAMEBUFFER, g.surfaces.framebuffer);
                 g.render_pass.bind(GL_DRAW_FRAMEBUFFER, 0);
-                g.blit_efb({0, 0, g.efb.width, g.efb.height}, 0, 0, width, height, GL_NEAREST);
+                g.surfaces.blit({0, 0, g.efb.width, g.efb.height}, 0, 0, width, height, GL_NEAREST);
                 gl_check("EFB presentation");
                 if (g.swap) {
                     sync_stats::Wait blocked("swap (vsync)");
@@ -1705,8 +1519,8 @@ void GlesRenderer::present_into(unsigned framebuffer, int source_width, int sour
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         g.render_pass.bind(GL_READ_FRAMEBUFFER, g.surfaces.framebuffer);
         g.render_pass.bind(GL_DRAW_FRAMEBUFFER, framebuffer);
-        g.blit_efb({0, g.efb.height - source_height, source_width, source_height}, x, y, x + width, y + height,
-                   GL_LINEAR);
+        g.surfaces.blit({0, g.efb.height - source_height, source_width, source_height}, x, y, x + width, y + height,
+                        GL_LINEAR);
         gl_check("EFB presentation");
     } catch (...) {
         g.failed = true;
