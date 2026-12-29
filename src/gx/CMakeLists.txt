@@ -54,6 +54,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/resident_ranges.cpp
         gles/segment.cpp
         gles/segment_renderer.cpp
+        gles/state_planner.cpp
         gles/stream_cache.cpp
         gles/vertex_arrays.cpp
     )

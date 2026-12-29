@@ -14,6 +14,7 @@
 #include "resident_ranges.hpp"
 #include "segment.hpp"
 #include "segment_renderer.hpp"
+#include "state_planner.hpp"
 #include "stream_cache.hpp"
 #include "uniforms.hpp"
 #include "vertex_arrays.hpp"
@@ -75,7 +76,7 @@ struct GlesDirect::Impl {
         // Source bytes as last decoded; see update_rows.
         std::vector<std::uint8_t> shadow;
     };
-    std::uint64_t rendered_flushes = 0, strip_states = 0;
+    std::uint64_t rendered_flushes = 0;
     std::vector<Program*> warming;
     bool first_covers = false; // Of the segment's first draw (covers_scissor).
     SegmentPool spare_segments;
@@ -95,6 +96,7 @@ struct GlesDirect::Impl {
     GeometryCache geometries{limits, clock, stats, unreported, objects, array_views};
     StreamCache streams{limits, clock, stats, unreported, objects};
     ProgramTable programs{limits, fetch, clock, stats, [this](auto program) { evicted(std::move(program)); }};
+    StatePlanner states{limits, clock, stats};
     std::optional<ProgramLinker> linker;
     std::optional<SegmentRenderer> renderer;
     std::vector<std::unique_ptr<Texture>> textures;
@@ -165,196 +167,7 @@ struct GlesDirect::Impl {
     } last_post;
     std::vector<std::uint32_t> indices;
     std::vector<DrawRecord> records;
-    std::vector<DrawStateRecord> states;
-    std::vector<DirectRasterState> raster_states;
-    // Recorded draws may still point at these plans.
-    std::vector<std::shared_ptr<const void>> retired_plans;
-    template <class T> void replace_plan(std::shared_ptr<const T>& plan, std::shared_ptr<const T> next) {
-        if (plan) retired_plans.push_back(std::move(plan));
-        plan = std::move(next);
-    }
-    DrawStateView state_view(std::uint32_t index) const {
-        const auto& entry = states[index];
-        return {raster_states[entry.raster], *entry.textures, entry.tev};
-    }
-    struct SnapshotSlot {
-        std::uint64_t segment = 0, group = 0;
-        std::uint32_t index = 0;
-        bool expanded = false;
-    };
-    std::array<SnapshotSlot, 512> raster_snapshots;
-    std::uint32_t snapshot_raster(std::uint64_t id, const DirectRasterState& value, bool expanded) {
-        auto& slot = raster_snapshots[(id ^ (expanded ? (std::uint64_t{1} << 63) : 0)) % raster_snapshots.size()];
-        if (slot.segment == clock.segment && slot.group == id && slot.expanded == expanded) return slot.index;
-        const auto index = static_cast<std::uint32_t>(raster_states.size());
-        raster_states.push_back(value);
-        if (expanded) raster_states.back().raster.cull = 0;
-        ++stats.raster_snapshots;
-        stats.state_snapshot_bytes += sizeof(DirectRasterState);
-        slot = {clock.segment, id, index, expanded};
-        return index;
-    }
-    std::uint64_t next_state_group = 1;
     std::vector<VertexRun> runs;
-    template <class Result, std::size_t N> struct GroupPlan {
-        std::uint64_t hash = 0, id = 0;
-        TextureCmprModel cmpr{};
-        std::array<std::uint32_t, N> words{};
-        std::shared_ptr<const Result> result;
-    };
-    std::array<GroupPlan<DirectRasterState, 32>, 256> raster_plans;
-    std::array<GroupPlan<DirectTextureState, 160>, 1024> texture_plans;
-    template <class Result, std::size_t N, std::size_t Entries, class Build>
-    DrawStatus group_plan(std::array<GroupPlan<Result, N>, Entries>& cache, TextureCmprModel cmpr,
-                          const std::array<std::uint32_t, N>& words, std::shared_ptr<const Result>& out, Build build,
-                          std::uint64_t& hits, std::uint64_t& id) {
-        std::uint64_t hash = 0;
-        for (auto word : words) hash = (hash ^ word) * 0x100000001b3ull;
-        auto& entry = cache[hash % cache.size()];
-        if (entry.result && entry.hash == hash && entry.cmpr == cmpr && entry.words == words) {
-            replace_plan(out, entry.result);
-            id = entry.id;
-            ++hits;
-            return {};
-        }
-        const auto result = std::make_shared<Result>();
-        const auto status = build(*result);
-        if (status) {
-            entry.hash = hash;
-            entry.cmpr = cmpr;
-            entry.words = words;
-            replace_plan<Result>(entry.result, result);
-            replace_plan<Result>(out, result);
-            id = entry.id = next_state_group++;
-        }
-        return status;
-    }
-    struct StatePlan {
-        const Program* program = nullptr;
-        std::uint64_t hash = 0, segment = 0, used = 0;
-        TextureCmprModel cmpr{};
-        State::DrawRegisters registers;
-        std::shared_ptr<const DirectRasterState> raster;
-        std::shared_ptr<const DirectTextureState> textures;
-        TevUniforms tev;
-        StateGroups groups;
-        std::uint32_t index = 0;
-        bool expanded = false;
-    };
-    std::array<std::array<StatePlan, 2>, 2048> state_plans;
-    DrawStatus grouped_state(const State& state, const Program& program, TextureCmprModel cmpr, StatePlan& out) {
-        std::array<std::uint32_t, 32> raster{};
-        unsigned n = 0;
-        for (unsigned i = 0; i < 6; ++i) raster[n++] = state.xf(0x101a + i);
-        for (auto address : {0, 0x20, 0x21, 0x22, 0x40, 0x41, 0x42, 0x43, 0x44, 0x59, 0x68})
-            raster[n++] = state.bp(address) & (address == 0      ? 0x8c300u
-                                               : address == 0x22 ? 1u << 22
-                                               : address == 0x44 ? 3u
-                                               : address == 0x68 ? 1u
-                                                                 : 0xffffffu);
-        for (unsigned i = 0xe8; i <= 0xf2; ++i) raster[n++] = state.bp(i);
-        raster[n++] = state.bp(0xf4);
-        raster[n++] = state.bp(0xf5);
-        raster[n++] = state.efb().height;
-        raster[n++] = program.plan->fast | (program.plan->rgba6 << 1) | (program.plan->early_depth << 2) |
-                      (program.plan->needs_fetch << 3) | (program.plan->fog << 4);
-        auto status = group_plan(
-            raster_plans, TextureCmprModel{}, raster, out.raster,
-            [&](auto& result) {
-                return plan_direct_raster(state, *program.plan, result, limits.guard_band, limits.fractional_viewport);
-            },
-            stats.raster_plan_hits, out.groups.raster);
-        if (!status) return status;
-        std::array<std::uint32_t, 160> textures{};
-        n = 0;
-        const auto& plan = *program.plan;
-        textures[n++] = plan.fast | (std::uint32_t{plan.maps} << 1) | (std::uint32_t{plan.tev.stage_count} << 9) |
-                        (std::uint32_t{plan.indirect.lookup_mask} << 14);
-        unsigned coordinates = 0;
-        for (unsigned i = 0; i < 16; ++i) {
-            const bool sampled = i < plan.tev.stage_count && tev_stage_samples(plan.tev, i);
-            const auto& stage = plan.tev.stages[i];
-            textures[n++] = sampled ? 1u | (stage.texture_map << 1) | (stage.texture_coord << 4) : 0;
-            if (sampled) coordinates |= 1u << stage.texture_coord;
-        }
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto& lookup = plan.indirect.lookups[i];
-            const bool active = plan.indirect.lookup_mask & (1u << i);
-            textures[n++] = active ? 1u | (lookup.map << 1) | (lookup.coordinate << 4) : 0;
-            if (active) coordinates |= 1u << lookup.coordinate;
-        }
-        if (plan.indirect.lookup_mask) {
-            textures[n++] = state.bp(0) & 0x70000;
-            for (unsigned i = 6; i < 0xf; ++i) textures[n++] = state.bp(i);
-            for (unsigned i = 0; i < 16; ++i) textures[n++] = i < plan.tev.stage_count ? state.bp(0x10 + i) : 0;
-            for (unsigned i = 0x25; i <= 0x27; ++i) textures[n++] = state.bp(i);
-        } else n += 29;
-        for (unsigned i = 0x30; i < 0x40; ++i) textures[n++] = coordinates & (1u << ((i - 0x30) / 2)) ? state.bp(i) : 0;
-        for (unsigned i = 0x80; i < 0xc0; ++i) {
-            const auto map = (i & 3) + (i >= 0xa0 ? 4 : 0);
-            textures[n++] = (plan.maps & (1u << map)) && (i & 0x1f) < 0x1c ? state.bp(i) : 0;
-        }
-        for (unsigned i = 0; i < 8; ++i) {
-            const auto extent = state.texture_extent(i);
-            textures[n++] = plan.maps & (1u << i) ? extent.width | (std::uint32_t{extent.height} << 16) : 0;
-        }
-        out.tev = capture_tev_uniforms(state);
-        out.groups.tev = next_state_group++;
-        return group_plan(
-            texture_plans, cmpr, textures, out.textures,
-            [&](auto& result) { return plan_direct_textures(state, *program.plan, cmpr, result); },
-            stats.texture_plan_hits, out.groups.textures);
-    }
-    DrawStatus plan_state(const State& state, const Program& program, TextureCmprModel cmpr, std::uint32_t& index,
-                          bool expanded = false) {
-        const auto& registers = state.draw_registers();
-        const bool indirect = program.plan->indirect.lookup_mask;
-        const auto hash = registers.hash(true, indirect);
-        auto& ways = state_plans[(hash ^ (reinterpret_cast<std::uintptr_t>(&program) >> 4)) % state_plans.size()];
-        const auto holds = [&](const StatePlan& s) {
-            return s.program == &program && s.hash == hash && s.cmpr == cmpr;
-        };
-        auto& cached = ways[holds(ways[0]) ? 0 : holds(ways[1]) ? 1 : ways[0].used > ways[1].used];
-        cached.used = ++sequence;
-        if (holds(cached) && registers.matches(cached.registers, true, indirect)) {
-            ++stats.state_hits;
-            const bool same_regular =
-                !std::memcmp(registers.words.data() + 270, cached.registers.words.data() + 270, 32);
-            if (cached.segment == clock.segment && cached.expanded == expanded &&
-                (program.plan->batched || same_regular)) {
-                index = cached.index;
-                ++stats.state_reuses;
-                return {};
-            }
-            if (!program.plan->batched && !same_regular) {
-                cached.tev = capture_tev_uniforms(state);
-                cached.groups.tev = next_state_group++;
-            }
-            if (!same_regular) {
-                std::copy_n(registers.words.data() + 270, 8, cached.registers.words.data() + 270);
-                std::copy_n(registers.lanes.data() + 4, 4, cached.registers.lanes.data() + 4);
-            }
-        } else {
-            ++stats.state_misses;
-            cached.program = nullptr;
-            const auto status = grouped_state(state, program, cmpr, cached);
-            if (!status) return status;
-            cached.program = &program;
-            cached.hash = hash;
-            cached.cmpr = cmpr;
-            cached.registers = registers;
-        }
-        index = static_cast<std::uint32_t>(states.size());
-        const auto raster = snapshot_raster(cached.groups.raster, *cached.raster, expanded);
-        states.push_back({raster, cached.textures.get(), cached.tev, cached.groups, expanded});
-        strip_states += cached.raster->raster.strip || cached.raster->raster.split;
-        stats.state_snapshot_bytes += sizeof(DrawStateRecord);
-        ++stats.state_plans;
-        cached.segment = clock.segment;
-        cached.index = index;
-        cached.expanded = expanded;
-        return {};
-    }
     std::uint64_t sequence = 0;
     // The last frame that used every texture.
     std::uint64_t textures_in_use = 0;
@@ -409,7 +222,7 @@ struct GlesDirect::Impl {
         return generation;
     }
     bool same_palettes(const State& state, const Program& p) const {
-        const auto planned = state_view(last_state.index);
+        const auto planned = states.view(last_state.index);
         for (unsigned map = 0; map < 8; ++map)
             if (p.plan->maps & (1u << map))
                 if (palette_generation(state, planned.textures[map]) != last_textures.palettes[map]) return false;
@@ -608,15 +421,6 @@ struct GlesDirect::Impl {
         if (normal) std::memcpy(uniforms.data() + at + 48, rows + 3, 48);
         else std::memset(uniforms.data() + at + 48, 0, 48);
     }
-    bool same_state(std::uint32_t a, std::uint32_t b) const {
-        if (a == b) return true;
-        const auto& x = states[a];
-        const auto& y = states[b];
-        return x.expanded == y.expanded && x.tev == y.tev &&
-               (x.raster == y.raster || x.groups.raster == y.groups.raster ||
-                raster_states[x.raster] == raster_states[y.raster]) &&
-               (x.textures == y.textures || *x.textures == *y.textures);
-    }
     // Instances the previous record when only the position and normal matrix differ.
     struct {
         bool open = false;
@@ -636,7 +440,7 @@ struct GlesDirect::Impl {
         const bool grouped = instance_group.open && instance_group.record == index;
         // Games rewrite unchanged state between draws, so plans are compared by content.
         if (!last.resident || !(last.program == &p || (grouped && last.program == p.instanced)) ||
-            !same_state(last.state, last_state.index) || last.textures != last_textures.textures ||
+            !states.same(last.state, last_state.index) || last.textures != last_textures.textures ||
             last.samplers != last_textures.samplers || last.latches != latches ||
             last.geometry.buffer != geometry.buffer || last.geometry.base_vertex != geometry.base_vertex ||
             last.geometry.index_offset != geometry.index_offset ||
@@ -685,9 +489,7 @@ struct GlesDirect::Impl {
     void evicted(std::unique_ptr<Program> program) {
         const auto* p = program.get();
         if (batch.program == p) batch.valid = false;
-        for (auto& ways : state_plans)
-            for (auto& cached : ways)
-                if (cached.program == p) cached.program = nullptr;
+        states.forget(p);
         // Its address may come back.
         if (last_uniform.program == p) last_uniform.valid = false;
         if (last_shared.program == p) last_shared.valid = false;
@@ -1677,11 +1479,11 @@ struct GlesDirect::Impl {
     std::optional<StripTile> strip_tile() const {
         if (!first_covers || records.empty() || records.size() > 8 || target.divisor != 1 || !target.strip_tile)
             return {};
-        const auto& first = raster_states[states[records[0].state].raster].raster;
+        const auto& first = states.view(records[0].state).raster;
         if (first.scissor.width > EfbLayout::width / 2) return {};
         const StripTile tile{first.scissor, first.depth_test && first.depth_write};
         for (const auto& r : records) {
-            const auto& raster = raster_states[states[r.state].raster].raster;
+            const auto& raster = states.view(r.state).raster;
             const auto& s = raster.scissor;
             // Range-adjusted fog reads the pixel's column.
             if (!r.program->plan->fast || !raster.strip || raster.split || raster.fog.range ||
@@ -1728,7 +1530,7 @@ struct GlesDirect::Impl {
         // A line thinner than a rendered pixel would break up.
         if (target.divisor > 1) setup.size = std::max(setup.size, float(target.divisor));
         std::uint32_t planned_index;
-        const auto status = plan_state(state, *p, cmpr, planned_index, expanded);
+        const auto status = states.plan(state, *p, cmpr, planned_index, expanded);
         if (!status) {
             if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory, array_views)) {
                 ++stats.culled_draws;
@@ -1739,7 +1541,7 @@ struct GlesDirect::Impl {
         if (!(batch.valid && batch.program == p && batch.segment == clock.segment && batch.frame == clock.frame &&
               batch.state == planned_index && batch.expanded == expanded && !limits.verify_textures)) {
             std::array<GLuint, 8> names{}, samplers_used{};
-            const auto planned = state_view(planned_index);
+            const auto planned = states.view(planned_index);
             for (unsigned map = 0; map < 8; ++map)
                 if (p->plan->maps & (1u << map)) {
                     names[map] = texture(state, map, planned.textures[map], memory, cmpr);
@@ -1852,7 +1654,7 @@ struct GlesDirect::Impl {
         const auto first = expanded ? vertex_end : at;
         const auto fog = p->plan->fog;
         const bool flat_fog = limits.vertex_fog && !expanded && (fog & 7) && !(fog & 16) && !p->plan->z_texture.op &&
-                              one_fog(state, state_view(planned_index).raster, eye_bounds[5], eye_bounds[2]);
+                              one_fog(state, states.view(planned_index).raster, eye_bounds[5], eye_bounds[2]);
         Program& drawn = programs.variant(*p, state, draw, batch.options | (flat_fog ? batched_vertex_fog : 0u));
         static constexpr float identity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         if (added_indices &&
@@ -1866,7 +1668,7 @@ struct GlesDirect::Impl {
         }
         if (records.empty())
             first_covers = !expanded && covers_scissor(state, vertices.data() + at, added, added_indices,
-                                                       batched.stride, state_view(batch.state).raster_state);
+                                                       batched.stride, states.view(batch.state).raster_state);
         run.vertices += added;
         stats.vertex_bytes += std::size_t{added} * batched.stride;
         ++stats.draws;
@@ -1933,7 +1735,7 @@ struct GlesDirect::Impl {
             ++stats.state_reuses;
         } else {
             std::uint32_t planned_index;
-            const auto status = plan_state(state, p, cmpr, planned_index);
+            const auto status = states.plan(state, p, cmpr, planned_index);
             if (!status) {
                 if (status.error == DrawError::guard_band && misses_scissor(state, draw, memory, array_views)) {
                     ++stats.culled_draws;
@@ -1963,7 +1765,7 @@ struct GlesDirect::Impl {
             blocks.shared = shared_offset(state, p, latch_used);
             blocks.post = post_offset(state, p);
         }
-        const auto planned = state_view(last_state.index);
+        const auto planned = states.view(last_state.index);
         if (limits.verify_textures || !(last_textures.valid && last_textures.bp == state.bp_revision() &&
                                         last_textures.segment == clock.segment && last_textures.frame == clock.frame &&
                                         last_textures.program == &p)) {
@@ -2046,7 +1848,7 @@ struct GlesDirect::Impl {
                     if (last.resident && !last.instances && last.program == &p && last.state == last_state.index &&
                         last.blocks == blocks && last.latches == latches && last.textures == last_textures.textures &&
                         last.samplers == last_textures.samplers && follows(last) &&
-                        raster_states[states[last.state].raster].raster.alpha_factors != 2) {
+                        states.view(last.state).raster.alpha_factors != 2) {
                         last.count += count;
                         last.low = std::min(last.low, low);
                         last.high = std::max(last.high, high);
@@ -2166,10 +1968,8 @@ struct GlesDirect::Impl {
         objects.swap_creations(seg.before);
         seg.warm.swap(warming);
         seg.records.swap(records);
-        seg.states.swap(states);
+        states.hand_over(seg);
         seg.runs.swap(runs);
-        seg.raster_states.swap(raster_states);
-        seg.plans.swap(retired_plans);
         seg.mark_changes(clock.segment);
         if (uniforms.size() < uniform_reach) uniforms.resize(uniform_reach);
         stats.uniform_bytes += uniforms.size();
@@ -2193,7 +1993,6 @@ struct GlesDirect::Impl {
         records.clear();
         states.clear();
         runs.clear();
-        raster_states.clear();
         geometries.release_retired();
         ++clock.segment;
         first_covers = false;
@@ -2220,7 +2019,7 @@ unsigned GlesDirect::link_internal(const std::vector<std::uint32_t>& words, cons
 void GlesDirect::flush() { impl_->flush(); }
 void GlesDirect::discard_draws() { impl_->flush(true); }
 std::uint64_t GlesDirect::rendered_flushes() const { return impl_->rendered_flushes; }
-std::uint64_t GlesDirect::strip_states() const { return impl_->strip_states; }
+std::uint64_t GlesDirect::strip_states() const { return impl_->states.strip_states(); }
 void GlesDirect::next_frame() {
     ++impl_->clock.frame;
     impl_->textures_changed();
