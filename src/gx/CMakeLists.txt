@@ -40,6 +40,7 @@ endif()
 if(STARLET_GLES_INCLUDE_DIR)
     add_library(starlet_gx_gles_objects OBJECT
         gles/renderer.cpp
+        gles/copy_textures.cpp
         gles/culling.cpp
         gles/direct.cpp
         gles/geometry_cache.cpp
@@ -50,6 +51,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/program_linker.cpp
         gles/program_list.cpp
         gles/program_table.cpp
+        gles/resident_copies.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
         gles/segment.cpp

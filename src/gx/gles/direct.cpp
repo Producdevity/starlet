@@ -12,7 +12,7 @@
 #include "program_linker.hpp"
 #include "program_table.hpp"
 #include "recording_clock.hpp"
-#include "resident_ranges.hpp"
+#include "resident_copies.hpp"
 #include "segment.hpp"
 #include "segment_renderer.hpp"
 #include "state_planner.hpp"
@@ -92,7 +92,10 @@ struct GlesDirect::Impl {
     RecordingClock clock;
     VertexArrays vertex_arrays;
     SegmentObjects objects{[this](auto op, bool wait) { run_gl(std::move(op), wait); },
-                           [this](GLuint texture) { settle_copy(texture); }, vertex_arrays};
+                           [this](GLuint texture) {
+                               if (target.settle_copy) target.settle_copy(texture);
+                           },
+                           vertex_arrays};
     UnreportedWrites unreported;
     ArrayViews array_views;
     GeometryCache geometries{limits, clock, stats, unreported, objects, array_views};
@@ -101,48 +104,23 @@ struct GlesDirect::Impl {
     StatePlanner states{limits, clock, stats};
     TransformBlocks uniforms{clock, stats};
     NormalLatch latch;
+    ResidentCopies copies{limits,
+                          target,
+                          pass,
+                          clock,
+                          stats,
+                          unreported,
+                          objects,
+                          [this](const auto& words, const auto& vertex, const auto& fragment) {
+                              return linker->link_internal(words, vertex, fragment);
+                          },
+                          [this](const std::uint8_t* begin, std::size_t size) { invalidate(begin, size); },
+                          [this] { textures_changed(); }};
     std::optional<ProgramLinker> linker;
     std::optional<SegmentRenderer> renderer;
     std::vector<std::unique_ptr<Texture>> textures;
     std::unordered_multimap<std::uint64_t, Texture*> texture_index;
     std::vector<std::pair<std::uint32_t, GLuint>> samplers;
-    std::map<std::uint32_t, GlesResidentCopy> copies;
-    // Copies that newer ones partly overlap, oldest first. No two copies own the same byte.
-    std::vector<GlesResidentCopy> shadowed;
-    static constexpr std::size_t max_shadowed = 8;
-    std::uint64_t stamps = 0, serials = 0;
-    // The most bytes a copy spans, so only copies starting this close before an address can reach it.
-    std::size_t widest = 0;
-    ResidentRanges published;
-    // Reused once the GPU has retired their last frame: the driver waits before rendering into a texture in use.
-    struct SpareTarget {
-        int width, height;
-        GLuint texture, framebuffer;
-        std::uint64_t frame;
-    };
-    std::vector<SpareTarget> spare_targets;
-    std::size_t spare_bytes = 0;
-    // Textures made from a resident copy for lookups it cannot serve itself: its top-left part, its rows with memory
-    // rows below, its values through a CI palette (key: the palette's hash), or memory with copies over it (key: the
-    // sources).
-    enum class CropKind : std::uint8_t { crop, extend, palette, compose };
-    struct Crop {
-        std::uint32_t token;
-        unsigned width, height;
-        GLuint texture, framebuffer;
-        std::uint64_t key = 0;
-        CropKind kind = CropKind::crop;
-        GLuint palette = 0;
-        std::uint64_t used = 0; // The last frame a lookup used a compose texture.
-    };
-    // The current lookup's sources; see composable().
-    struct Placed {
-        std::uint64_t serial;
-        GLuint texture;
-        int left, top, width, height;
-    };
-    std::vector<Placed> composing;
-    std::vector<Crop> crops;
     std::vector<std::uint8_t> vertices, scratch;
     std::vector<std::uint32_t> indices;
     std::vector<DrawRecord> records;
@@ -214,25 +192,7 @@ struct GlesDirect::Impl {
                     for (const auto& t : textures)
                         if (t->name) glDeleteTextures(1, &t->name);
                     for (const auto& s : samplers) glDeleteSamplers(1, &s.second);
-                    for (const auto& c : copies) {
-                        glDeleteFramebuffers(1, &c.second.framebuffer);
-                        glDeleteTextures(1, &c.second.texture);
-                    }
-                    for (const auto& c : shadowed) {
-                        glDeleteFramebuffers(1, &c.framebuffer);
-                        glDeleteTextures(1, &c.texture);
-                    }
-                    for (const auto& s : spare_targets) {
-                        glDeleteFramebuffers(1, &s.framebuffer);
-                        glDeleteTextures(1, &s.texture);
-                    }
-                    for (const auto& c : crops) {
-                        glDeleteFramebuffers(1, &c.framebuffer);
-                        glDeleteTextures(1, &c.texture);
-                        if (c.palette) glDeleteTextures(1, &c.palette);
-                    }
-                    if (palette_program) glDeleteProgram(palette_program);
-                    if (compose_program) glDeleteProgram(compose_program);
+                    copies.destroy();
                     geometries.destroy_arenas();
                     vertex_arrays.destroy();
                     objects.destroy_names();
@@ -247,9 +207,6 @@ struct GlesDirect::Impl {
         sync_stats::Context ctx(sync_stats::context("gl: segment"));
         if (target.execute) target.execute(std::move(op), wait);
         else op();
-    }
-    void settle_copy(GLuint texture) {
-        if (target.settle_copy) target.settle_copy(texture);
     }
     // Instances the previous record when only the position and normal matrix differ.
     struct {
@@ -300,11 +257,8 @@ struct GlesDirect::Impl {
         ++stats.instanced_draws;
         return true;
     }
-    inline static const std::vector<std::uint32_t> palette_words{internal_program_word, 0, 0, 0},
-        compose_words{internal_program_word, 0, 1, 0};
     std::optional<GlesInternalPrograms::Sources> internal_sources(const std::vector<std::uint32_t>& words) const {
-        if (words == palette_words) return GlesInternalPrograms::Sources{palette_vertex, palette_fragment};
-        if (words == compose_words) return GlesInternalPrograms::Sources{palette_vertex, compose_fragment};
+        if (auto sources = CopyTextures::sources(words)) return sources;
         return target.internal_sources ? target.internal_sources(words) : std::nullopt;
     }
     void evicted(std::unique_ptr<Program> program) {
@@ -407,9 +361,7 @@ struct GlesDirect::Impl {
             key.palette_hash = hash_bytes(scratch.data(), scratch.size());
         }
         if (d.format == TextureFormat::cmpr) key.model = cmpr;
-        composing.clear();
-        if (!copies.empty() || !shadowed.empty())
-            if (const auto name = resident(state, d, key.levels, memory, key.palette_hash)) return name;
+        if (const auto name = copies.find(state, d, key.levels, memory, key.palette_hash)) return name;
         const std::uint64_t fields[] = {key.address, key.image,        key.levels,
                                         key.palette, key.palette_hash, static_cast<std::uint64_t>(key.model)};
         const auto key_hash = hash_bytes(reinterpret_cast<const std::uint8_t*>(fields), sizeof fields);
@@ -524,752 +476,17 @@ struct GlesDirect::Impl {
         }
         entry->used = ++sequence;
         entry->segment = clock.segment;
-        const auto name = composing.empty() ? entry->name : compose(entry->name, entry->content, d);
+        const auto name = copies.composed() ? copies.compose(entry->name, entry->content, d) : entry->name;
         evict_textures();
         return name;
     }
-    std::vector<std::map<std::uint32_t, GlesResidentCopy>::iterator> overlapping(std::uint32_t begin,
-                                                                                 std::size_t bytes) {
-        std::vector<std::map<std::uint32_t, GlesResidentCopy>::iterator> found;
-        auto it = copies.lower_bound(begin > widest ? std::uint32_t(begin - widest) : 0u);
-        for (; it != copies.end() && it->first < std::uint64_t{begin} + bytes; ++it)
-            if (std::uint64_t{it->first} + it->second.bytes > begin) found.push_back(it);
-        return found;
-    }
-    static bool owns_any(const GlesResidentCopy& c, std::uint32_t begin, std::size_t bytes) {
-        const auto from = std::max<std::uint64_t>(begin, c.token),
-                   to = std::min<std::uint64_t>(std::uint64_t{begin} + bytes, std::uint64_t{c.token} + c.bytes);
-        return from < to && c.owns(std::size_t(from - c.token), std::size_t(to - c.token));
-    }
-    void materialize(const GlesResidentCopy& c) {
-        const bool known = c.overwritten;
-        target.materialize(c);
-        if (c.overwritten && !known) note_overwritten(c);
-        ++stats.materialized;
-        // Before any later use of the target.
-        retire_shadowed(c);
-        invalidate_pointer(c.destination, c.bytes);
-    }
-    void materialize(std::map<std::uint32_t, GlesResidentCopy>::iterator it) {
-        drop_crops(it->first);
-        materialize(it->second);
-        copies.erase(it);
-    }
-    void log_materialize_case(const TextureDescriptor& d, unsigned levels,
-                              const std::vector<std::map<std::uint32_t, GlesResidentCopy>::iterator>& found) {
-        static std::set<std::string> seen;
-        for (auto it : found) {
-            const auto& c = it->second;
-            const auto& p = c.plan;
-            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
-            texture_tile(d.format, tile_width, tile_height, tile_bytes);
-            std::string why;
-            if (found.size() != 1) why += "several-copies ";
-            if (it->first != d.address) why += "address ";
-            if (levels != 1) why += "mips ";
-            if (static_cast<unsigned>(d.format) != texture_copy_sample_format(p)) why += "format ";
-            if (d.width > p.destination_width() || d.height > p.destination_height()) why += "larger-than-copy ";
-            if (p.stride != std::size_t{(d.width + tile_width - 1u) / tile_width} * tile_bytes) why += "stride ";
-            if (!c.intact()) why += "not-intact ";
-            char text[512];
-            std::snprintf(
-                text, sizeof text,
-                "materialize case: sample addr=0x%08x fmt=%u %ux%u levels=%u palfmt=%u tlut=0x%08x lod=[%u,%u] | copy token=0x%08x bytes=%zu "
-                "fmt=%u rect=(%d,%d %dx%d) half=%d out=%dx%d stride=%zu rgba6=%d depth=%d lum=%d filter=%d,%d,%d | why: %s",
-                unsigned(d.address), unsigned(d.format), unsigned(d.width), unsigned(d.height), levels,
-                unsigned(d.palette_format), unsigned(d.bp_words[6]), unsigned(d.sampler.min_lod_sixteenths),
-                unsigned(d.sampler.max_lod_sixteenths), unsigned(it->first), c.bytes, p.format, p.x, p.y, p.width,
-                p.height, int(p.half_scale), p.destination_width(), p.destination_height(), p.stride, int(p.rgba6),
-                int(p.depth), int(p.luminance), p.filter[0], p.filter[1], p.filter[2], why.c_str());
-            if (seen.insert(text).second) std::fprintf(stderr, "%s\n", text);
-        }
-    }
-    // A written-back copy compares all its memory, so once a frame; a later CPU write is seen in the next frame.
-    bool intact(const GlesResidentCopy& c) {
-        if (c.expected && c.verified == clock.frame) return true;
-        if (!holds(c)) return false;
-        if (c.expected) c.verified = clock.frame;
-        return true;
-    }
-    // intact() without the once-a-frame limit.
-    bool holds(const GlesResidentCopy& c) {
-        if (c.intact()) return true;
-        if (!c.overwritten) note_overwritten(c);
-        c.overwritten = true;
-        return false;
-    }
-    void note_overwritten(const GlesResidentCopy& c) { unreported.note(WriteCheck::copy, c.token, c.bytes); }
-    GLuint resident(const State& state, const TextureDescriptor& d, unsigned levels, MemoryReader& memory,
-                    std::uint64_t palette_hash) {
-        const auto bytes = texture_source_bytes(d, levels);
-        auto found = overlapping(d.address, bytes);
-        found.erase(std::remove_if(found.begin(), found.end(),
-                                   [&](auto it) { return !owns_any(it->second, d.address, bytes); }),
-                    found.end());
-        const bool older = std::any_of(shadowed.begin(), shadowed.end(),
-                                       [&](const GlesResidentCopy& c) { return owns_any(c, d.address, bytes); });
-        if (found.empty() && !older) return 0;
-        if (found.size() == 1 && !older) {
-            const auto& c = found[0]->second;
-            const auto& p = c.plan;
-            unsigned tile_width = 4, tile_height = 4, tile_bytes = 32;
-            texture_tile(d.format, tile_width, tile_height, tile_bytes);
-            const unsigned width = p.destination_width(), height = p.destination_height();
-            // With equal strides, texel (x, y) of a lookup no larger than the copy is the copy's texel (x, y).
-            if (found[0]->first == d.address && levels == 1 &&
-                static_cast<unsigned>(d.format) == texture_copy_sample_format(p) && d.width <= width &&
-                d.height <= height && p.stride == std::size_t{(d.width + tile_width - 1u) / tile_width} * tile_bytes &&
-                intact(c)) {
-                ++stats.resident_hits;
-                if (d.width == width && d.height == height) return c.texture;
-                return crop(found[0]->first, c, d.width, d.height);
-            }
-            if (found[0]->first == d.address && static_cast<unsigned>(d.format) == texture_copy_sample_format(p) &&
-                texture_copy_extends(p, d, levels) && intact(c)) {
-                ++stats.resident_hits;
-                return extend(found[0]->first, c, d, memory);
-            }
-            // CI4 and CI8 tile like I4 and I8, so with equal strides the copy's value at (x, y) is the index there.
-            const auto sample = texture_copy_sample_format(p);
-            const bool indices = (d.format == TextureFormat::ci8 && sample == unsigned(TextureFormat::i8)) ||
-                                 (d.format == TextureFormat::ci4 && sample == unsigned(TextureFormat::i4));
-            if (indices && found[0]->first == d.address && levels == 1 && d.width <= width && d.height <= height &&
-                p.stride == std::size_t{(d.width + 7u) / 8u} * 32u && intact(c)) {
-                ++stats.resident_hits;
-                return palette_lookup(state, found[0]->first, c, d, palette_hash);
-            }
-        }
-        const char* refused = composable(d, levels, bytes);
-        if (!refused) return 0;
-        ++stats.resident_fallbacks;
-        if (sync_stats::enabled()) log_compose_refusal(d, levels, refused);
-        if (older) {
-            sync_stats::Context ctx("materialize: texture overlaps shadowed copy");
-            for (auto it = shadowed.begin(); it != shadowed.end();) {
-                if (!owns_any(*it, d.address, bytes)) {
-                    ++it;
-                    continue;
-                }
-                materialize(*it);
-                it = shadowed.erase(it);
-            }
-            if (found.empty()) {
-                textures_changed();
-                publish();
-                return 0;
-            }
-        }
-        sync_stats::Context ctx("materialize: texture not a plain copy match");
-        if (sync_stats::enabled()) log_materialize_case(d, levels, found);
-        for (auto it : found) materialize(it);
-        textures_changed();
-        publish();
-        return 0;
-    }
-    // Fills composing, oldest first, with each overlapping copy's place in the lookup, or returns why it cannot.
-    const char* composable(const TextureDescriptor& d, unsigned levels, std::size_t bytes) {
-        composing.clear();
-        if (levels != 1) return "mips";
-        unsigned tile_width = 4, tile_rows = 4, tile_bytes = 32;
-        switch (d.format) {
-        case TextureFormat::i4:
-            tile_width = 8;
-            tile_rows = 8;
-            break;
-        case TextureFormat::i8:
-        case TextureFormat::ia4: tile_width = 8; break;
-        case TextureFormat::ia8:
-        case TextureFormat::rgb565:
-        case TextureFormat::rgb5a3: break;
-        case TextureFormat::rgba8: tile_bytes = 64; break;
-        default: return "format";
-        }
-        const std::int64_t stride = std::int64_t{(d.width + tile_width - 1u) / tile_width} * tile_bytes;
-        const auto meets = [&](const GlesResidentCopy& c) {
-            const bool contiguous = !c.rows.count || c.rows.bytes >= c.rows.stride;
-            for (std::size_t row = 0; row < (contiguous ? 1 : c.rows.count); ++row) {
-                const std::uint64_t from = std::uint64_t{c.token} + (contiguous ? 0 : row * c.rows.stride);
-                const std::uint64_t to = from + (contiguous ? c.bytes : c.rows.bytes);
-                if (from < std::uint64_t{d.address} + bytes && d.address < to) return true;
-            }
-            return false;
-        };
-        const auto add = [&](const GlesResidentCopy& c) -> const char* {
-            if (!meets(c)) return nullptr;
-            if (texture_copy_sample_format(c.plan) != static_cast<unsigned>(d.format)) return "copy format";
-            if (std::int64_t(c.plan.stride) != stride) return "stride";
-            if (c.written) return "transfer";
-            const auto offset = std::int64_t{c.token} - std::int64_t{d.address};
-            const auto row = offset >= 0 ? offset / stride : -((-offset + stride - 1) / stride);
-            const auto column = offset - row * stride;
-            if (column % tile_bytes || column + std::int64_t(c.rows.bytes ? c.rows.bytes : c.bytes) > stride)
-                return "tile";
-            if (!intact(c)) return "overwritten";
-            composing.push_back({c.serial, c.texture, int(column / tile_bytes * tile_width), int(row * tile_rows),
-                                 c.plan.destination_width(), c.plan.destination_height()});
-            return nullptr;
-        };
-        for (const auto& c : shadowed)
-            if (const auto why = add(c)) {
-                composing.clear();
-                return why;
-            }
-        for (auto it : overlapping(d.address, bytes))
-            if (const auto why = add(it->second)) {
-                composing.clear();
-                return why;
-            }
-        if (composing.empty()) return "none";
-        std::sort(composing.begin(), composing.end(),
-                  [](const Placed& a, const Placed& b) { return a.serial < b.serial; });
-        return nullptr;
-    }
-    void log_compose_refusal(const TextureDescriptor& d, unsigned levels, const char* why) {
-        static std::set<std::string> seen;
-        char text[256];
-        std::snprintf(text, sizeof text, "compose refused: sample addr=0x%08x fmt=%u %ux%u levels=%u | why: %s",
-                      unsigned(d.address), unsigned(d.format), unsigned(d.width), unsigned(d.height), levels, why);
-        if (seen.insert(text).second) std::fprintf(stderr, "%s\n", text);
-    }
-    void publish() {
-        std::vector<ResidentRanges::Range> next;
-        next.reserve(copies.size() + shadowed.size());
-        for (const auto& c : copies) {
-            const auto destination = reinterpret_cast<std::uintptr_t>(c.second.destination);
-            next.emplace_back(destination, destination + c.second.bytes);
-        }
-        for (const auto& c : shadowed) {
-            const auto destination = reinterpret_cast<std::uintptr_t>(c.destination);
-            std::size_t from = 0;
-            for (const auto& r : c.covered) {
-                if (from < r.first) next.emplace_back(destination + from, destination + r.first);
-                from = std::max(from, r.second);
-            }
-            if (from < c.bytes) next.emplace_back(destination + from, destination + c.bytes);
-        }
-        published.publish(std::move(next));
-    }
-    // The bytes [from, to) of c in the range; false when c owns none there.
-    static bool reached(const GlesResidentCopy& c, std::uintptr_t begin, std::size_t size, std::size_t& from,
-                        std::size_t& to) {
-        const auto destination = reinterpret_cast<std::uintptr_t>(c.destination);
-        const auto first = std::max(begin, destination), last = std::min(begin + size, destination + c.bytes);
-        if (first >= last) return false;
-        from = first - destination;
-        to = last - destination;
-        return c.owns(from, to);
-    }
-    void before_read(std::uintptr_t begin, std::size_t size) {
-        ++stats.dma_settled;
-        bool changed = false;
-        std::size_t from = 0, to = 0;
-        for (auto it = shadowed.begin(); it != shadowed.end();) {
-            if (!reached(*it, begin, size, from, to)) {
-                ++it;
-                continue;
-            }
-            sync_stats::Context ctx("materialize: dma read");
-            materialize(*it);
-            it = shadowed.erase(it);
-            changed = true;
-        }
-        for (auto it = copies.begin(); it != copies.end();) {
-            if (!reached(it->second, begin, size, from, to)) {
-                ++it;
-                continue;
-            }
-            sync_stats::Context ctx("materialize: dma read");
-            materialize(it++);
-            changed = true;
-        }
-        if (changed) {
-            textures_changed();
-            publish();
-        }
-    }
-    // As if a newer copy owned the written bytes.
-    void before_write(std::uintptr_t begin, std::size_t size) {
-        ++stats.dma_settled;
-        bool changed = false;
-        std::size_t from = 0, to = 0;
-        for (auto it = shadowed.begin(); it != shadowed.end();) {
-            if (!reached(*it, begin, size, from, to)) {
-                ++it;
-                continue;
-            }
-            changed = true;
-            ++stats.dma_overwritten;
-            it->written = true;
-            if (it->cover(from, to)) {
-                retire_shadowed(*it);
-                it = shadowed.erase(it);
-            } else ++it;
-        }
-        for (auto it = copies.begin(); it != copies.end();) {
-            if (!reached(it->second, begin, size, from, to)) {
-                ++it;
-                continue;
-            }
-            changed = true;
-            ++stats.dma_overwritten;
-            if (it->second.cover(from, to)) {
-                retire_target(it->second);
-                it = copies.erase(it);
-                continue;
-            }
-            drop_crops(it->first);
-            it->second.written = true;
-            shadowed.push_back(std::move(it->second));
-            it = copies.erase(it);
-        }
-        while (shadowed.size() > max_shadowed) {
-            sync_stats::Context ctx("materialize: shadow limit");
-            materialize(shadowed.front());
-            shadowed.erase(shadowed.begin());
-        }
-        if (changed) {
-            textures_changed();
-            publish();
-        }
-    }
-    void invalidate_pointer(const std::uint8_t* begin, std::size_t size) {
+    void invalidate(const std::uint8_t* begin, std::size_t size) {
         for (auto& t : textures)
             if (!t->pointer || (t->pointer < begin + size && begin < t->pointer + t->source_bytes)) {
                 t->validated = 0;
                 t->generation = 0;
             }
         textures_changed();
-    }
-    // Leaves target bound to texture unit 0.
-    static void copy_swizzle(GLuint from, GLuint target) {
-        static constexpr GLenum channels[] = {GL_TEXTURE_SWIZZLE_R, GL_TEXTURE_SWIZZLE_G, GL_TEXTURE_SWIZZLE_B,
-                                              GL_TEXTURE_SWIZZLE_A};
-        GLint swizzle[4];
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, from);
-        for (unsigned i = 0; i < 4; ++i) glGetTexParameteriv(GL_TEXTURE_2D, channels[i], &swizzle[i]);
-        glBindTexture(GL_TEXTURE_2D, target);
-        for (unsigned i = 0; i < 4; ++i) glTexParameteri(GL_TEXTURE_2D, channels[i], swizzle[i]);
-    }
-    // On Mali's vendor driver glCopyTexSubImage2D waits for the source's pass to finish; a blit is queued.
-    void blit_rows(GLuint source, GLuint destination, unsigned width, unsigned first, unsigned count) {
-        GLint read = 0, draw = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-        glDisable(GL_SCISSOR_TEST);
-        pass.bind(GL_READ_FRAMEBUFFER, source);
-        pass.bind(GL_DRAW_FRAMEBUFFER, destination);
-        glBlitFramebuffer(0, GLint(first), GLint(width), GLint(first + count), 0, GLint(first), GLint(width),
-                          GLint(first + count), GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        pass.drawn();
-        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read));
-        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw));
-        if (scissor) glEnable(GL_SCISSOR_TEST);
-    }
-    GLuint crop(std::uint32_t token, const GlesResidentCopy& c, unsigned width, unsigned height) {
-        for (const auto& k : crops)
-            if (k.token == token && k.kind == CropKind::crop && k.width == width && k.height == height)
-                return k.texture;
-        const auto t = target_of(int(width), int(height));
-        crops.push_back({token, width, height, t.texture, t.framebuffer});
-        objects.create([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
-                        framebuffer = t.framebuffer, width, height] {
-            sync_stats::Task timed("seg: crop copy");
-            settle_copy(from);
-            copy_swizzle(from, texture);
-            blit_rows(source, framebuffer, width, 0, height);
-        });
-        ++stats.resident_crops;
-        return t.texture;
-    }
-    GLuint extend(std::uint32_t token, const GlesResidentCopy& c, const TextureDescriptor& d, MemoryReader& memory) {
-        const auto tail_offset = texture_copy_bytes(c.plan), tail_bytes = texture_copy_tail_bytes(c.plan, d);
-        ByteView view = memory.view(d.address + std::uint32_t(tail_offset), tail_bytes);
-        if (!view.data || view.size != tail_bytes) {
-            scratch.resize(tail_bytes);
-            if (!memory.copy(d.address + std::uint32_t(tail_offset), scratch.data(), tail_bytes))
-                throw std::runtime_error("GX texture source read failed");
-            view = {scratch.data(), scratch.size()};
-        }
-        const auto hash = hash_bytes(view.data, view.size);
-        for (auto it = crops.begin(); it != crops.end(); ++it) {
-            if (it->token != token || it->kind != CropKind::extend || it->width != d.width || it->height != d.height)
-                continue;
-            if (it->key == hash) return it->texture;
-            retire_crop(it);
-            break;
-        }
-        const auto t = target_of(int(d.width), int(d.height));
-        crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, hash, CropKind::extend});
-        auto rows = std::make_shared<std::vector<std::uint8_t>>(decode_texture_copy_tail(c.plan, d, view));
-        const unsigned first = unsigned(c.plan.destination_height()), width = d.width;
-        objects.create([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
-                        framebuffer = t.framebuffer, width, first, rows] {
-            sync_stats::Task timed("seg: extend copy");
-            settle_copy(from);
-            copy_swizzle(from, texture);
-            // Before the blit: an upload into a texture with queued GPU writes would wait for them.
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(first), GLsizei(width),
-                            GLsizei(rows->size() / (std::size_t(width) * 4)), GL_RGBA, GL_UNSIGNED_BYTE, rows->data());
-            blit_rows(source, framebuffer, width, 0, first);
-        });
-        ++stats.resident_crops;
-        return t.texture;
-    }
-    // Draws all of a made texture with unit 0 active, and restores the framebuffer bindings.
-    template <class Commands>
-    void draw_target(GLuint texture, GLuint framebuffer, GLsizei width, GLsizei height, Commands draw) {
-        // Spare targets keep the swizzle of their last use.
-        glBindTexture(GL_TEXTURE_2D, texture);
-        set_swizzle(GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA);
-        glBindSampler(0, 0);
-        GLint read_binding = 0, draw_binding = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_binding);
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_binding);
-        // The segment that follows sets all of its own raster state.
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_BLEND);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_DITHER);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        pass.bind(GL_FRAMEBUFFER, framebuffer);
-        glViewport(0, 0, width, height);
-        const GLenum output = GL_COLOR_ATTACHMENT0;
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &output);
-        glBindVertexArray(0);
-        draw();
-        pass.bind(GL_READ_FRAMEBUFFER, GLuint(read_binding));
-        pass.bind(GL_DRAW_FRAMEBUFFER, GLuint(draw_binding));
-    }
-    GLuint palette_lookup(const State& state, std::uint32_t token, const GlesResidentCopy& c,
-                          const TextureDescriptor& d, std::uint64_t palette_hash) {
-        const std::uint64_t fields[] = {palette_hash, d.bp_words[6], static_cast<std::uint64_t>(d.format)};
-        const auto key = hash_bytes(reinterpret_cast<const std::uint8_t*>(fields), sizeof fields);
-        const auto same = [&](const Crop& k) {
-            return k.token == token && k.kind == CropKind::palette && k.width == d.width && k.height == d.height;
-        };
-        unsigned held = 0;
-        for (const auto& k : crops)
-            if (same(k)) {
-                if (k.key == key) return k.texture;
-                ++held;
-            }
-        // Palette animation keeps making new palettes.
-        if (held >= 4) retire_crop(std::find_if(crops.begin(), crops.end(), same));
-        const unsigned entries = d.format == TextureFormat::ci4 ? 16 : 256;
-        auto colors = std::make_shared<std::vector<std::uint8_t>>(std::size_t{entries} * 4);
-        std::array<std::uint8_t, 32> line{};
-        for (unsigned i = 0; i < entries / 16; ++i) {
-            // The CPU path rejects lookups that reach an unloaded TLUT line.
-            if (!state.read_palette(d.palette_offset + i * 32, line.data(), line.size())) line.fill(0);
-            for (unsigned e = 0; e < 16; ++e) {
-                const auto rgba = decode_palette_entry(d.palette_format, line.data() + e * 2);
-                std::copy(rgba.begin(), rgba.end(), colors->data() + (std::size_t{i} * 16 + e) * 4);
-            }
-        }
-        const auto t = target_of(int(d.width), int(d.height));
-        const GLuint palette = objects.take(GlKind::texture);
-        crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, key, CropKind::palette, palette});
-        // I4 copies hold their value times 17, I8 copies the value itself.
-        const float scale = d.format == TextureFormat::ci4 ? 15.0f : 255.0f;
-        objects.create([this, from = GLuint(c.texture), texture = t.texture, framebuffer = t.framebuffer, palette,
-                        entries, colors, scale, width = GLsizei(d.width), height = GLsizei(d.height)] {
-            sync_stats::Task timed("seg: palette lookup");
-            settle_copy(from);
-            if (!palette_program) {
-                palette_program = linker->link_internal(palette_words, palette_vertex, palette_fragment);
-                glUseProgram(palette_program);
-                glUniform1i(glGetUniformLocation(palette_program, "uIndices"), 0);
-                glUniform1i(glGetUniformLocation(palette_program, "uPalette"), 1);
-                palette_scale = glGetUniformLocation(palette_program, "uScale");
-            }
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, palette);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(entries), 1);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(entries), 1, GL_RGBA, GL_UNSIGNED_BYTE, colors->data());
-            glBindSampler(1, 0);
-            glActiveTexture(GL_TEXTURE0);
-            draw_target(texture, framebuffer, width, height, [&] {
-                glUseProgram(palette_program);
-                glUniform1f(palette_scale, scale);
-                glBindTexture(GL_TEXTURE_2D, from);
-                pass.draw_full_viewport();
-            });
-            gl_check("resident copy palette lookup");
-        });
-        ++stats.resident_palettes;
-        return t.texture;
-    }
-    static constexpr const char* palette_vertex =
-        "#version 300 es\n"
-        "void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}\n";
-    static constexpr const char* palette_fragment =
-        "#version 300 es\nprecision highp float;\n"
-        "uniform highp sampler2D uIndices;\nuniform highp sampler2D uPalette;\nuniform float uScale;\n"
-        "layout(location=0) out vec4 color;\n"
-        "void main(){\n"
-        " int i=int(texelFetch(uIndices,ivec2(gl_FragCoord.xy),0).r*uScale+0.5);\n"
-        " color=texelFetch(uPalette,ivec2(i,0),0);\n}\n";
-    GLuint palette_program = 0;
-    GLint palette_scale = -1;
-    // The memory texture with the copies in composing drawn over it.
-    GLuint compose(GLuint base, std::uint64_t content, const TextureDescriptor& d) {
-        std::vector<std::uint64_t> fields{base, content, static_cast<std::uint64_t>(d.format)};
-        for (const auto& p : composing) fields.push_back(p.serial);
-        const auto key =
-            hash_bytes(reinterpret_cast<const std::uint8_t*>(fields.data()), fields.size() * sizeof fields[0]);
-        ++stats.resident_hits;
-        ++stats.resident_composed;
-        for (auto it = crops.begin(); it != crops.end(); ++it) {
-            if (it->token != d.address || it->kind != CropKind::compose || it->width != d.width ||
-                it->height != d.height)
-                continue;
-            if (it->key == key) {
-                it->used = clock.frame;
-                return it->texture;
-            }
-            retire_crop(it);
-            break;
-        }
-        const auto t = target_of(int(d.width), int(d.height));
-        crops.push_back(
-            {d.address, d.width, d.height, t.texture, t.framebuffer, key, CropKind::compose, 0, clock.frame});
-        // A source's texel (x, y) lands at (x + left, y + top), clipped to the box.
-        struct Part {
-            GLuint texture;
-            GLint left, top;
-            std::array<GLint, 4> box;
-        };
-        auto parts = std::make_shared<std::vector<Part>>();
-        parts->push_back({base, 0, 0, {0, 0, GLint(d.width), GLint(d.height)}});
-        for (const auto& p : composing) {
-            const int left = std::max(p.left, 0), top = std::max(p.top, 0);
-            const int right = std::min(p.left + p.width, int(d.width)),
-                      bottom = std::min(p.top + p.height, int(d.height));
-            if (left < right && top < bottom)
-                parts->push_back({p.texture, p.left, p.top, {left, top, right - left, bottom - top}});
-        }
-        objects.create([this, parts, texture = t.texture, framebuffer = t.framebuffer, width = GLsizei(d.width),
-                        height = GLsizei(d.height)] {
-            sync_stats::Task timed("seg: compose copies");
-            for (const auto& part : *parts) settle_copy(part.texture);
-            if (!compose_program) {
-                compose_program = linker->link_internal(compose_words, palette_vertex, compose_fragment);
-                glUseProgram(compose_program);
-                glUniform1i(glGetUniformLocation(compose_program, "uSource"), 0);
-                compose_offset = glGetUniformLocation(compose_program, "uOffset");
-            }
-            glActiveTexture(GL_TEXTURE0);
-            draw_target(texture, framebuffer, width, height, [&] {
-                glUseProgram(compose_program);
-                glEnable(GL_SCISSOR_TEST);
-                for (const auto& part : *parts) {
-                    glBindTexture(GL_TEXTURE_2D, part.texture);
-                    glUniform2i(compose_offset, part.left, part.top);
-                    glScissor(part.box[0], part.box[1], part.box[2], part.box[3]);
-                    pass.draw_full_viewport();
-                }
-                glDisable(GL_SCISSOR_TEST);
-            });
-            gl_check("resident copy composition");
-        });
-        return t.texture;
-    }
-    // Unused for two frames: their sources changed or are gone.
-    void prune_compositions() {
-        for (auto it = crops.begin(); it != crops.end();)
-            it = it->kind == CropKind::compose && it->used + 2 < clock.frame ? retire_crop(it) : std::next(it);
-    }
-    static constexpr const char* compose_fragment =
-        "#version 300 es\nprecision highp float;\n"
-        "uniform highp sampler2D uSource;\nuniform ivec2 uOffset;\n"
-        "layout(location=0) out vec4 color;\n"
-        "void main(){ color=texelFetch(uSource,ivec2(gl_FragCoord.xy)-uOffset,0); }\n";
-    GLuint compose_program = 0;
-    GLint compose_offset = -1;
-    void drop_crops(std::uint32_t token) {
-        for (auto it = crops.begin(); it != crops.end();) {
-            if (it->token != token) {
-                ++it;
-                continue;
-            }
-            it = retire_crop(it);
-        }
-    }
-    std::vector<Crop>::iterator retire_crop(std::vector<Crop>::iterator it) {
-        retire_target(int(it->width), int(it->height), it->texture, it->framebuffer);
-        objects.retire_texture(it->palette);
-        return crops.erase(it);
-    }
-    void retire_target(const GlesResidentCopy& c) {
-        drop_crops(c.token);
-        retire_target(int(c.plan.destination_width()), int(c.plan.destination_height()), c.texture, c.framebuffer);
-    }
-    void retire_target(int width, int height, GLuint texture, GLuint framebuffer) {
-        spare_targets.push_back({width, height, texture, framebuffer, clock.frame});
-        spare_bytes += std::size_t(width) * std::size_t(height) * 4;
-        // A spare waits two frames before reuse, so a frame's small copies and large compositions must all fit, or each
-        // frame recreates them.
-        while (spare_bytes > (std::size_t{32} << 20) || spare_targets.size() > 512) {
-            const auto& oldest = spare_targets.front();
-            spare_bytes -= std::size_t(oldest.width) * std::size_t(oldest.height) * 4;
-            objects.retire_texture(oldest.texture);
-            objects.retire_framebuffer(oldest.framebuffer);
-            spare_targets.erase(spare_targets.begin());
-        }
-    }
-    void retire_shadowed(const GlesResidentCopy& c) {
-        retire_target(int(c.plan.destination_width()), int(c.plan.destination_height()), c.texture, c.framebuffer);
-    }
-    GlesDirect::ResidentTarget resident_copy(const TextureCopy& p, std::uint32_t token, std::uint8_t* destination,
-                                             std::size_t capacity, std::uint64_t write_back, bool landed) {
-        const auto bytes = texture_copy_bytes(p);
-        const auto rows = texture_copy_rows(p);
-        const bool contiguous = rows.bytes >= rows.stride;
-        // f(from, to) for the bytes of c that each tile row of this copy writes, until f returns true.
-        const auto meets = [&](const GlesResidentCopy& c, auto f) {
-            for (std::size_t row = 0; row < (contiguous ? 1 : rows.count); ++row) {
-                const std::uint64_t begin = std::uint64_t{token} + (contiguous ? 0 : row * rows.stride);
-                const std::uint64_t end =
-                    contiguous ? std::uint64_t{token} + bytes
-                               : std::min<std::uint64_t>(begin + rows.bytes, std::uint64_t{token} + bytes);
-                const auto from = std::max<std::uint64_t>(begin, c.token),
-                           to = std::min<std::uint64_t>(end, std::uint64_t{c.token} + c.bytes);
-                if (from < to && f(std::size_t(from - c.token), std::size_t(to - c.token))) return true;
-            }
-            return false;
-        };
-        // Cells of one atlas interleave their tile rows without meeting.
-        for (auto it : overlapping(token, bytes)) {
-            const auto& c = it->second;
-            if (it->first != token && !meets(c, [&](std::size_t from, std::size_t to) { return c.owns(from, to); }))
-                continue;
-            drop_crops(it->first);
-            shadowed.push_back(std::move(it->second));
-            copies.erase(it);
-        }
-        for (auto it = shadowed.begin(); it != shadowed.end();) {
-            if (!meets(*it, [&](std::size_t from, std::size_t to) { return it->cover(from, to); })) {
-                ++it;
-                continue;
-            }
-            retire_shadowed(*it);
-            it = shadowed.erase(it);
-        }
-        while (shadowed.size() > max_shadowed) {
-            sync_stats::Context ctx("materialize: shadow limit");
-            materialize(shadowed.front());
-            shadowed.erase(shadowed.begin());
-        }
-        const auto t = target_of(p.destination_width(), p.destination_height());
-        widest = std::max(widest, bytes);
-        auto& entry = copies[token];
-        entry = {token, bytes, t.texture, t.framebuffer, p, destination, capacity};
-        entry.rows = rows;
-        entry.serial = ++serials;
-        if (write_back || landed) {
-            entry.write_back = write_back;
-            entry.expected = std::make_shared<const std::vector<std::uint8_t>>(destination, destination + bytes);
-            entry.verified = clock.frame;
-            entry.landed = landed;
-        } else if (limits.stamp_resident_copies) {
-            entry.stamp = ++stamps;
-            entry.write_stamps();
-        }
-        invalidate_pointer(destination, bytes);
-        textures_changed();
-        publish();
-        ++stats.resident_copies;
-        return t;
-    }
-    bool holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination,
-                    const std::uint8_t* contents) const {
-        const auto it = copies.find(token);
-        if (it == copies.end()) return false;
-        const auto& c = it->second;
-        const auto& q = c.plan;
-        return c.landed && c.expected && c.covered.empty() && c.destination == destination && p.width == q.width &&
-               p.height == q.height && p.format == q.format && p.stride == q.stride && p.rgba6 == q.rgba6 &&
-               p.half_scale == q.half_scale && p.depth == q.depth && p.luminance == q.luminance &&
-               std::memcmp(contents, c.expected->data(), c.bytes) == 0 &&
-               std::memcmp(contents, destination, c.bytes) == 0;
-    }
-    GlesDirect::ResidentTarget target_of(int width, int height) {
-        GLuint texture = 0, framebuffer = 0;
-        for (auto it = spare_targets.begin(); it != spare_targets.end(); ++it)
-            if (it->width == width && it->height == height && it->frame + 2 <= clock.frame) {
-                texture = it->texture;
-                framebuffer = it->framebuffer;
-                spare_bytes -= std::size_t(width) * std::size_t(height) * 4;
-                spare_targets.erase(it);
-                break;
-            }
-        if (!texture) {
-            texture = objects.take(GlKind::texture);
-            framebuffer = objects.take(GlKind::framebuffer);
-            objects.create([this, texture, framebuffer, width, height] {
-                sync_stats::Task timed("seg: copy target");
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, texture);
-                glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-                pass.bind(GL_FRAMEBUFFER, framebuffer);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
-                if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                    throw std::runtime_error("resident texture-copy framebuffer is incomplete");
-            });
-        }
-        return {texture, framebuffer};
-    }
-    bool land_write_back(std::uint32_t token, std::uint64_t write_back, std::vector<std::uint8_t> texels,
-                         bool encoded) {
-        GlesResidentCopy* c = nullptr;
-        const auto it = copies.find(token);
-        if (it != copies.end() && it->second.write_back == write_back) c = &it->second;
-        for (auto& s : shadowed)
-            if (!c && s.write_back == write_back) c = &s;
-        if (!c || c->landed || !holds(*c) || (encoded && texels.size() != c->bytes)) return false;
-        if (encoded)
-            c->each_owned([&](std::size_t from, std::size_t to) {
-                std::memcpy(c->destination + from, texels.data() + from, to - from);
-                return true;
-            });
-        else c->store(texels);
-        // intact() compares only the uncovered bytes, which now equal the encoded texels.
-        if (encoded) c->expected = std::make_shared<const std::vector<std::uint8_t>>(std::move(texels));
-        else c->expected = std::make_shared<const std::vector<std::uint8_t>>(c->destination, c->destination + c->bytes);
-        c->landed = true;
-        c->verified = clock.frame;
-        invalidate_pointer(c->destination, c->bytes);
-        return true;
-    }
-    void release(std::uint32_t token, std::size_t bytes) {
-        for (auto it : overlapping(token, bytes)) {
-            retire_target(it->second);
-            copies.erase(it);
-        }
-        for (auto it = shadowed.begin(); it != shadowed.end();) {
-            if (it->token < std::uint64_t{token} + bytes && token < std::uint64_t{it->token} + it->bytes) {
-                retire_shadowed(*it);
-                it = shadowed.erase(it);
-            } else ++it;
-        }
-        textures_changed();
-        publish();
     }
     void evict_textures() {
         while (textures.size() > limits.textures || stats.texture_bytes > limits.texture_bytes) {
@@ -1833,33 +1050,33 @@ void GlesDirect::next_frame() {
     ++impl_->clock.frame;
     impl_->textures_changed();
     impl_->geometries.pack();
-    impl_->prune_compositions();
+    impl_->copies.next_frame();
 }
 void GlesDirect::invalidate(const void* data, std::size_t size) {
-    impl_->invalidate_pointer(static_cast<const std::uint8_t*>(data), size);
+    impl_->invalidate(static_cast<const std::uint8_t*>(data), size);
 }
 GlesDirect::ResidentTarget GlesDirect::resident_copy(const TextureCopy& p, std::uint32_t token,
                                                      std::uint8_t* destination, std::size_t capacity,
                                                      std::uint64_t write_back, bool landed) {
-    return impl_->resident_copy(p, token, destination, capacity, write_back, landed);
+    return impl_->copies.add(p, token, destination, capacity, write_back, landed);
 }
 bool GlesDirect::holds_copy(const TextureCopy& p, std::uint32_t token, const std::uint8_t* destination,
                             const std::uint8_t* contents) const {
-    return impl_->holds_copy(p, token, destination, contents);
+    return impl_->copies.holds(p, token, destination, contents);
 }
 bool GlesDirect::land_write_back(std::uint32_t token, std::uint64_t write_back, std::vector<std::uint8_t> texels,
                                  bool encoded) {
-    return impl_->land_write_back(token, write_back, std::move(texels), encoded);
+    return impl_->copies.land(token, write_back, std::move(texels), encoded);
 }
-void GlesDirect::release(std::uint32_t token, std::size_t bytes) { impl_->release(token, bytes); }
+void GlesDirect::release(std::uint32_t token, std::size_t bytes) { impl_->copies.release(token, bytes); }
 void GlesDirect::before_read(const void* data, std::size_t size) {
-    impl_->before_read(reinterpret_cast<std::uintptr_t>(data), size);
+    impl_->copies.before_read(reinterpret_cast<std::uintptr_t>(data), size);
 }
 void GlesDirect::before_write(const void* data, std::size_t size) {
-    impl_->before_write(reinterpret_cast<std::uintptr_t>(data), size);
+    impl_->copies.before_write(reinterpret_cast<std::uintptr_t>(data), size);
 }
 bool GlesDirect::resident_in(const void* data, std::size_t size) const {
-    return impl_->published.overlap(reinterpret_cast<std::uintptr_t>(data), size);
+    return impl_->copies.overlap(reinterpret_cast<std::uintptr_t>(data), size);
 }
 GlesProgramBuilderStats GlesDirect::program_builder() const {
     return impl_->linker ? impl_->linker->builder_stats() : GlesProgramBuilderStats{};
