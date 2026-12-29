@@ -40,6 +40,7 @@ endif()
 if(STARLET_GLES_INCLUDE_DIR)
     add_library(starlet_gx_gles_objects OBJECT
         gles/renderer.cpp
+        gles/clear_program.cpp
         gles/copy_renderer.cpp
         gles/copy_rules.cpp
         gles/copy_textures.cpp
@@ -51,6 +52,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/efb_effects.cpp
         gles/efb_reader.cpp
         gles/efb_snapshots.cpp
+        gles/efb_strip.cpp
         gles/efb_surfaces.cpp
         gles/fence.cpp
         gles/geometry_cache.cpp

@@ -1,6 +1,7 @@
 #include "starlet/gx/gles/renderer.hpp"
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
+#include "clear_program.hpp"
 #include "copy_renderer.hpp"
 #include "copy_rules.hpp"
 #include "depth_readbacks.hpp"
@@ -9,6 +10,7 @@
 #include "efb_reader.hpp"
 #include "efb_shape.hpp"
 #include "efb_snapshots.hpp"
+#include "efb_strip.hpp"
 #include "efb_surfaces.hpp"
 #include "fence.hpp"
 #include "gl_util.hpp"
@@ -68,11 +70,10 @@ struct GlesRenderer::Impl {
     bool rgba6 = false;
     EfbSurfaces surfaces{efb, render_pass};
     GLuint vao = 0;
-    GLuint clear_program = 0, format_program = 0;
+    GLuint format_program = 0;
     GLint format_source = -1;
     // Fast shading keeps XFB copies in RGB, without the YUYV encode and VI decode passes.
     bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
-    std::array<GLint, 16> clear_colors{};
     FrameFences frames{render_pass};
     PacketRenderer packets{limits, efb, gpu, stats, render_pass, vao};
     std::unique_ptr<GlesDirect> direct;
@@ -102,6 +103,8 @@ struct GlesRenderer::Impl {
     EfbSnapshots snapshots{efb, surfaces, gpu, render_pass, reader, texel_store};
     DepthReadbacks depth_readbacks{efb, surfaces, render_pass, reader};
     CopyRenderer copy_renderer{efb, rules, surfaces, passes};
+    ClearProgram clear_program{passes};
+    EfbStrip strip{efb, rules, surfaces, gpu, passes, copy_renderer, clear_program};
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
     bool bloom_open = false;
@@ -115,123 +118,6 @@ struct GlesRenderer::Impl {
         const auto operations = std::move(waiting);
         waiting.clear();
         for (const auto& operation : operations) clear_efb_now(operation, true);
-    }
-    static constexpr std::size_t max_strip_clears = 64;
-    // Constant clears of the strip start the pass of its next use.
-    std::vector<EfbClear> strip_clears;
-    // Consecutive tiles go side by side into a target of their own and share a pass. The strip gets a tile's pixels at
-    // its next use, unless a clear or tile replaces them first.
-    struct Tile {
-        RasterRect rectangle;
-        int x;
-        bool depth;
-    };
-    std::vector<Tile> tiles; // Those the strip still needs, oldest first, all newer than strip_clears.
-    GLuint tile_framebuffer = 0, tile_color = 0, tile_depth = 0, tile_program = 0;
-    GLint tile_shift = -1;
-    int tile_column = 0;
-    GlesDirect::TilePlace place_tile(const GlesDirect::StripTile& t) {
-        if (!tile_framebuffer) {
-            glGenFramebuffers(1, &tile_framebuffer);
-            render_pass.bind(GL_FRAMEBUFFER, tile_framebuffer);
-            glActiveTexture(GL_TEXTURE0);
-            glGenTextures(1, &tile_color);
-            glBindTexture(GL_TEXTURE_2D, tile_color);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, efb.width, efb.strip_height);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile_color, 0);
-            glGenTextures(1, &tile_depth);
-            glBindTexture(GL_TEXTURE_2D, tile_depth);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, efb.width, efb.strip_height);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tile_depth, 0);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-                throw std::runtime_error("EFB strip tile allocation failed");
-        }
-        tiles.erase(std::remove_if(tiles.begin(), tiles.end(),
-                                   [&](const Tile& old) {
-                                       return contains(t.rectangle, old.rectangle) && (t.depth || !old.depth);
-                                   }),
-                    tiles.end());
-        if (tile_column + 1 + t.rectangle.width > efb.width) {
-            render_tile_copies();
-            settle_strip();
-        }
-        if (tiles.empty() && tile_copies.empty()) {
-            tile_column = 0;
-            render_pass.bind(GL_FRAMEBUFFER, tile_framebuffer);
-            const GLenum attachments[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT};
-            glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, attachments);
-        }
-        // Keeping the strip's parity keeps the shaders' 2x2 quads.
-        const int column = tile_column + (t.rectangle.x & 1);
-        tiles.push_back({t.rectangle, column, t.depth});
-        tile_column = (column + t.rectangle.width + 1) & ~1;
-        return {tile_framebuffer, column};
-    }
-    void settle_tiles() {
-        if (!tile_program) {
-            tile_program = shaders.link(Internal::strip_tiles);
-            ++stats.shader_compiles;
-            glUseProgram(tile_program);
-            glUniform1i(glGetUniformLocation(tile_program, "uTiles"), 0);
-            tile_shift = glGetUniformLocation(tile_program, "uShift");
-        }
-        fullscreen_state();
-        render_pass.bind(GL_FRAMEBUFFER, surfaces.strip_framebuffer);
-        glBindVertexArray(vao);
-        glUseProgram(tile_program);
-        glActiveTexture(GL_TEXTURE0);
-        glBindSampler(0, 0);
-        glBindTexture(GL_TEXTURE_2D, tile_color);
-        for (const auto& t : tiles) {
-            const auto& r = t.rectangle;
-            glViewport(r.x, r.y, r.width, r.height);
-            glUniform1i(tile_shift, t.x - r.x);
-            render_pass.draw_full_viewport();
-        }
-        render_pass.bind(GL_READ_FRAMEBUFFER, tile_framebuffer);
-        for (const auto& t : tiles)
-            if (t.depth) {
-                const auto& r = t.rectangle;
-                glBlitFramebuffer(t.x, r.y, t.x + r.width, r.y + r.height, r.x, r.y, r.x + r.width, r.y + r.height,
-                                  GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-                render_pass.drawn();
-            }
-        render_pass.bind(GL_FRAMEBUFFER, surfaces.strip_framebuffer);
-        glEnable(GL_SCISSOR_TEST);
-        tiles.clear();
-        gl_check("EFB strip tiles");
-    }
-    // Leaves the strip bound if true.
-    bool settle_strip() {
-        if (strip_clears.empty() && tiles.empty()) return false;
-        settle_strip_clears();
-        if (!tiles.empty()) settle_tiles();
-        return true;
-    }
-    void settle_strip_clears() {
-        if (strip_clears.empty()) return;
-        render_pass.bind(GL_FRAMEBUFFER, surfaces.strip_framebuffer);
-        fullscreen_state();
-        glEnable(GL_SCISSOR_TEST);
-        glDisable(GL_DITHER);
-        for (const auto& c : strip_clears) {
-            const auto v = divide_rect(c.strip_rectangle, efb.divisor);
-            glScissor(v.x, v.y, v.width, v.height);
-            glColorMask(c.color_write, c.color_write, c.color_write, c.alpha_write);
-            glDepthMask(c.depth_write);
-            const auto& t = c.tile[0];
-            glClearColor(t[0] / 255.0f, t[1] / 255.0f, t[2] / 255.0f, t[3] / 255.0f);
-            glClearDepthf(c.depth / 16777215.0f);
-            if (!masks_channels(c, c.alpha_write)) {
-                render_pass.clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-                continue;
-            }
-            if (c.depth_write) render_pass.clear(GL_DEPTH_BUFFER_BIT);
-            glViewport(0, 0, efb.width / efb.divisor, efb.strip_height / efb.divisor);
-            draw_clear(c.tile);
-        }
-        strip_clears.clear();
-        gl_check("EFB strip clear");
     }
     // Bottom row first, as of live_depth_writes. Depth peeks share it until the next EFB write.
     std::vector<std::uint8_t> live_depth;
@@ -273,7 +159,7 @@ struct GlesRenderer::Impl {
     void execute(std::function<void()> op, bool wait, bool keeps_clears = false) {
         if (!keeps_clears)
             op = [this, inner = std::move(op)] {
-                render_tile_copies();
+                strip.render_copies();
                 settle_clear();
                 inner();
             };
@@ -301,7 +187,8 @@ struct GlesRenderer::Impl {
         snapshots.destroy();
         write_backs.destroy();
         depth_readbacks.destroy();
-        if (clear_program) glDeleteProgram(clear_program);
+        clear_program.destroy();
+        strip.destroy();
         if (format_program) glDeleteProgram(format_program);
         frames.destroy();
         packets.destroy();
@@ -310,10 +197,6 @@ struct GlesRenderer::Impl {
         reader.destroy();
         texel_store.destroy();
         materializer.destroy();
-        if (tile_framebuffer) glDeleteFramebuffers(1, &tile_framebuffer);
-        if (tile_color) glDeleteTextures(1, &tile_color);
-        if (tile_depth) glDeleteTextures(1, &tile_depth);
-        if (tile_program) glDeleteProgram(tile_program);
     }
     void ensure_direct() {
         if (direct) return;
@@ -333,14 +216,14 @@ struct GlesRenderer::Impl {
                                    g.execute([&g, &copy] { g.materializer.store(copy); }, true);
                                },
                                [&g](std::function<void()> op, bool wait) { g.execute(std::move(op), wait, true); },
-                               surfaces.strip_framebuffer, efb.divisor, [&g] { return g.settle_strip(); },
+                               surfaces.strip_framebuffer, efb.divisor, [&g] { return g.strip.settle(); },
                                [&g](bool strip) {
-                                   g.render_tile_copies();
+                                   g.strip.render_copies();
                                    g.settle_clear();
-                                   if (strip && !g.tiles.empty()) g.settle_strip();
+                                   if (strip && g.strip.has_tiles()) g.strip.settle();
                                },
-                               [&g](const GlesDirect::StripTile& tile) { return g.place_tile(tile); },
-                               [&g](unsigned texture) { g.settle_copy(texture); },
+                               [&g](const GlesDirect::StripTile& tile) { return g.strip.place(tile); },
+                               [&g](unsigned texture) { g.strip.settle_copy(texture); },
                                [&g](const std::vector<std::uint32_t>& words) { return g.shaders.sources(words); }});
         shared_direct.store(direct.get(), std::memory_order_release);
     }
@@ -405,11 +288,6 @@ struct GlesRenderer::Impl {
     }
     void clear_efb_gl(const EfbClear&);
     void clear_efb_now(const EfbClear&, bool waited);
-    void draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile);
-    // An RGB8 clear writes the opaque alpha the EFB already has.
-    static bool masks_channels(const EfbClear& c, bool alpha_write) {
-        return c.color_write ? c.rgba6 && !alpha_write : alpha_write;
-    }
     void begin_offscreen_gl();
     void copy_display_gl(const DisplayCopy&, std::uint8_t* destination);
     void present_gl(const FramebufferView&, int width, int height, bool black);
@@ -477,90 +355,34 @@ struct GlesRenderer::Impl {
     // Copies wait until something else reaches the renderer, because until then they read the same EFB and can share
     // passes.
     std::vector<PendingCopy> pending_copies;
-    // Waiting to share a pass; plan.x is the tile target's column.
-    std::vector<PendingCopy> tile_copies;
-    void render_tile_copies() {
-        if (tile_copies.empty()) return;
-        const auto copies = std::move(tile_copies);
-        tile_copies.clear();
-        if (std::none_of(tiles.begin(), tiles.end(), [](const Tile& t) { return t.depth; })) {
-            const GLenum attachment = GL_DEPTH_ATTACHMENT;
-            render_pass.bind(GL_FRAMEBUFFER, tile_framebuffer);
-            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
-        }
-        for (std::size_t from = 0; from < copies.size();) {
-            const auto& p = copies[from].plan;
-            unsigned count = 1;
-            while (from + count < copies.size() && count < gpu.draw_targets) {
-                const auto& q = copies[from + count].plan;
-                if (q.width != p.width || q.height != p.height || rules.strip_mode(q) != rules.strip_mode(p) ||
-                    std::any_of(&copies[from], &copies[from + count], [&](const PendingCopy& c) {
-                        return c.target.texture == copies[from + count].target.texture;
-                    }))
-                    break;
-                ++count;
-            }
-            copy_renderer.strip_pass(&copies[from], count, tile_color);
-            stats.merged_copies += count - 1;
-            from += count;
-        }
-    }
-    void settle_copy(GLuint texture) {
-        if (std::any_of(tile_copies.begin(), tile_copies.end(),
-                        [&](const PendingCopy& c) { return c.target.texture == texture; }))
-            render_tile_copies();
-    }
-    // The newest tile that holds all p reads.
-    const Tile* copied_tile(const TextureCopy& p) const {
-        if (!p.strip || p.depth || p.half_scale || p.filtered() || (rules.fast_copy(p) && !rules.blit_copy(p)))
-            return nullptr;
-        const RasterRect read{p.x, EfbLayout::rows - p.y - p.height, p.width, p.height};
-        const auto tile =
-            std::find_if(tiles.rbegin(), tiles.rend(), [&](const Tile& t) { return overlaps(t.rectangle, read); });
-        return tile != tiles.rend() && contains(tile->rectangle, read) ? &*tile : nullptr;
-    }
-    bool queue_tile_copies(const std::vector<PendingCopy>& copies) {
-        if (tiles.empty() ||
-            !std::all_of(copies.begin(), copies.end(), [&](const PendingCopy& c) { return copied_tile(c.plan); }))
-            return false;
-        const bool format = copies.front().plan.rgba6;
-        if (format != rgba6) settle_clear();
-        reinterpret_format(format);
-        stats.texture_copies += copies.size();
-        for (auto c : copies) {
-            const auto& tile = *copied_tile(c.plan);
-            c.plan.x += tile.x - tile.rectangle.x;
-            tile_copies.push_back(std::move(c));
-        }
-        for (const auto& c : copies)
-            if (c.plan.clear) clear_efb_gl(*c.plan.clear);
-        return true;
-    }
     // Only a strip run has more than one clear.
     void render_copies(const std::vector<PendingCopy>& copies) {
-        if (queue_tile_copies(copies)) return;
-        render_tile_copies();
+        if (strip.tiles_hold(copies)) {
+            const bool format = copies.front().plan.rgba6;
+            if (format != rgba6) settle_clear();
+            reinterpret_format(format);
+            strip.queue(copies);
+            for (const auto& c : copies)
+                if (c.plan.clear) clear_efb_gl(*c.plan.clear);
+            return;
+        }
+        strip.render_copies();
         const auto &p = copies.front().plan, &last = copies.back().plan;
-        const bool strip = copies.size() > 1 && rules.strip_tile(p);
+        const bool strip_run = copies.size() > 1 && rules.strip_tile(p);
         // Waiting clears that the pass does not read keep waiting, so there is no write between the blits. A format
         // change redraws all of the EFB.
-        const auto touches = [](const std::vector<EfbClear>& clears, const RasterRect& read, bool strip) {
-            return std::any_of(clears.begin(), clears.end(), [&](const EfbClear& c) {
-                return overlaps(strip ? c.strip_rectangle : c.rectangle, read);
-            });
-        };
         if (!p.depth && p.rgba6 != rgba6) settle_clear();
         for (const auto& c : copies) {
-            const auto [frame_read, strip_read] = rules.copy_reads(c.plan);
-            if (touches(waiting_clears[offscreen_attached], frame_read, false)) settle_clear();
-            if (touches(strip_clears, strip_read, true) ||
-                std::any_of(tiles.begin(), tiles.end(),
-                            [&, read = strip_read](const Tile& t) { return overlaps(t.rectangle, read); }))
-                settle_strip();
+            const auto reads = rules.copy_reads(c.plan);
+            const auto& clears = waiting_clears[offscreen_attached];
+            if (std::any_of(clears.begin(), clears.end(),
+                            [&](const EfbClear& w) { return overlaps(w.rectangle, reads.first); }))
+                settle_clear();
+            if (strip.waits_in(reads.second)) strip.settle();
         }
         if (!p.depth) reinterpret_format(p.rgba6);
         stats.texture_copies += copies.size();
-        if (strip) {
+        if (strip_run) {
             for (std::size_t from = 0; from < copies.size();) {
                 // Leaves at least two for the last pass.
                 std::size_t count = std::min<std::size_t>(copies.size() - from, gpu.draw_targets);
@@ -758,18 +580,7 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     const auto &r = operation.rectangle, &s = operation.strip_rectangle;
     if (constant && operation.rgba6 == rgba6) {
         // Each target's part starts that target's next pass.
-        if (s.width && s.height) {
-            if (strip_clears.size() == max_strip_clears) settle_strip();
-            tiles.erase(std::remove_if(tiles.begin(), tiles.end(),
-                                       [&](const Impl::Tile& t) {
-                                           return operation.color_write && operation.alpha_write &&
-                                                  (operation.depth_write || !t.depth) && contains(s, t.rectangle);
-                                       }),
-                        tiles.end());
-            if (std::any_of(tiles.begin(), tiles.end(), [&](const Impl::Tile& t) { return overlaps(t.rectangle, s); }))
-                settle_strip();
-            strip_clears.push_back(operation);
-        }
+        if (s.width && s.height) strip.clear(operation);
         if (r.width && r.height) {
             auto frame = operation;
             frame.strip_rectangle = {};
@@ -779,21 +590,8 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     }
     // Inside a copy task earlier clears may still wait.
     settle_clear();
-    if (s.width && s.height) settle_strip();
+    if (s.width && s.height) strip.settle();
     clear_efb_now(operation, false);
-}
-// For patterned clears and those of colour or alpha alone: Mali's r20p0 glClear also writes channels the colour mask
-// leaves out.
-void GlesRenderer::Impl::draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile) {
-    if (!clear_program) {
-        clear_program = shaders.link(Internal::clear);
-        for (unsigned i = 0; i < 16; ++i)
-            clear_colors[i] = glGetUniformLocation(clear_program, ("uClear[" + std::to_string(i) + "]").c_str());
-    }
-    glBindVertexArray(vao);
-    glUseProgram(clear_program);
-    for (unsigned i = 0; i < 16; ++i) glUniform4i(clear_colors[i], tile[i][0], tile[i][1], tile[i][2], tile[i][3]);
-    render_pass.draw_full_viewport();
 }
 // waited: runs late, so formats set since then stay.
 void GlesRenderer::Impl::clear_efb_now(const EfbClear& operation, bool waited) {
@@ -847,13 +645,13 @@ void GlesRenderer::Impl::clear_efb_now(const EfbClear& operation, bool waited) {
             return;
         }
         if (operation.depth_write) render_pass.clear(GL_DEPTH_BUFFER_BIT);
-        g.draw_clear(operation.tile);
+        g.clear_program.draw(operation.tile);
         if (s.width && s.height) {
             render_pass.bind(GL_FRAMEBUFFER, g.surfaces.strip_framebuffer);
             glEnable(GL_SCISSOR_TEST);
             scissor(s);
             if (operation.depth_write) render_pass.clear(GL_DEPTH_BUFFER_BIT);
-            g.draw_clear(operation.tile);
+            g.clear_program.draw(operation.tile);
             render_pass.bind(GL_FRAMEBUFFER, g.surfaces.framebuffer);
         }
         gl_check("EFB clear");
@@ -1706,7 +1504,7 @@ std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
         execute(
             [&] {
                 try {
-                    settle_strip();
+                    strip.settle();
                     render_pass.bind(GL_READ_FRAMEBUFFER, surfaces.strip_framebuffer);
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
                     pack_tightly();
@@ -1727,7 +1525,7 @@ std::uint32_t GlesRenderer::Impl::peek_strip(int x, int y, bool color) {
         execute(
             [&] {
                 try {
-                    settle_strip();
+                    strip.settle();
                     surfaces.create_staging();
                     reader.pack(surfaces.staging_framebuffer, 0, 0, efb.render_width, efb.render_strip_height, 1, false,
                                 surfaces.strip_depth, surfaces.strip_color);
