@@ -4,6 +4,7 @@
 
 #include "starlet/os/host_allocation.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -47,8 +48,17 @@ void set_gpu_events(GpuEvents events);
 // The token register.
 std::uint16_t gpu_token();
 
+// The corners, inclusive, of the pixels peeked so far.
+struct PeekBounds {
+    int x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+    bool empty() const { return x0 > x1; }
+    void add(int x, int y) {
+        if (empty()) *this = {x, y, x, y};
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+    }
+};
 // Guest side: the callback of token read these pixels, so later tokens of that value take a snapshot.
-void gpu_note_token_peek(std::uint16_t token, int x0, int y0, int x1, int y1);
+void gpu_note_token_peek(std::uint16_t token, const PeekBounds& read);
 void gpu_forget_token_peeks(std::uint16_t token);
 // Any thread. False when not read back or outside the region.
 bool gpu_peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value);
@@ -64,10 +74,8 @@ void gpu_release_depth_readback(int handle);
 bool gpu_sync_reads();
 // Two frames of up to four groups.
 constexpr int peek_group_slots = 8;
-// Pixels that a snapshot takes around those read last.
-constexpr int peek_margin = 32;
-// GPU thread. An empty region is the whole EFB.
-void gpu_take_group_snapshot(int slot, std::uint32_t frame, int x, int y, int width, int height);
+// GPU thread. Of the pixels read last time and a margin; without any, of the whole EFB.
+void gpu_take_group_snapshot(int slot, std::uint32_t frame, const PeekBounds& read);
 void gpu_release_group_snapshot(int slot);
 // Any thread. -1 when the slot has no snapshot of that frame.
 int gpu_group_snapshot(int slot, std::uint32_t frame);

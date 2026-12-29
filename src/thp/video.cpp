@@ -21,7 +21,9 @@ constexpr std::array<std::uint8_t, 64> transposed_order{0,  8,  1,  2,  9,  16, 
 constexpr std::array<float, 8> aan_scale{1.0f, 1.387039845f, 1.306562965f, 1.175875602f,
                                          1.0f, 0.785694958f, 0.541196100f, 0.275899379f};
 
-// The result is eight times too large.
+// idct8 over a block's columns and rows gives the samples times this.
+constexpr float idct_scale = 8;
+
 inline void idct8(float* v, std::size_t stride) {
     const float x0 = v[0], x1 = v[stride], x2 = v[2 * stride], x3 = v[3 * stride];
     const float x4 = v[4 * stride], x5 = v[5 * stride], x6 = v[6 * stride], x7 = v[7 * stride];
@@ -51,7 +53,7 @@ void inverse_dct(std::array<float, 64>& c, std::array<std::uint8_t, 64>& samples
     for (unsigned row = 0; row < 8; ++row)
         for (unsigned column = 0; column < 8; ++column) t[row * 8 + column] = c[column * 8 + row];
     for (unsigned column = 0; column < 8; ++column) idct8(t.data() + column, 8);
-    for (unsigned i = 0; i < 64; ++i) samples[i] = std::uint8_t(std::clamp(int(t[i] * 0.125f), 0, 255));
+    for (unsigned i = 0; i < 64; ++i) samples[i] = std::uint8_t(std::clamp(int(t[i] * (1 / idct_scale)), 0, 255));
 }
 
 constexpr unsigned lookup_bits = 9;
@@ -260,9 +262,9 @@ struct VideoDecoder::Impl {
         const auto difference = next_coefficient(bits, *dc[component]);
         require(difference.symbol < 16, "invalid THP DC difference size");
         prediction += difference.value;
-        // 128 level shift plus 0.5, times the IDCT's scale of eight.
         alignas(16) std::array<float, 64> c{};
-        c[0] = float(prediction) * q[0] + 1028.0f;
+        constexpr float level_shift = 128, rounding = 0.5f;
+        c[0] = float(prediction) * q[0] + (level_shift + rounding) * idct_scale;
         bool detail = false;
         for (unsigned k = 1; k < 64;) {
             bits.refill();
@@ -282,7 +284,7 @@ struct VideoDecoder::Impl {
         const auto width = plane_width[component];
         auto* out = plane[component].data() + std::size_t(y) * width + x * 4;
         if (!detail) {
-            const auto value = std::uint8_t(std::clamp(int(c[0] * 0.125f), 0, 255));
+            const auto value = std::uint8_t(std::clamp(int(c[0] * (1 / idct_scale)), 0, 255));
             std::memset(out, value, 32);
             std::memset(out + width * 4, value, 32);
             return;

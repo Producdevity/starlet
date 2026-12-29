@@ -428,6 +428,7 @@ struct GlesRenderer::Impl {
         waiting.clear();
         for (const auto& operation : operations) clear_efb_now(operation, true);
     }
+    static constexpr std::size_t max_strip_clears = 64;
     // Constant clears of the strip start the pass of its next use.
     std::vector<EfbClear> strip_clears;
     // Consecutive tiles go side by side into a target of their own and share a pass. The strip gets a tile's pixels at
@@ -3069,8 +3070,7 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     if (constant && operation.rgba6 == rgba6) {
         // Each target's part starts that target's next pass.
         if (s.width && s.height) {
-            // Bounds the queue.
-            if (strip_clears.size() == 64) settle_strip();
+            if (strip_clears.size() == max_strip_clears) settle_strip();
             tiles.erase(std::remove_if(tiles.begin(), tiles.end(),
                                        [&](const Impl::Tile& t) {
                                            return operation.color_write && operation.alpha_write &&

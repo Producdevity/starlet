@@ -282,10 +282,21 @@ private:
 };
 BufferPool buffer_pool;
 
-// One bit per token value whose callback read the EFB, and the pixels it read last time: bit 56 valid, then
-// y1, x1, y0, x0 in 10 bits each.
+// One bit per token value whose callback read the EFB, and the pixels it read last time (pack_peek).
 std::atomic<std::uint64_t> peek_tokens[1024];
 std::atomic<std::uint64_t> peek_bounds[4096];
+
+constexpr std::uint64_t packed_peek_valid = std::uint64_t{1} << 56;
+std::uint64_t pack_peek(std::uint16_t token, const PeekBounds& b) {
+    return packed_peek_valid | std::uint64_t(b.y1) << 46 | std::uint64_t(b.x1) << 36 | std::uint64_t(b.y0) << 26 |
+           std::uint64_t(b.x0) << 16 | token;
+}
+// Empty when packed is another token's.
+PeekBounds unpack_peek(std::uint64_t packed, std::uint16_t token) {
+    if (!(packed & packed_peek_valid) || (packed & 0xffff) != token) return {};
+    const auto field = [&](unsigned shift) { return int(packed >> shift & 0x3ff); };
+    return {field(16), field(26), field(36), field(46)};
+}
 
 bool token_reads_efb(std::uint16_t token) {
     return peek_tokens[token >> 6].load(std::memory_order_relaxed) >> (token & 63) & 1;
@@ -305,16 +316,14 @@ struct GroupSlot {
 };
 GroupSlot group_slots[peek_group_slots];
 
-// Empty means the whole EFB.
+// What a snapshot takes for these reads; an empty region is the whole EFB.
+EfbRegion snapshot_region(const PeekBounds& read) {
+    constexpr int margin = 32;
+    if (read.empty()) return {};
+    return {read.x0 - margin, read.y0 - margin, read.x1 - read.x0 + 1 + 2 * margin, read.y1 - read.y0 + 1 + 2 * margin};
+}
 EfbRegion token_region(std::uint16_t token) {
-    const std::uint64_t b = peek_bounds[token & 4095].load(std::memory_order_relaxed);
-    EfbRegion region;
-    if ((b >> 56) && (b & 0xffff) == token) {
-        const int x0 = int(b >> 16 & 0x3ff), y0 = int(b >> 26 & 0x3ff), x1 = int(b >> 36 & 0x3ff),
-                  y1 = int(b >> 46 & 0x3ff);
-        region = {x0 - peek_margin, y0 - peek_margin, x1 - x0 + 1 + 2 * peek_margin, y1 - y0 + 1 + 2 * peek_margin};
-    }
-    return region;
+    return snapshot_region(unpack_peek(peek_bounds[token & 4095].load(std::memory_order_relaxed), token));
 }
 
 constexpr std::uint8_t bp_draw_done = 0x45, bp_token = 0x47, bp_token_interrupt = 0x48, bp_copy = 0x52;
@@ -996,11 +1005,9 @@ void set_gpu_events(GpuEvents events) {
 
 std::uint16_t gpu_token() { return gpu->token(); }
 
-void gpu_note_token_peek(std::uint16_t token, int x0, int y0, int x1, int y1) {
+void gpu_note_token_peek(std::uint16_t token, const PeekBounds& read) {
     peek_tokens[token >> 6].fetch_or(std::uint64_t{1} << (token & 63), std::memory_order_relaxed);
-    peek_bounds[token & 4095].store(std::uint64_t{1} << 56 | std::uint64_t(y1) << 46 | std::uint64_t(x1) << 36 |
-                                        std::uint64_t(y0) << 26 | std::uint64_t(x0) << 16 | token,
-                                    std::memory_order_relaxed);
+    peek_bounds[token & 4095].store(pack_peek(token, read), std::memory_order_relaxed);
 }
 
 void gpu_forget_token_peeks(std::uint16_t token) {
@@ -1026,8 +1033,8 @@ void gpu_release_depth_readback(int handle) { gpu->release_depth_readback(handle
 
 bool gpu_sync_reads() { return sync_reads; }
 
-void gpu_take_group_snapshot(int slot, std::uint32_t frame, int x, int y, int width, int height) {
-    gpu->take_group_snapshot(slot, frame, EfbRegion{x, y, width, height});
+void gpu_take_group_snapshot(int slot, std::uint32_t frame, const PeekBounds& read) {
+    gpu->take_group_snapshot(slot, frame, snapshot_region(read));
 }
 void gpu_release_group_snapshot(int slot) { gpu->release_group_snapshot(slot); }
 int gpu_group_snapshot(int slot, std::uint32_t frame) {

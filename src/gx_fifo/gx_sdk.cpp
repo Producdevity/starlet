@@ -10,7 +10,6 @@
 #include "starlet/os/host_allocation.hpp"
 #include "starlet/sdk/gx.h"
 
-#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <stdexcept>
@@ -89,8 +88,8 @@ void raise_finish() { os::raise_interrupt(finish_interrupt); }
 struct SyncCallback {
     bool active = false;
     std::uint16_t token = 0;
-    int snapshot = -1;                  // -1 reads the live EFB
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // read so far; none while x0 > x1
+    int snapshot = -1; // -1 reads the live EFB
+    PeekBounds read;
 } sync_callback;
 
 // By token value: callbacks in a row that left their snapshot unread.
@@ -113,7 +112,7 @@ void raise_token(std::uint16_t token, int snapshot) {
         sync_callback.token = token;
         sync_callback.snapshot = snapshot;
         if (draw_sync_callback) draw_sync_callback(token);
-        if (snapshot >= 0) note_unread(token, sync_callback.x0 <= sync_callback.x1);
+        if (snapshot >= 0) note_unread(token, !sync_callback.read.empty());
         sync_callback = outer;
         if (snapshot >= 0) gpu_post([snapshot] { gpu_release_snapshot(snapshot); });
     });
@@ -141,7 +140,7 @@ constexpr int peek_groups = peek_group_slots / 2;
 struct PeekGroup {
     std::uint32_t frame = ~0u;
     std::uintptr_t site = 0;
-    int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // read so far; none while x0 > x1
+    PeekBounds read;
 };
 PeekGroup peek_history[2][peek_groups]; // By frame parity.
 std::uint32_t frame_number = 0;
@@ -164,19 +163,13 @@ void begin_group(std::uint32_t frame, std::uintptr_t site) {
     if (group.ordinal >= peek_groups) return;
     const PeekGroup& before = peek_history[(frame - 1) & 1][group.ordinal];
     const bool repeated = before.frame == frame - 1 && before.site == site;
-    int x = 0, y = 0, width = 0, height = 0;
-    if (repeated && before.x0 <= before.x1) {
-        x = before.x0 - peek_margin;
-        y = before.y0 - peek_margin;
-        width = before.x1 - before.x0 + 1 + 2 * peek_margin;
-        height = before.y1 - before.y0 + 1 + 2 * peek_margin;
-    }
+    const PeekBounds expected = repeated ? before.read : PeekBounds{};
     PeekGroup& now = peek_history[frame & 1][group.ordinal];
     now = PeekGroup{};
     now.frame = frame;
     now.site = site;
     const int slot = int(frame & 1) * peek_groups + group.ordinal;
-    gpu_post([slot, frame, x, y, width, height] { gpu_take_group_snapshot(slot, frame, x, y, width, height); });
+    gpu_post([slot, frame, expected] { gpu_take_group_snapshot(slot, frame, expected); });
     if (repeated && poked_frame != frame) group.answer = int((frame - 1) & 1) * peek_groups + group.ordinal;
 }
 
@@ -186,13 +179,7 @@ bool late_peek(bool depth, int x, int y, std::uintptr_t site, std::uint32_t& val
     const std::uint32_t frame = frame_number;
     if (group.frame != frame || group.submissions != submissions) begin_group(frame, site);
     if (group.ordinal >= peek_groups) return false;
-    PeekGroup& now = peek_history[frame & 1][group.ordinal];
-    if (now.x0 > now.x1) {
-        now.x0 = now.x1 = x;
-        now.y0 = now.y1 = y;
-    }
-    now.x0 = std::min(now.x0, x), now.x1 = std::max(now.x1, x), now.y0 = std::min(now.y0, y),
-    now.y1 = std::max(now.y1, y);
+    peek_history[frame & 1][group.ordinal].read.add(x, y);
     if (group.answer < 0) return false;
     const int slot = group.answer;
     const std::uint32_t taken = frame - 1;
@@ -280,12 +267,8 @@ std::uint32_t peek(bool depth, int x, int y, std::uintptr_t site) {
     std::uint32_t value = 0;
     if (sync_callback.active) {
         auto& c = sync_callback;
-        if (c.x0 > c.x1) {
-            c.x0 = c.x1 = x;
-            c.y0 = c.y1 = y;
-        }
-        c.x0 = std::min(c.x0, x), c.x1 = std::max(c.x1, x), c.y0 = std::min(c.y0, y), c.y1 = std::max(c.y1, y);
-        gpu_note_token_peek(c.token, c.x0, c.y0, c.x1, c.y1);
+        c.read.add(x, y);
+        gpu_note_token_peek(c.token, c.read);
         if (const int s = c.snapshot; s >= 0) {
             if (gpu_peek_snapshot(s, depth, x, y, value)) return value;
             starlet::gx::sync_stats::Context ctx("token-peek-snapshot-wait");

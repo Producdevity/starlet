@@ -152,15 +152,14 @@ TransformStatus lighting_factor(const TransformChannel& c, const TransformLight&
     return {};
 }
 std::string index(unsigned i) { return std::to_string(i); }
-// The XF numbers only the vertex colors present, so color 1 alone goes to channel 0. 2 means white, as in
-// Dolphin.
+// As in Dolphin: the XF numbers only the vertex colors present, so color 1 alone goes to channel 0.
 unsigned vertex_color_source(const TransformPipeline& p, unsigned channel) {
-    if (channel == 0) return (p.vertex_colors & 1) ? 0 : (p.vertex_colors & 2) ? 1 : 2;
-    return p.vertex_colors == 3 ? 1 : 2;
+    if (channel == 0) return (p.vertex_colors & 1) ? 0 : (p.vertex_colors & 2) ? 1 : transform_white;
+    return p.vertex_colors == 3 ? 1 : transform_white;
 }
 std::string vertex_color_glsl(const TransformPipeline& p, unsigned channel) {
     const auto source = vertex_color_source(p, channel);
-    return source < 2 ? "round(a_color" + index(source) + "*255.0)" : "vec4(255.0)";
+    return source < transform_white ? "round(a_color" + index(source) + "*255.0)" : "vec4(255.0)";
 }
 }
 
@@ -233,7 +232,7 @@ TransformEvaluation evaluate_prepared(const TransformPipeline& p, const Transfor
             }
         for (unsigned k = (i < 2 ? 0 : 3); k < (i < 2 ? 3 : 4); ++k) {
             const auto source = vertex_color_source(p, channel);
-            const float vertex = source < 2 ? float(v.colors[source][k]) : 255.0f;
+            const float vertex = source < transform_white ? float(v.colors[source][k]) : 255.0f;
             const float material = c.material_vertex ? vertex : u.material[channel][k];
             const float ambient = c.ambient_vertex ? vertex : u.ambient[channel][k];
             if (!std::isfinite(sum[k]) || !std::isfinite(material) || !std::isfinite(ambient) || material < 0 ||

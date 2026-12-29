@@ -3617,7 +3617,8 @@ struct GlesDirect::Impl {
             else
                 for (unsigned c = 0; c < 2; ++c) {
                     auto* color = out + batched.color_offset(c);
-                    if (color_source[c] < 2) std::memcpy(color, in + format.color_offset(color_source[c]), 4);
+                    if (color_source[c] < transform_white)
+                        std::memcpy(color, in + format.color_offset(color_source[c]), 4);
                     else std::memset(color, 255, 4);
                     if (materials & (1u << c)) std::memcpy(color, material[c].data(), 3);
                     if (materials & (4u << c)) color[3] = material[c][3];

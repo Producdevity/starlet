@@ -103,7 +103,8 @@ TransformStatus capture_transform_pipeline(const State&, const VertexLayout&, st
                                            TransformPipeline&, std::uint8_t latched_components = 0);
 // For lighting, emboss, or a texgen from position or NBT.
 bool transform_reads_object_space(const TransformPipeline&);
-// The vertex color (0 or 1) the channel reads, or 2 for white.
+inline constexpr unsigned transform_white = 2;
+// The vertex color (0 or 1) the channel reads, or transform_white.
 unsigned transform_vertex_color_source(const TransformPipeline&, unsigned channel);
 // For batched pipelines: moves the register material of every unlit channel into the vertex color. Returns the
 // moved channels (bits RGB0, RGB1, A0, A1).

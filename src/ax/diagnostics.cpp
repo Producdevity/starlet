@@ -96,6 +96,8 @@ std::string clip_path(const char* reason) {
     return base + name;
 }
 
+bool is_adpcm(u16 format) { return ((format >> 2) & 3) == 0; }
+
 }
 
 std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes) {
@@ -112,7 +114,7 @@ std::uint32_t check_voice(const AXPB& pb, std::size_t memory_bytes) {
     if (byte_address(loop, format) >= memory_bytes || byte_address(end, format) >= memory_bytes ||
         byte_address(current, format) >= memory_bytes)
         flags |= address_range;
-    if (((format >> 2) & 3) == 0) { // ADPCM
+    if (is_adpcm(format)) {
         if (pb.adpcm.pred_scale > 0x7F || (pb.addr.loopFlag && pb.adpcmLoop.loop_pred_scale > 0x7F))
             flags |= adpcm_predictor;
         if ((pb.adpcm.pred_scale & 0xF) > 12) flags |= adpcm_scale;
