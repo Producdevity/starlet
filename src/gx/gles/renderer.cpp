@@ -2,6 +2,7 @@
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
 #include "copy_rules.hpp"
+#include "depth_readbacks.hpp"
 #include "efb_effects.hpp"
 #include "efb_reader.hpp"
 #include "efb_shape.hpp"
@@ -102,6 +103,7 @@ struct GlesRenderer::Impl {
     }
     EfbReader reader{efb, surfaces, passes};
     EfbSnapshots snapshots{efb, surfaces, gpu, render_pass, reader, texel_store};
+    DepthReadbacks depth_readbacks{efb, surfaces, render_pass, reader};
     Bloom bloom{efb, passes};
     AlphaFill alpha_fill{efb, passes};
     // mode: copy_mode, with the target count less one in bits 14 and 15.
@@ -281,21 +283,6 @@ struct GlesRenderer::Impl {
                                4]; // The strip's top row is its last GL row.
         return (std::uint32_t(p[0]) << 16) | (std::uint32_t(p[1]) << 8) | p[2];
     }
-    struct DepthReadback {
-        GLuint pack = 0;
-        GLsync fence = nullptr;
-        // Mapped until the slot's next request, because callers read a few pixels of it.
-        const std::uint8_t* pixels = nullptr;
-        // The owner bumps requested; the GL thread sets published once that request's pixels are mapped.
-        std::atomic<std::uint64_t> requested{0}, published{0};
-        std::uint64_t fenced = 0; // GL thread: the current fence's request
-        unsigned refs = 0;
-        std::uint64_t writes = 0;
-        bool ready() const {
-            return published.load(std::memory_order_acquire) == requested.load(std::memory_order_acquire);
-        }
-    };
-    std::array<DepthReadback, 4> depth_readbacks;
     std::uint64_t live_depth_writes = ~std::uint64_t{0};
     std::uint64_t efb_writes = 0;
     bool skipping = false, skip_touched = false;
@@ -309,35 +296,11 @@ struct GlesRenderer::Impl {
     const std::uint8_t* peek_snapshot(int x, int y, bool color);
     // scale: 1, 2 or 4.
     int snapshot(const EfbRegion& requested, int scale);
-    bool depth_readbacks_pending() const {
-        for (const auto& d : depth_readbacks)
-            if (d.fence) return true;
-        return false;
-    }
-    void collect_depth_readbacks() {
-        for (auto& d : depth_readbacks) {
-            if (!d.fence) continue;
-            const auto status = glClientWaitSync(d.fence, 0, 0);
-            if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) continue;
-            map_depth_readback(d);
-        }
-    }
-    void map_depth_readback(DepthReadback& d) {
-        const auto bytes = GLsizeiptr(efb.render_width) * efb.render_height * 4;
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
-        d.pixels = static_cast<const std::uint8_t*>(glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        if (!d.pixels) throw std::runtime_error("EFB depth readback could not be mapped");
-        glDeleteSync(d.fence);
-        d.fence = nullptr;
-        gl_check("EFB depth readback map");
-        d.published.store(d.fenced, std::memory_order_release);
-    }
     Submission submission{failed, limits.queued_tasks,
-                          [this] { return depth_readbacks_pending() || snapshots.pending() || write_backs.pending(); },
+                          [this] { return depth_readbacks.pending() || snapshots.pending() || write_backs.pending(); },
                           [this](bool idle) {
                               if (snapshots.pending()) snapshots.collect(-1, idle);
-                              if (depth_readbacks_pending()) collect_depth_readbacks();
+                              if (depth_readbacks.pending()) depth_readbacks.collect();
                               if (write_backs.pending()) write_backs.collect(0, idle);
                           }};
     // keeps_clears: the task leaves the waiting clears to later work, or settles those it reads itself.
@@ -383,10 +346,7 @@ struct GlesRenderer::Impl {
         }
         snapshots.destroy();
         write_backs.destroy();
-        for (const auto& d : depth_readbacks) {
-            if (d.fence) glDeleteSync(d.fence);
-            if (d.pack) glDeleteBuffers(1, &d.pack);
-        }
+        depth_readbacks.destroy();
         if (clear_program) glDeleteProgram(clear_program);
         if (format_program) glDeleteProgram(format_program);
         if (copy_program) glDeleteProgram(copy_program);
@@ -2020,86 +1980,37 @@ int GlesRenderer::request_depth_readback() {
     STARLET_GX_TRACE_RENDERER(request_depth);
     auto& g = *impl_;
     g.require_ready();
-    for (std::size_t i = 0; i < g.depth_readbacks.size(); ++i) {
-        auto& d = g.depth_readbacks[i];
-        if (d.refs && d.writes == g.efb_writes) {
-            ++d.refs;
-            return STARLET_GX_TRACE_RETURN(int(i));
-        }
-    }
-    std::size_t index = 0;
-    while (index < g.depth_readbacks.size() && g.depth_readbacks[index].refs) ++index;
-    if (index == g.depth_readbacks.size()) return STARLET_GX_TRACE_RETURN(-1);
-    auto& d = g.depth_readbacks[index];
-    d.refs = 1;
-    d.writes = g.efb_writes;
-    const auto generation = d.requested.load(std::memory_order_relaxed) + 1;
-    d.requested.store(generation, std::memory_order_release);
-    g.execute(
-        [&g, index, generation] {
-            try {
-                auto& d = g.depth_readbacks[index];
-                d.fenced = generation;
-                const auto bytes = GLsizeiptr(g.efb.render_width) * g.efb.render_height * 4;
-                if (!d.pack) {
-                    glGenBuffers(1, &d.pack);
-                    glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
-                    glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
+    const auto taken = g.depth_readbacks.take(g.efb_writes);
+    if (taken.generation)
+        g.execute(
+            [&g, taken] {
+                try {
+                    g.depth_readbacks.render(taken);
+                } catch (...) {
+                    g.failed = true;
+                    throw;
                 }
-                if (d.pixels) {
-                    glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
-                    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-                    d.pixels = nullptr;
-                }
-                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-                g.surfaces.create_staging();
-                g.reader.pack(g.surfaces.staging_framebuffer, 0, 0, g.efb.render_width, g.efb.render_height);
-                glBindBuffer(GL_PIXEL_PACK_BUFFER, d.pack);
-                pack_tightly();
-                glReadPixels(0, 0, g.efb.render_width, g.efb.render_height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-                g.render_pass.bind(GL_READ_FRAMEBUFFER, g.surfaces.framebuffer);
-                if (d.fence) glDeleteSync(d.fence);
-                d.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                if (!d.fence) throw std::runtime_error("EFB depth readback fence allocation failed");
-                gl_check("EFB depth readback");
-            } catch (...) {
-                g.failed = true;
-                throw;
-            }
-        },
-        false);
-    return STARLET_GX_TRACE_RETURN(int(index));
+            },
+            false);
+    return STARLET_GX_TRACE_RETURN(taken.handle);
 }
 bool GlesRenderer::depth_readback_value(int handle, int x, int y, std::uint32_t& value) const {
-    const auto& g = *impl_;
-    if (handle < 0 || handle >= int(g.depth_readbacks.size()) || x < 0 || x >= g.efb.width || y < 0 ||
-        y >= g.efb.height)
-        return false;
-    const auto& d = g.depth_readbacks[std::size_t(handle)];
-    if (!d.ready()) return false;
-    value = packed_depth(
-        &d.pixels[(std::size_t((g.efb.height - 1 - y) / g.efb.divisor) * g.efb.render_width + x / g.efb.divisor) * 4]);
-    return true;
+    const auto* pixel = impl_->depth_readbacks.pixel(handle, x, y);
+    if (pixel) value = packed_depth(pixel);
+    return pixel != nullptr;
 }
 void GlesRenderer::wait_depth_readback(int handle) {
     STARLET_GX_TRACE_RENDERER(wait_depth, [&](trace::Encoder& e) { e.w.i32(handle); });
     auto& g = *impl_;
     g.check_owner();
-    if (handle < 0 || handle >= int(g.depth_readbacks.size()) || !g.depth_readbacks[std::size_t(handle)].refs)
-        throw std::out_of_range("unknown EFB depth readback");
-    auto& d = g.depth_readbacks[std::size_t(handle)];
-    if (d.ready()) return;
+    if (!g.depth_readbacks.taken(handle)) throw std::out_of_range("unknown EFB depth readback");
+    if (g.depth_readbacks.ready(handle)) return;
     ++g.stats.peek_waits;
     sync_stats::Context ctx("depth-readback-wait");
     g.execute(
-        [&g, &d] {
+        [&g, handle] {
             try {
-                if (d.ready() || !d.fence) return;
-                g.render_pass.end();
-                if (!retired(d.fence, GL_SYNC_FLUSH_COMMANDS_BIT, "EFB depth readback"))
-                    throw std::runtime_error("EFB depth readback did not retire");
-                g.map_depth_readback(d);
+                g.depth_readbacks.finish(handle);
             } catch (...) {
                 g.failed = true;
                 throw;
@@ -2111,9 +2022,8 @@ void GlesRenderer::release_depth_readback(int handle) {
     STARLET_GX_TRACE_RENDERER(release_depth, [&](trace::Encoder& e) { e.w.i32(handle); });
     auto& g = *impl_;
     g.check_owner();
-    if (handle < 0 || handle >= int(g.depth_readbacks.size()) || !g.depth_readbacks[std::size_t(handle)].refs)
-        throw std::out_of_range("unknown EFB depth readback");
-    --g.depth_readbacks[std::size_t(handle)].refs;
+    if (!g.depth_readbacks.taken(handle)) throw std::out_of_range("unknown EFB depth readback");
+    g.depth_readbacks.release(handle);
 }
 std::uint32_t GlesRenderer::peek_color(int x, int y) {
     STARLET_GX_TRACE_RENDERER(peek_color, [&](trace::Encoder& e) {

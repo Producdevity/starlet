@@ -43,6 +43,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/copy_rules.cpp
         gles/copy_textures.cpp
         gles/culling.cpp
+        gles/depth_readbacks.cpp
         gles/direct.cpp
         gles/draw_preparation.cpp
         gles/efb_effects.cpp
