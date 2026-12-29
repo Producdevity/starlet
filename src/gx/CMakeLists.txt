@@ -44,6 +44,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/culling.cpp
         gles/direct.cpp
         gles/draw_preparation.cpp
+        gles/fence.cpp
         gles/geometry_cache.cpp
         gles/memory_textures.cpp
         gles/gl_objects.cpp

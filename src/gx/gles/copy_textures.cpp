@@ -107,10 +107,7 @@ GLuint CopyTextures::extend(const GlesResidentCopy& c, const TextureDescriptor& 
         copy_swizzle(from, texture);
         // Before the blit: an upload into a texture with queued GPU writes would wait for them.
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        unpack_tightly();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(first), GLsizei(width),
                         GLsizei(rows->size() / (std::size_t(width) * 4)), GL_RGBA, GL_UNSIGNED_BYTE, rows->data());
         blit_rows(source, framebuffer, width, 0, first);
@@ -193,10 +190,7 @@ GLuint CopyTextures::palette(const State& state, const GlesResidentCopy& c, cons
         glBindTexture(GL_TEXTURE_2D, palette);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(entries), 1);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        unpack_tightly();
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(entries), 1, GL_RGBA, GL_UNSIGNED_BYTE, colors->data());
         glBindSampler(1, 0);
         glActiveTexture(GL_TEXTURE0);

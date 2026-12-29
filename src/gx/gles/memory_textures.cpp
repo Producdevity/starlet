@@ -26,10 +26,7 @@ void MemoryTextures::upload(Texture& entry, std::shared_ptr<const TextureSnapsho
         glBindTexture(GL_TEXTURE_2D, name);
         glTexStorage2D(GL_TEXTURE_2D, static_cast<GLsizei>(levels.size()), GL_RGBA8, levels[0].width, levels[0].height);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        unpack_tightly();
         for (unsigned lod = 0; lod < levels.size(); ++lod) {
             const auto& level = levels[lod];
             glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(lod), 0, 0, level.width, level.height, GL_RGBA,
@@ -94,10 +91,7 @@ bool MemoryTextures::update_rows(Texture& t, const TextureDescriptor& d, MemoryR
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, name);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            unpack_tightly();
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLint>(y), width, rows, GL_RGBA, GL_UNSIGNED_BYTE,
                             rgba.data());
         });
