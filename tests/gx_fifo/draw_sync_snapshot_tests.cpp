@@ -1,4 +1,5 @@
-// The first draw-sync callback that reads the EFB reads it live; later tokens of that value carry a snapshot.
+// The first draw-sync callback that reads the EFB reads it live; later tokens of that value carry a snapshot
+// until 60 callbacks in a row have not read it.
 #include "starlet/compat/gx_fifo.h"
 #include "starlet/gx_fifo/gpu.hpp"
 #include "starlet/gx_fifo/renderer.hpp"
@@ -78,7 +79,7 @@ public:
         return regions_[index];
     }
 
-    static constexpr int slots = 16;
+    static constexpr int slots = 96;
     std::atomic<bool> ready_at_once{true};
     std::atomic<int> taken{0}, released{0}, live_peeks{0}, forced_waits{0};
     mutable std::atomic<int> snapshot_peeks{0};
@@ -168,6 +169,29 @@ int guest_main() {
     token(0x11);
     GXDrawDone();
     require(peeked.size() == 1 && renderer.live_peeks == 3, "a region miss reads through the GPU thread");
+
+    GXSetDrawSyncCallback([](u16) {});
+    const int before = renderer.taken;
+    for (int i = 0; i < 60; ++i) {
+        token(0x10);
+        GXDrawDone();
+    }
+    require(renderer.taken == before + 60, "a callback that reads nothing for a while keeps its snapshot");
+    token(0x10);
+    GXDrawDone();
+    require(renderer.taken == before + 60, "after 60 unread snapshots the token takes none");
+
+    GXSetDrawSyncCallback([](u16) {
+        u32 z = 0;
+        GXPeekZ(100, 200, &z);
+    });
+    const int live = renderer.live_peeks;
+    token(0x10);
+    GXDrawDone();
+    token(0x10);
+    GXDrawDone();
+    require(renderer.live_peeks == live + 1 && renderer.taken == before + 61,
+            "a callback that reads again reads live once and then gets snapshots");
 
     GXSetDrawSyncCallback(nullptr);
     GXDrawDone();

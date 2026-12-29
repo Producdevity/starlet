@@ -229,7 +229,8 @@ By default (`GpuSetup::sync_reads` off) the game does not wait for the GPU, and 
 
 Draw-sync callbacks work the same way, by token value and its order in the frame. The first callback for a token reads the
 live EFB. After that every token with that value takes a snapshot for the next frame. When the previous frame has none, the
-token's interrupt waits for its own snapshot.
+token's interrupt waits for its own snapshot. After 60 callbacks in a row that read nothing, the token takes no snapshots
+until a callback reads the EFB again.
 
 - `GpuSetup::peek_lag` or `STARLET_GX_PEEK_LAG=N` (1 to 3) answers from an older snapshot when the newest one is not read back
   yet, instead of waiting.

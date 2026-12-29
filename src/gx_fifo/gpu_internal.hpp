@@ -49,6 +49,7 @@ std::uint16_t gpu_token();
 
 // Guest side: the callback of token read these pixels, so later tokens of that value take a snapshot.
 void gpu_note_token_peek(std::uint16_t token, int x0, int y0, int x1, int y1);
+void gpu_forget_token_peeks(std::uint16_t token);
 // Any thread. False when not read back or outside the region.
 bool gpu_peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value);
 // GPU thread. Waits for the readback.

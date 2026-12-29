@@ -1003,6 +1003,10 @@ void gpu_note_token_peek(std::uint16_t token, int x0, int y0, int x1, int y1) {
                                     std::memory_order_relaxed);
 }
 
+void gpu_forget_token_peeks(std::uint16_t token) {
+    peek_tokens[token >> 6].fetch_and(~(std::uint64_t{1} << (token & 63)), std::memory_order_relaxed);
+}
+
 bool gpu_peek_snapshot(int index, bool depth, int x, int y, std::uint32_t& value) {
     return gpu->peek_snapshot(index, depth, x, y, value);
 }

@@ -93,6 +93,18 @@ struct SyncCallback {
     int x0 = 1, y0 = 1, x1 = 0, y1 = 0; // read so far; none while x0 > x1
 } sync_callback;
 
+// By token value: callbacks in a row that left their snapshot unread.
+constexpr std::uint8_t unread_limit = 60;
+std::uint8_t unread_callbacks[0x10000];
+
+void note_unread(std::uint16_t token, bool read) {
+    auto& unread = unread_callbacks[token];
+    unread = read ? 0 : unread + 1;
+    if (unread < unread_limit) return;
+    unread = 0;
+    gpu_forget_token_peeks(token);
+}
+
 void raise_token(std::uint16_t token, int snapshot) {
     os::raise_interrupt([token, snapshot] {
         const SyncCallback outer = sync_callback;
@@ -101,6 +113,7 @@ void raise_token(std::uint16_t token, int snapshot) {
         sync_callback.token = token;
         sync_callback.snapshot = snapshot;
         if (draw_sync_callback) draw_sync_callback(token);
+        if (snapshot >= 0) note_unread(token, sync_callback.x0 <= sync_callback.x1);
         sync_callback = outer;
         if (snapshot >= 0) gpu_post([snapshot] { gpu_release_snapshot(snapshot); });
     });
