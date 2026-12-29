@@ -2,12 +2,14 @@
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
 #include "copy_rules.hpp"
+#include "efb_effects.hpp"
 #include "efb_shape.hpp"
 #include "fence.hpp"
 #include "gl_util.hpp"
 #include "gpu_traits.hpp"
 #include "internal_shaders.hpp"
 #include "packet_renderer.hpp"
+#include "pass_context.hpp"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -97,18 +99,15 @@ struct GlesRenderer::Impl {
     // direct, for resident_in on other threads.
     std::atomic<GlesDirect*> shared_direct{nullptr};
     const InternalShaders shaders{efb, gpu, shared_direct};
+    PassContext passes{render_pass, shaders, stats, vao, {}};
+    Bloom bloom{efb, passes};
+    AlphaFill alpha_fill{efb, passes};
     // mode: copy_mode, with the target count less one in bits 14 and 15.
     struct ResidentProgram {
         std::uint32_t mode = 0;
         GLuint name = 0;
         GLint rect = -1, filter = -1, rows = -1;
     };
-    GLuint copy_samplers[2] = {}; // Nearest, linear.
-    // scene: the EFB colour, kept while the mask is drawn.
-    struct Bloom {
-        GLuint scene = 0, textures[3] = {}, framebuffers[3] = {}, programs[4] = {};
-        GLint threshold = -1, weights[2] = {-1, -1}, offsets[2] = {-1, -1}, intensity = -1;
-    } bloom;
     bool bloom_open = false;
     bool offscreen_open = false;
     GLuint offscreen_color = 0, offscreen_depth = 0; // The EFB's own while an offscreen pass is open.
@@ -1026,13 +1025,9 @@ struct GlesRenderer::Impl {
         for (const auto& p : resident_programs) glDeleteProgram(p.name);
         for (const auto& p : strip_programs)
             if (p.name) glDeleteProgram(p.name);
-        if (copy_samplers[0]) glDeleteSamplers(2, copy_samplers);
-        for (auto program : bloom.programs)
-            if (program) glDeleteProgram(program);
-        if (alpha_fill.program) glDeleteProgram(alpha_fill.program);
-        glDeleteFramebuffers(3, bloom.framebuffers);
-        glDeleteTextures(3, bloom.textures);
-        if (bloom.scene) glDeleteTextures(1, &bloom.scene);
+        passes.samplers.destroy();
+        bloom.destroy();
+        alpha_fill.destroy();
         if (offscreen_color) glDeleteTextures(1, &offscreen_color);
         if (offscreen_depth) glDeleteTextures(1, &offscreen_depth);
         for (const auto& x : xfbs) {
@@ -1255,14 +1250,6 @@ struct GlesRenderer::Impl {
         attach_depth();
     }
     void begin_offscreen_gl();
-    void bloom_resources();
-    void begin_bloom_gl();
-    void end_bloom_gl(const EfbBloom&);
-    struct {
-        GLuint program = 0;
-        GLint color = -1, threshold = -1;
-    } alpha_fill;
-    void fill_by_alpha_gl(const EfbAlphaFill&);
     void copy_display_gl(const DisplayCopy&, std::uint8_t* destination);
     void present_gl(const FramebufferView&, int width, int height, bool black);
     // Packs D24 depth as RGB8, in rendered pixels; with_color writes the colour to a second target.
@@ -1410,18 +1397,6 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         glUniform1i(glGetUniformLocation(present_rgb_program, "uImage"), 0);
         gl_check("native RGB display-copy/presentation shader");
     }
-    GLuint copy_sampler(bool linear) {
-        if (!copy_samplers[0]) {
-            glGenSamplers(2, copy_samplers);
-            for (unsigned i = 0; i < 2; ++i) {
-                glSamplerParameteri(copy_samplers[i], GL_TEXTURE_MIN_FILTER, i ? GL_LINEAR : GL_NEAREST);
-                glSamplerParameteri(copy_samplers[i], GL_TEXTURE_MAG_FILTER, i ? GL_LINEAR : GL_NEAREST);
-                glSamplerParameteri(copy_samplers[i], GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glSamplerParameteri(copy_samplers[i], GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            }
-        }
-        return copy_samplers[linear ? 1 : 0];
-    }
     // An attachment the clear rewrites and the copy does not read need not be stored when the pass ends.
     void invalidate_cleared(const TextureCopy& p) {
         const auto& c = *p.clear;
@@ -1542,7 +1517,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         }
         glBindTexture(GL_TEXTURE_2D, p.depth ? depth : color);
         if (fast) {
-            glBindSampler(0, copy_sampler(p.half_scale));
+            glBindSampler(0, passes.samplers.get(p.half_scale));
             glUniform3f(found->rect, float(p.x), float(p.y), p.half_scale ? 2.0f : 1.0f);
         } else {
             glBindSampler(0, 0);
@@ -1954,7 +1929,18 @@ void GlesRenderer::begin_bloom() {
     if (g.bloom_open) throw std::logic_error("native bloom already open");
     if (g.offscreen_open) throw std::logic_error("native bloom inside an offscreen pass");
     g.bloom_open = true;
-    g.execute([&g] { g.begin_bloom_gl(); }, false);
+    g.execute(
+        [&g] {
+            g.bloom.swap_scene(g.color);
+            g.attach_color();
+            // Where the mask draws render, so the clear starts their pass.
+            g.render_pass.bind(GL_FRAMEBUFFER, g.framebuffer);
+            fullscreen_state();
+            glClearColor(0, 0, 0, 1);
+            g.render_pass.clear(GL_COLOR_BUFFER_BIT);
+            gl_check("native bloom begin");
+        },
+        false);
 }
 void GlesRenderer::end_bloom(const EfbBloom& bloom) {
     STARLET_GX_TRACE_RENDERER(end_bloom, [&](trace::Encoder& e) { trace::put(e.w, bloom); });
@@ -1963,112 +1949,16 @@ void GlesRenderer::end_bloom(const EfbBloom& bloom) {
     if (!g.bloom_open) throw std::logic_error("native bloom ended without begin");
     g.bloom_open = false;
     ++g.efb_writes;
-    g.execute([&g, bloom] { g.end_bloom_gl(bloom); }, false);
-}
-void GlesRenderer::Impl::bloom_resources() {
-    auto& b = bloom;
-    if (b.scene) return;
-    const auto storage = [](GLuint& name, int width, int height) {
-        glGenTextures(1, &name);
-        glBindTexture(GL_TEXTURE_2D, name);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
-    };
-    storage(b.scene, efb.render_width, efb.render_height);
-    const auto sizes = bloom_sizes(efb);
-    glGenFramebuffers(3, b.framebuffers);
-    for (unsigned i = 0; i < 3; ++i) {
-        storage(b.textures[i], sizes[i][0], sizes[i][1]);
-        render_pass.bind(GL_FRAMEBUFFER, b.framebuffers[i]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.textures[i], 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-            throw std::runtime_error("native bloom framebuffer is incomplete");
-    }
-    for (unsigned i = 0; i < bloom_programs; ++i) {
-        b.programs[i] = shaders.link(Internal::bloom, i);
-        ++stats.shader_compiles;
-        glUseProgram(b.programs[i]);
-        glUniform1i(glGetUniformLocation(b.programs[i], "uImage"), 0);
-    }
-    b.threshold = glGetUniformLocation(b.programs[0], "uThreshold");
-    for (unsigned i = 0; i < 2; ++i) {
-        b.weights[i] = glGetUniformLocation(b.programs[1 + i], "uWeight");
-        b.offsets[i] = glGetUniformLocation(b.programs[1 + i], "uOffsets");
-    }
-    glUniform1i(glGetUniformLocation(b.programs[3], "uCoarse"), 1);
-    b.intensity = glGetUniformLocation(b.programs[3], "uIntensity");
-    gl_check("native bloom resources");
-}
-void GlesRenderer::Impl::begin_bloom_gl() {
-    bloom_resources();
-    std::swap(color, bloom.scene);
-    attach_color();
-    // Where the mask draws render, so the clear starts their pass.
-    render_pass.bind(GL_FRAMEBUFFER, framebuffer);
-    fullscreen_state();
-    glClearColor(0, 0, 0, 1);
-    render_pass.clear(GL_COLOR_BUFFER_BIT);
-    gl_check("native bloom begin");
-}
-void GlesRenderer::Impl::end_bloom_gl(const EfbBloom& p) {
-    auto& b = bloom;
-    fullscreen_state();
-    glBindVertexArray(vao);
-    const auto linear = copy_sampler(true);
-    glBindSampler(0, linear);
-    glBindSampler(1, linear);
-    glActiveTexture(GL_TEXTURE0);
-    const GLenum attachment = GL_COLOR_ATTACHMENT0;
-    const auto pass = [&](unsigned level, GLuint source, int width, int height) {
-        render_pass.bind(GL_FRAMEBUFFER, b.framebuffers[level]);
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
-        glViewport(0, 0, width, height);
-        glBindTexture(GL_TEXTURE_2D, source);
-        render_pass.draw_full_viewport();
-    };
-    glUseProgram(b.programs[0]);
-    glUniform1f(b.threshold, p.threshold);
-    const auto sizes = bloom_sizes(efb);
-    pass(0, color, sizes[0][0], sizes[0][1]);
-    // GX texture t grows downwards; these levels keep the EFB's lower-left origin.
-    std::array<float, 72> offsets{};
-    for (unsigned i = 0; i < 12; ++i) {
-        offsets[i * 2] = p.level1[i][0];
-        offsets[i * 2 + 1] = -p.level1[i][1];
-    }
-    glUseProgram(b.programs[1]);
-    glUniform1f(b.weights[0], p.level1_weight / 255.0f);
-    glUniform2fv(b.offsets[0], 12, offsets.data());
-    pass(1, b.textures[0], sizes[1][0], sizes[1][1]);
-    for (unsigned i = 0; i < 36; ++i) {
-        offsets[i * 2] = p.level2[i][0];
-        offsets[i * 2 + 1] = -p.level2[i][1];
-    }
-    glUseProgram(b.programs[2]);
-    glUniform1f(b.weights[1], p.level2_weight / 255.0f);
-    glUniform2fv(b.offsets[1], 36, offsets.data());
-    pass(2, b.textures[1], sizes[2][0], sizes[2][1]);
-    std::swap(color, b.scene);
-    attach_color();
-    // Of the game's next draws: switching would end this pass and reload the EFB.
-    render_pass.bind(GL_FRAMEBUFFER, framebuffer);
-    glViewport(0, 0, efb.render_width, efb.render_height);
-    glEnable(GL_BLEND);
-    glBlendEquation(GL_FUNC_ADD);
-    glBlendFunc(GL_ONE, GL_ONE);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    glUseProgram(b.programs[3]);
-    glUniform1f(b.intensity, p.intensity / 255.0f);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, b.textures[2]);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, b.textures[1]);
-    render_pass.draw_full_viewport();
-    glDisable(GL_BLEND);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glBindSampler(0, 0);
-    glBindSampler(1, 0);
-    gl_check("native bloom");
-    ++stats.blooms;
+    g.execute(
+        [&g, bloom] {
+            g.bloom.blur(bloom, g.color);
+            g.bloom.swap_scene(g.color);
+            g.attach_color();
+            // Of the game's next draws: switching would end this pass and reload the EFB.
+            g.render_pass.bind(GL_FRAMEBUFFER, g.framebuffer);
+            g.bloom.add(bloom);
+        },
+        false);
 }
 bool GlesRenderer::fills_by_alpha() const {
     return impl_->gpu.fetch != FramebufferFetch::none && impl_->limits.direct.shading == DirectShading::fast;
@@ -2079,30 +1969,14 @@ void GlesRenderer::fill_by_alpha(const EfbAlphaFill& fill) {
     g.require_ready();
     if (!fills_by_alpha()) throw std::logic_error("EFB fill by alpha needs fast shading and framebuffer fetch");
     ++g.efb_writes;
-    g.execute([&g, fill] { g.fill_by_alpha_gl(fill); }, false);
-}
-void GlesRenderer::Impl::fill_by_alpha_gl(const EfbAlphaFill& p) {
-    auto& f = alpha_fill;
-    if (!f.program) {
-        f.program = shaders.link(Internal::alpha_fill);
-        ++stats.shader_compiles;
-        f.color = glGetUniformLocation(f.program, "uColor");
-        f.threshold = glGetUniformLocation(f.program, "uThreshold");
-    }
-    fullscreen_state();
-    // The colour and depth framebuffer, to stay in the pass of the draws around the fill.
-    render_pass.bind(GL_FRAMEBUFFER, framebuffer);
-    glViewport(0, 0, efb.render_width, efb.render_height);
-    glBindVertexArray(vao);
-    glEnable(GL_BLEND);
-    glBlendEquation(GL_FUNC_ADD);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ZERO);
-    glUseProgram(f.program);
-    glUniform4f(f.color, p.color[0] / 255.0f, p.color[1] / 255.0f, p.color[2] / 255.0f, p.color[3] / 255.0f);
-    glUniform1f(f.threshold, (p.threshold + 0.5f) / 255.0f);
-    render_pass.draw_full_viewport();
-    glDisable(GL_BLEND);
-    gl_check("EFB fill by alpha");
+    g.execute(
+        [&g, fill] {
+            fullscreen_state();
+            // The colour and depth framebuffer, to stay in the pass of the draws around the fill.
+            g.render_pass.bind(GL_FRAMEBUFFER, g.framebuffer);
+            g.alpha_fill.draw(fill);
+        },
+        false);
 }
 void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     const bool constant = std::all_of(operation.tile.begin(), operation.tile.end(),
@@ -2371,7 +2245,7 @@ void GlesRenderer::Impl::copy_display_gl(const DisplayCopy& p, std::uint8_t* des
                           p.filter[0] + p.filter[1] + p.filter[2] == 64;
         if (taps) {
             glUseProgram(g.copy_rgb_taps_program);
-            glBindSampler(0, g.copy_sampler(true));
+            glBindSampler(0, g.passes.samplers.get(true));
             glUniform3f(g.copy_rgb_taps, float(p.x), 0.0f, float(p.filter[0]) / 32.0f);
         } else {
             glUseProgram(rgb ? g.copy_rgb_program : g.copy_program);
