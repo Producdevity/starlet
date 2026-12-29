@@ -3591,6 +3591,23 @@ void direct_batched_vertex_fog() {
                                0, false, batched_vertex_fog),
           "the variant needs fog");
 }
+void direct_fog_without_color() {
+    GlesRenderer renderer(batching_limits());
+    Fixture f;
+    f.bp(0x43, 1); // An alpha EFB.
+    f.bp(0xf1, 2u << 21);
+    const auto fragment = [&] {
+        const auto sources = fake::shader_sources.size();
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+        renderer.wait_until_idle();
+        return last_batched_fragment(sources);
+    };
+    check(fragment().find("uGxFogColor") != std::string::npos, "a draw that writes color has fog");
+    f.bp(0x41, 0xf4b9 & ~8u);
+    const auto alpha_only = fragment();
+    check(!alpha_only.empty() && alpha_only.find("uGxFogColor") == std::string::npos,
+          "a draw that writes only alpha has none");
+}
 void direct_clip_culling() {
     for (const auto shading : {DirectShading::exact, DirectShading::fast}) {
         GlesLimits limits;
@@ -5263,6 +5280,7 @@ int main() {
         direct_alpha_minimum_uniform();
         direct_batched_zero_alpha();
         direct_batched_vertex_fog();
+        direct_fog_without_color();
         direct_clip_culling();
         direct_guard_band_discard();
         direct_indexed_clip_culling();

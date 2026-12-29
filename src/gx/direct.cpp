@@ -66,9 +66,10 @@ std::uint8_t affine_coordinates(const State& state, const TransformPipeline& p) 
     }
     return mask;
 }
+// Fog changes only color.
 std::uint8_t fast_fog(const State& state) {
     const unsigned type = (state.bp(0xf1) >> 21) & 7;
-    if (!type) return 0;
+    if (!type || !(state.bp(0x41) & 8)) return 0;
     return static_cast<std::uint8_t>(type | ((state.bp(0xf1) >> 20) & 1) << 3 | ((state.bp(0xe8) >> 10) & 1) << 4);
 }
 }
@@ -202,6 +203,7 @@ bool direct_program_state(const std::vector<std::uint32_t>& words, State& state,
     bp(0x42, blend & 0x100u);
     if (words[at++]) xf(post_identity_xf, identity, 12);
     const auto fog = words[at++];
+    bp(0x41, 8);
     bp(0xf1, ((fog & 7u) << 21) | (((fog >> 3) & 1u) << 20));
     bp(0xe8, ((fog >> 4) & 1u) << 10);
     // Any out-of-range value sets the same wide flag.
@@ -397,8 +399,7 @@ DrawStatus plan_direct_raster(const State& state, const DirectProgram& program, 
     out.raster = plan.plan;
     if (out.raster.early_depth != program.early_depth)
         return reject(DrawError::unsupported_state, "early depth differs from program");
-    const auto& fog = out.raster.fog;
-    if (program.fast && (fog.type | fog.orthographic << 3 | fog.range << 4) != program.fog)
+    if (program.fast && fast_fog(state) != program.fog)
         return reject(DrawError::unsupported_state, "fog differs from program");
     if (program.fast) {
         out.pixel_controls = {};

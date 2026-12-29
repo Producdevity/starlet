@@ -239,6 +239,7 @@ indices and uniform blocks with one `glBufferData` each and replays the records,
 - `batched_zero_alpha`: when blending with a source factor of source alpha cannot change the EFB for a failing fragment, the
   alpha test writes alpha 0 instead of discarding.
 - With fast shading, alpha tests that only ask for a minimum compare once, with `uGxTevAlphaMinimum` (`alpha_test_minimum`).
+- With fast shading, draws that write no color have no fog.
 - `GlesDirectLimits::geometry_min_vertices` (default 8) is the smallest draw kept as resident geometry. Smaller ones stream.
 
 ### Fog per vertex
