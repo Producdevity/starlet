@@ -264,7 +264,7 @@ struct GlesDirect::Impl {
         Cached<std::array<float, 1>> fog_start;
         Cached<std::array<std::uint32_t, 1>> z_bias;
         std::uint64_t used = 0, segment = 0;
-        bool batchable = false;
+        bool batchable = false, rejectable = false;
         Program* batched = nullptr;
         std::array<Program*, batched_options_mask + 1> variants{};
         bool instanceable = false;
@@ -921,6 +921,11 @@ struct GlesDirect::Impl {
         std::uint32_t word = 0;
     } last_registers;
     struct {
+        std::uint64_t bp = 0;
+        const Program* program = nullptr;
+        bool rejects = false;
+    } last_alpha;
+    struct {
         bool valid = false;
         std::uint64_t bp = 0, xf = 0, segment = 0;
         const Program* program = nullptr;
@@ -1290,6 +1295,7 @@ struct GlesDirect::Impl {
             found = &create_program(hash, std::move(planned.program));
             found->batchable = batchable(*found->plan);
             found->instanceable = instanceable(*found->plan);
+            found->rejectable = rejectable(*found->plan);
         } else ++stats.program_hits;
         use(*found);
         last_program = {true,
@@ -1301,6 +1307,12 @@ struct GlesDirect::Impl {
                         found,
                         latch_components};
         return *found;
+    }
+    // Whether TEV registers of zero can fail the alpha test for every texel. Draws of other programs are not checked.
+    static bool rejectable(const DirectProgram& p) {
+        TevUniforms zero;
+        zero.alpha_reference = {254, 254};
+        return p.fast && alpha_test_always_fails(p.tev, zero);
     }
     // Batched positions are in eye space, so the program may read no object-space input.
     static bool batchable(const DirectProgram& p) {
@@ -1616,6 +1628,7 @@ struct GlesDirect::Impl {
             });
             programs.erase(oldest);
             last_program.valid = false;
+            last_alpha.program = nullptr;
         }
     }
     GLuint sampler(const TextureSampler& s) {
@@ -3423,6 +3436,15 @@ struct GlesDirect::Impl {
         if (fast_alpha_test(records[0].program->plan->tev)) return {};
         return tile;
     }
+    bool rejects_every_fragment(const State& state, const Program& program) {
+        if (!program.rejectable) return false;
+        if (last_alpha.bp == state.bp_revision() && last_alpha.program == &program) return last_alpha.rejects;
+        const auto& plan = *program.plan;
+        const bool writes_depth_first = plan.early_depth && (state.bp(0x40) & 16);
+        last_alpha = {state.bp_revision(), &program,
+                      !writes_depth_first && alpha_test_always_fails(plan.tev, capture_tev_uniforms(state))};
+        return last_alpha.rejects;
+    }
     static bool line_point(const Draw& draw) {
         return draw.primitive == 0xa8 || draw.primitive == 0xb0 || draw.primitive == 0xb8;
     }
@@ -3670,6 +3692,12 @@ struct GlesDirect::Impl {
             return;
         }
         auto& p = program(state, draw);
+        if (rejects_every_fragment(state, p)) {
+            ++stats.culled_draws;
+            Program* const batched = p.batchable ? batched_program(p, state, draw) : nullptr;
+            warm(batched ? *batched : p);
+            return;
+        }
         if (line_point(draw)) {
             if (!p.batchable || !draw_batched(p, state, draw, memory, cmpr))
                 throw std::runtime_error(

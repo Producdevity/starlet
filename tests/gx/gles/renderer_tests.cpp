@@ -3608,6 +3608,34 @@ void direct_fog_without_color() {
     check(!alpha_only.empty() && alpha_only.find("uGxFogColor") == std::string::npos,
           "a draw that writes only alpha has none");
 }
+void direct_rejected_draws() {
+    GlesRenderer renderer(batching_limits());
+    Fixture f;
+    const auto draw = [&] {
+        const auto before = renderer.stats().direct;
+        renderer.draw_direct(f.decoder.state(), f.command(), f.memory);
+        renderer.wait_until_idle();
+        const auto after = renderer.stats().direct;
+        return after.culled_draws - before.culled_draws == 1 && after.submissions == before.submissions;
+    };
+    f.bp(0xc1, 0x8ff90); // Alpha is that of TEV register 0.
+    f.bp(0xe2, 50u << 12);
+    f.bp(0xf3, 100 | (4u << 16) | (7u << 19)); // Alpha greater than 100.
+    f.bp(0x40, 0x17);                          // Depth tested and written.
+    check(draw(), "a draw whose every fragment fails the alpha test is not submitted");
+    f.bp(0x43, 0x40);
+    check(!draw(), "it is submitted when it writes depth before the alpha test");
+    f.bp(0x40, 0x07);
+    check(draw(), "and dropped when it then writes none");
+    f.bp(0xf3, 49 | (4u << 16) | (7u << 19));
+    check(!draw(), "a draw that can pass is submitted");
+    f.bp(0xf3, 100 | (4u << 16) | (7u << 19));
+    for (const unsigned alpha : {50u, 255u, 50u}) {
+        f.bp(0xe2, alpha << 12);
+        for (unsigned repeat = 0; repeat < 2; ++repeat)
+            check(draw() == (alpha == 50), "a TEV register write alone changes the answer");
+    }
+}
 void direct_clip_culling() {
     for (const auto shading : {DirectShading::exact, DirectShading::fast}) {
         GlesLimits limits;
@@ -5281,6 +5309,7 @@ int main() {
         direct_batched_zero_alpha();
         direct_batched_vertex_fog();
         direct_fog_without_color();
+        direct_rejected_draws();
         direct_clip_culling();
         direct_guard_band_discard();
         direct_indexed_clip_culling();

@@ -140,6 +140,50 @@ std::optional<unsigned> alpha_test_minimum(const TevPipeline& tev, const std::ar
     return {};
 }
 
+bool alpha_test_always_fails(const TevPipeline& tev, const TevUniforms& uniforms) {
+    const auto minimum = alpha_test_minimum(tev, uniforms.alpha_reference);
+    if (!minimum || !*minimum) return false;
+    struct Range {
+        float low, high;
+    };
+    const Range byte{0, 255};
+    const auto low8 = [&](Range v) { return v.low >= 0 && v.high <= 255 ? v : byte; };
+    std::array<Range, 4> registers;
+    for (unsigned i = 0; i < 4; ++i) registers[i] = {float(uniforms.registers[i][3]), float(uniforms.registers[i][3])};
+    for (unsigned i = 0; i < tev.stage_count; ++i) {
+        const auto& stage = tev.stages[i];
+        const auto& alpha = stage.alpha;
+        std::array<Range, 4> in;
+        for (unsigned k = 0; k < 4; ++k) {
+            const auto input = alpha.inputs[k];
+            if (code(input) < 4) in[k] = k < 3 ? low8(registers[code(input)]) : registers[code(input)];
+            else if (input == TevAlphaInput::zero) in[k] = {0, 0};
+            else if (input == TevAlphaInput::konst && stage.alpha_konst.kind != TevKonstKind::fraction) {
+                const float value = uniforms.konst[stage.alpha_konst.index][stage.alpha_konst.component];
+                in[k] = {value, value};
+            } else in[k] = byte;
+        }
+        Range out;
+        if (comparison(alpha.operation)) out = {in[3].low, in[3].high + in[2].high};
+        else {
+            const auto mix = [&](float a, float b, float c) { return a + (b - a) * c / 255; };
+            const auto low = std::min(mix(in[0].low, in[1].low, in[2].low), mix(in[0].low, in[1].low, in[2].high));
+            const auto high = std::max(mix(in[0].high, in[1].high, in[2].low), mix(in[0].high, in[1].high, in[2].high));
+            const float bias = alpha.bias == TevBias::zero ? 0.0f : alpha.bias == TevBias::add_half ? 128.0f : -128.0f;
+            const float scales[] = {1, 2, 4, 0.5f};
+            const float scale = scales[code(alpha.scale)];
+            const bool subtract = alpha.operation == TevOperation::subtract;
+            out = {(in[3].low + (subtract ? -high : low) + bias) * scale,
+                   (in[3].high + (subtract ? -low : high) + bias) * scale};
+        }
+        const float lowest = alpha.clamp ? 0.0f : -1024.0f, highest = alpha.clamp ? 255.0f : 1023.0f;
+        registers[code(alpha.destination)] = {std::clamp(out.low, lowest, highest),
+                                              std::clamp(out.high, lowest, highest)};
+    }
+    // A quarter step for the shader's rounding.
+    return low8(registers[code(tev.stages[tev.stage_count - 1].alpha.destination)]).high < float(*minimum) - 0.75f;
+}
+
 std::string fast_fragment_source(const TevPipeline& tev, const IndirectSnapshot& indirect, std::uint8_t maps,
                                  bool early_depth, bool constant_alpha, bool batched, std::uint8_t affine,
                                  std::uint8_t fog, std::uint8_t wide_registers, const ZTextureProgram& z_texture,

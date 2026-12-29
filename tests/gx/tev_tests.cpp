@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <type_traits>
 
@@ -693,6 +694,47 @@ void alpha_test_minimums() {
     require(found == (15 + 9) * 4,
             "never, greater, greater or equal and always have a minimum unless they always pass");
 }
+void alpha_tests_that_always_fail() {
+    std::mt19937 random(1);
+    const auto pick = [&](unsigned n) { return static_cast<unsigned>(random() % n); };
+    unsigned failing = 0;
+    for (unsigned n = 0; n < 4000; ++n) {
+        TevPipeline p;
+        TevUniforms u;
+        p.stage_count = static_cast<std::uint8_t>(1 + pick(3));
+        for (unsigned i = 0; i < p.stage_count; ++i) {
+            auto& stage = p.stages[i];
+            stage.texture_enabled = true;
+            stage.raster = TevRaster::color0;
+            for (auto& input : stage.alpha.inputs) input = static_cast<TevAlphaInput>(pick(8));
+            stage.alpha.operation = static_cast<TevOperation>(pick(2));
+            stage.alpha.bias = static_cast<TevBias>(pick(3));
+            stage.alpha.scale = static_cast<TevScale>(pick(4));
+            stage.alpha.clamp = pick(2);
+            stage.alpha.destination = static_cast<TevRegister>(pick(4));
+            stage.alpha_konst = {TevKonstKind::component, static_cast<std::uint8_t>(pick(4)),
+                                 static_cast<std::uint8_t>(pick(4))};
+        }
+        p.alpha_compare = {{TevCompare::greater_equal, TevCompare::always}};
+        u.alpha_reference = {{static_cast<std::uint8_t>(1 + pick(255)), 0}};
+        for (auto& r : u.registers)
+            r[3] = static_cast<std::int16_t>(pick(3) ? pick(2) * pick(256) : int(pick(2048)) - 1024);
+        for (auto& k : u.konst)
+            for (auto& c : k) c = static_cast<std::uint8_t>(pick(2) * pick(256));
+        if (!alpha_test_always_fails(p, u)) continue;
+        ++failing;
+        for (unsigned sample = 0; sample < 32; ++sample) {
+            TevInputs in;
+            in.texture_valid = 0xffff;
+            in.raster_valid = 3;
+            for (auto& t : in.texture) t[3] = static_cast<std::uint8_t>(sample < 4 ? (sample & 1) * 255 : pick(256));
+            for (auto& r : in.raster) r[3] = static_cast<std::uint8_t>(sample < 4 ? (sample >> 1) * 255 : pick(256));
+            const auto out = evaluate_tev(p, u, in, model);
+            require(out && !out.alpha_pass, "no texture or raster color passes a test that always fails");
+        }
+    }
+    require(failing > 200, "random pipelines include tests that always fail");
+}
 void generated_shader_contract() {
     for (const auto& c : shader_cases()) {
         const auto a = generate_tev_shader(c.pipeline, model), b = generate_tev_shader(c.pipeline, model);
@@ -718,6 +760,7 @@ int main(int argc, char** argv) {
         alpha_tests_and_errors();
         disabled_lookup_constant();
         alpha_test_minimums();
+        alpha_tests_that_always_fail();
         generated_shader_contract();
         if (argc == 3 && std::string(argv[1]) == "--emit-shaders") emit_cases(argv[2]);
         else require(argc == 1, "usage: starlet_gx_tev_tests [--emit-shaders directory]");

@@ -33,5 +33,7 @@ bool fast_alpha_test(const TevPipeline&);
 // has a value depends on the pipeline alone; the shader then reads uGxTevAlphaMinimum, half a step below it, instead of
 // uGxTevAlphaRef.
 std::optional<unsigned> alpha_test_minimum(const TevPipeline&, const std::array<std::uint8_t, 2>& reference);
+// Whether no texture or raster color lets a fragment pass such an alpha test.
+bool alpha_test_always_fails(const TevPipeline&, const TevUniforms&);
 
 } // namespace starlet::gx
