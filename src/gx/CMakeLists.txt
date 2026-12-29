@@ -42,12 +42,14 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/renderer.cpp
         gles/culling.cpp
         gles/direct.cpp
+        gles/gl_objects.cpp
         gles/line_point_setup.cpp
         gles/program_builder.cpp
         gles/program_cache.cpp
         gles/program_list.cpp
         gles/resident_copy.cpp
         gles/resident_ranges.cpp
+        gles/vertex_arrays.cpp
     )
     target_include_directories(starlet_gx_gles_objects PRIVATE "${STARLET_GLES_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(starlet_gx_gles_objects PUBLIC starlet_gx ${CMAKE_DL_LIBS})

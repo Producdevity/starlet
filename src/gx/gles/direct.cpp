@@ -5,11 +5,13 @@
 #include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/vertex.hpp"
 #include "culling.hpp"
+#include "gl_objects.hpp"
 #include "gl_util.hpp"
 #include "hash.hpp"
 #include "line_point_setup.hpp"
 #include "resident_ranges.hpp"
 #include "uniforms.hpp"
+#include "vertex_arrays.hpp"
 
 #include <tuple>
 #include <algorithm>
@@ -241,7 +243,7 @@ struct GlesDirect::Impl {
     void seal_stream_page() {
         if (open_stream_page < 0) return;
         auto& page = stream_pages[open_stream_page];
-        pending.push_back([buffer = page.buffer, data = std::move(page.data)] {
+        objects.create([buffer = page.buffer, data = std::move(page.data)] {
             sync_stats::Task timed("seg: stream page data");
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -255,7 +257,7 @@ struct GlesDirect::Impl {
         page.live -= entry.payload;
         if (!page.live) {
             if (open_stream_page == entry.page) seal_stream_page();
-            retire_buffer(page.buffer);
+            objects.retire_buffer(page.buffer);
             page = {};
         }
         entry.page = -1;
@@ -329,7 +331,8 @@ struct GlesDirect::Impl {
                 std::size_t slot = 0;
                 while (slot < stream_pages.size() && stream_pages[slot].buffer) ++slot;
                 if (slot == stream_pages.size()) stream_pages.emplace_back();
-                stream_pages[slot] = {take(Kind::buffer), 0, 0, std::make_shared<std::vector<std::uint8_t>>()};
+                stream_pages[slot] = {objects.take(GlKind::buffer), 0, 0,
+                                      std::make_shared<std::vector<std::uint8_t>>()};
                 open_stream_page = static_cast<std::int32_t>(slot);
             }
             auto& page = stream_pages[open_stream_page];
@@ -440,17 +443,9 @@ struct GlesDirect::Impl {
         std::optional<StripTile> tile;
     };
     std::uint64_t rendered_flushes = 0, strip_states = 0;
-    std::vector<std::function<void()>> pending, retiring;
     std::vector<Program*> warming;
     std::mutex spare_mutex;
     std::vector<std::shared_ptr<Segment>> spare_segments;
-    // Generated ahead of use, so records can name objects whose creation is still queued.
-    struct NamePool {
-        std::mutex mutex;
-        std::vector<GLuint> textures, buffers, samplers, framebuffers;
-        bool refilling = false;
-    } names;
-    enum class Kind { texture, buffer, sampler, framebuffer };
 
     GlesDirectLimits limits;
     FramebufferFetch fetch;
@@ -458,6 +453,9 @@ struct GlesDirect::Impl {
     gl::RenderPass own_pass;
     gl::RenderPass& pass = target.pass ? *target.pass : own_pass;
     GlesDirectStats stats;
+    VertexArrays vertex_arrays;
+    SegmentObjects objects{[this](auto op, bool wait) { run_gl(std::move(op), wait); },
+                           [this](GLuint texture) { settle_copy(texture); }, vertex_arrays};
     UnreportedWrites unreported;
     std::vector<std::unique_ptr<Program>> programs;
     // GL thread.
@@ -945,8 +943,6 @@ struct GlesDirect::Impl {
     std::array<FogRange, 4> fog_ranges{};
     unsigned next_fog_range = 0;
     GLint uniform_alignment = 256;
-    // GL thread.
-    std::unordered_map<std::uint64_t, GLuint> geometry_vaos;
 
     Impl(GlesDirectLimits l, FramebufferFetch f, Target t) : limits(l), fetch(f), target(std::move(t)) {
         if (!target.format) throw std::invalid_argument("direct renderer requires an EFB format callback");
@@ -985,8 +981,7 @@ struct GlesDirect::Impl {
         try {
             run_gl(
                 [this] {
-                    for (auto& op : pending) op();
-                    for (auto& op : retiring) op();
+                    objects.run_all();
                     for (const auto& p : programs)
                         if (p->name) glDeleteProgram(p->name);
                     for (const auto& t : textures)
@@ -1013,11 +1008,8 @@ struct GlesDirect::Impl {
                     if (compose_program) glDeleteProgram(compose_program);
                     for (const auto& a : arenas)
                         if (a.buffer) glDeleteBuffers(1, &a.buffer);
-                    for (const auto& v : geometry_vaos) glDeleteVertexArrays(1, &v.second);
-                    glDeleteTextures(GLsizei(names.textures.size()), names.textures.data());
-                    glDeleteBuffers(GLsizei(names.buffers.size()), names.buffers.data());
-                    glDeleteSamplers(GLsizei(names.samplers.size()), names.samplers.data());
-                    glDeleteFramebuffers(GLsizei(names.framebuffers.size()), names.framebuffers.data());
+                    vertex_arrays.destroy();
+                    objects.destroy_names();
                     glDeleteBuffers(1, &vbo);
                     glDeleteBuffers(1, &ibo);
                     glDeleteBuffers(1, &ubo);
@@ -1035,70 +1027,8 @@ struct GlesDirect::Impl {
         if (target.execute) target.execute(std::move(op), wait);
         else op();
     }
-    GLuint take(Kind kind) {
-        auto pool = [&]() -> std::vector<GLuint>& {
-            switch (kind) {
-            case Kind::texture: return names.textures;
-            case Kind::buffer: return names.buffers;
-            case Kind::sampler: return names.samplers;
-            default: return names.framebuffers;
-            }
-        };
-        std::unique_lock<std::mutex> lock(names.mutex);
-        if (pool().empty()) {
-            lock.unlock();
-            run_gl([this] { refill(); }, true);
-            lock.lock();
-        }
-        const auto name = pool().back();
-        pool().pop_back();
-        if (pool().size() < 16 && !names.refilling) {
-            names.refilling = true;
-            lock.unlock();
-            run_gl([this] { refill(); }, false);
-        }
-        return name;
-    }
-    void refill() {
-        std::vector<GLuint>* pools[] = {&names.textures, &names.buffers, &names.samplers, &names.framebuffers};
-        std::size_t need[4];
-        {
-            std::lock_guard<std::mutex> lock(names.mutex);
-            for (unsigned i = 0; i < 4; ++i) need[i] = 64 - std::min<std::size_t>(pools[i]->size(), 64);
-        }
-        GLuint fresh[4][64];
-        if (need[0]) glGenTextures(GLsizei(need[0]), fresh[0]);
-        if (need[1]) glGenBuffers(GLsizei(need[1]), fresh[1]);
-        if (need[2]) glGenSamplers(GLsizei(need[2]), fresh[2]);
-        if (need[3]) glGenFramebuffers(GLsizei(need[3]), fresh[3]);
-        std::lock_guard<std::mutex> lock(names.mutex);
-        for (unsigned i = 0; i < 4; ++i) pools[i]->insert(pools[i]->end(), fresh[i], fresh[i] + need[i]);
-        names.refilling = false;
-    }
-    void retire_texture(GLuint name) {
-        if (name)
-            retiring.push_back([this, name] {
-                settle_copy(name);
-                glDeleteTextures(1, &name);
-            });
-    }
     void settle_copy(GLuint texture) {
         if (target.settle_copy) target.settle_copy(texture);
-    }
-    void retire_framebuffer(GLuint name) {
-        if (name) retiring.push_back([name] { glDeleteFramebuffers(1, &name); });
-    }
-    void delete_buffer(GLuint name) {
-        for (auto it = geometry_vaos.begin(); it != geometry_vaos.end();) {
-            if ((it->first >> 32) == name) {
-                glDeleteVertexArrays(1, &it->second);
-                it = geometry_vaos.erase(it);
-            } else ++it;
-        }
-        glDeleteBuffers(1, &name);
-    }
-    void retire_buffer(GLuint name) {
-        if (name) retiring.push_back([this, name] { delete_buffer(name); });
     }
     Program& program(const State& state, const Draw& draw) {
         if (!(last_registers.valid && last_registers.bp == state.bp_revision()))
@@ -1448,7 +1378,7 @@ struct GlesDirect::Impl {
             forget_program(oldest->get());
             // Queued segments may still draw with it.
             std::shared_ptr<Program> retired(oldest->release());
-            retiring.push_back([retired] {
+            objects.retire([retired] {
                 if (retired->name) glDeleteProgram(retired->name);
             });
             programs.erase(oldest);
@@ -1463,8 +1393,8 @@ struct GlesDirect::Impl {
         if (fast) key |= (std::uint32_t(s.min_lod_sixteenths) << 8) | (std::uint32_t(s.max_lod_sixteenths) << 20);
         for (const auto& entry : samplers)
             if (entry.first == key) return entry.second;
-        const GLuint name = take(Kind::sampler);
-        pending.push_back([name, s, fast] {
+        const GLuint name = objects.take(GlKind::sampler);
+        objects.create([name, s, fast] {
             glSamplerParameteri(name, GL_TEXTURE_MIN_FILTER, min_filter(s.min_filter));
             glSamplerParameteri(name, GL_TEXTURE_MAG_FILTER, s.linear_magnification ? GL_LINEAR : GL_NEAREST);
             glSamplerParameteri(name, GL_TEXTURE_WRAP_S, wrap(s.wrap_s));
@@ -1479,12 +1409,12 @@ struct GlesDirect::Impl {
     }
     void upload(Texture& entry, std::shared_ptr<const TextureSnapshot> image) {
         const auto& levels = image->levels();
-        retire_texture(entry.name);
+        objects.retire_texture(entry.name);
         stats.texture_bytes -= entry.bytes;
         entry.bytes = 0;
         for (const auto& level : levels) entry.bytes += level.rgba.size();
-        entry.name = take(Kind::texture);
-        pending.push_back([name = entry.name, image] {
+        entry.name = objects.take(GlKind::texture);
+        objects.create([name = entry.name, image] {
             sync_stats::Task timed("seg: texture upload");
             const auto& levels = image->levels();
             glActiveTexture(GL_TEXTURE0);
@@ -1597,7 +1527,7 @@ struct GlesDirect::Impl {
                     return false;
                 }
                 const auto rows = static_cast<GLsizei>(rgba.size() / 4 / d.width);
-                pending.push_back([name = t.name, y, width = GLsizei(d.width), rows, rgba = std::move(rgba)] {
+                objects.create([name = t.name, y, width = GLsizei(d.width), rows, rgba = std::move(rgba)] {
                     sync_stats::Task timed("seg: texture rows");
                     glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_2D, name);
@@ -2003,8 +1933,8 @@ struct GlesDirect::Impl {
                 return k.texture;
         const auto t = target_of(int(width), int(height));
         crops.push_back({token, width, height, t.texture, t.framebuffer});
-        pending.push_back([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
-                           framebuffer = t.framebuffer, width, height] {
+        objects.create([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
+                        framebuffer = t.framebuffer, width, height] {
             sync_stats::Task timed("seg: crop copy");
             settle_copy(from);
             copy_swizzle(from, texture);
@@ -2034,8 +1964,8 @@ struct GlesDirect::Impl {
         crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, hash, CropKind::extend});
         auto rows = std::make_shared<std::vector<std::uint8_t>>(decode_texture_copy_tail(c.plan, d, view));
         const unsigned first = unsigned(c.plan.destination_height()), width = d.width;
-        pending.push_back([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
-                           framebuffer = t.framebuffer, width, first, rows] {
+        objects.create([this, source = GLuint(c.framebuffer), from = GLuint(c.texture), texture = t.texture,
+                        framebuffer = t.framebuffer, width, first, rows] {
             sync_stats::Task timed("seg: extend copy");
             settle_copy(from);
             copy_swizzle(from, texture);
@@ -2106,12 +2036,12 @@ struct GlesDirect::Impl {
             }
         }
         const auto t = target_of(int(d.width), int(d.height));
-        const GLuint palette = take(Kind::texture);
+        const GLuint palette = objects.take(GlKind::texture);
         crops.push_back({token, d.width, d.height, t.texture, t.framebuffer, key, CropKind::palette, palette});
         // I4 copies hold their value times 17, I8 copies the value itself.
         const float scale = d.format == TextureFormat::ci4 ? 15.0f : 255.0f;
-        pending.push_back([this, from = GLuint(c.texture), texture = t.texture, framebuffer = t.framebuffer, palette,
-                           entries, colors, scale, width = GLsizei(d.width), height = GLsizei(d.height)] {
+        objects.create([this, from = GLuint(c.texture), texture = t.texture, framebuffer = t.framebuffer, palette,
+                        entries, colors, scale, width = GLsizei(d.width), height = GLsizei(d.height)] {
             sync_stats::Task timed("seg: palette lookup");
             settle_copy(from);
             if (!palette_program) {
@@ -2191,8 +2121,8 @@ struct GlesDirect::Impl {
             if (left < right && top < bottom)
                 parts->push_back({p.texture, p.left, p.top, {left, top, right - left, bottom - top}});
         }
-        pending.push_back([this, parts, texture = t.texture, framebuffer = t.framebuffer, width = GLsizei(d.width),
-                           height = GLsizei(d.height)] {
+        objects.create([this, parts, texture = t.texture, framebuffer = t.framebuffer, width = GLsizei(d.width),
+                        height = GLsizei(d.height)] {
             sync_stats::Task timed("seg: compose copies");
             for (const auto& part : *parts) settle_copy(part.texture);
             if (!compose_program) {
@@ -2240,7 +2170,7 @@ struct GlesDirect::Impl {
     }
     std::vector<Crop>::iterator retire_crop(std::vector<Crop>::iterator it) {
         retire_target(int(it->width), int(it->height), it->texture, it->framebuffer);
-        retire_texture(it->palette);
+        objects.retire_texture(it->palette);
         return crops.erase(it);
     }
     void retire_target(const GlesResidentCopy& c) {
@@ -2255,8 +2185,8 @@ struct GlesDirect::Impl {
         while (spare_bytes > (std::size_t{32} << 20) || spare_targets.size() > 512) {
             const auto& oldest = spare_targets.front();
             spare_bytes -= std::size_t(oldest.width) * std::size_t(oldest.height) * 4;
-            retire_texture(oldest.texture);
-            retire_framebuffer(oldest.framebuffer);
+            objects.retire_texture(oldest.texture);
+            objects.retire_framebuffer(oldest.framebuffer);
             spare_targets.erase(spare_targets.begin());
         }
     }
@@ -2347,9 +2277,9 @@ struct GlesDirect::Impl {
                 break;
             }
         if (!texture) {
-            texture = take(Kind::texture);
-            framebuffer = take(Kind::framebuffer);
-            pending.push_back([this, texture, framebuffer, width, height] {
+            texture = objects.take(GlKind::texture);
+            framebuffer = objects.take(GlKind::framebuffer);
+            objects.create([this, texture, framebuffer, width, height] {
                 sync_stats::Task timed("seg: copy target");
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, texture);
@@ -2420,7 +2350,7 @@ struct GlesDirect::Impl {
                     texture_index.erase(it);
                     break;
                 }
-            retire_texture((*oldest)->name);
+            objects.retire_texture((*oldest)->name);
             stats.texture_bytes -= (*oldest)->bytes;
             textures.erase(oldest);
             textures_changed();
@@ -2686,7 +2616,7 @@ struct GlesDirect::Impl {
     void delete_geometry(Geometry& g) {
         if (g.arena < 0) {
             if (g.buffer) {
-                retire_buffer(g.buffer);
+                objects.retire_buffer(g.buffer);
                 const auto found = std::find(loose.begin(), loose.end(), &g);
                 if (found != loose.end()) {
                     *found = loose.back();
@@ -2698,42 +2628,12 @@ struct GlesDirect::Impl {
             auto& a = arenas[static_cast<std::size_t>(g.arena)];
             a.live -= g.payload;
             if (!a.live) {
-                retire_buffer(a.buffer);
+                objects.retire_buffer(a.buffer);
                 a = {};
             }
         }
         g.buffer = 0;
         g.arena = -1;
-    }
-    static std::uint32_t format_key(const StreamFormat& f) {
-        return std::uint32_t{f.normal_vectors} | (std::uint32_t{f.colors} << 2) | (std::uint32_t{f.texcoords} << 4) |
-               (std::uint32_t{f.matrices} << 12) | (std::uint32_t{f.registers} << 13);
-    }
-    GLuint geometry_vao(GLuint buffer, const StreamFormat& format, bool split = false) {
-        auto& name = geometry_vaos[(std::uint64_t{buffer} << 32) | format_key(format) | (split ? 1u << 31 : 0)];
-        if (name) return name;
-        glGenVertexArrays(1, &name);
-        glBindVertexArray(name);
-        glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        bind_format(format, 0);
-        if (split) {
-            const auto attribute = [&](GLuint index, GLint size, GLenum type, GLboolean normalized, GLuint offset,
-                                       bool integer = false) {
-                if (integer) glVertexAttribIFormat(index, size, type, offset);
-                else glVertexAttribFormat(index, size, type, normalized, offset);
-                glVertexAttribBinding(index, index <= 3 ? 0 : 1);
-            };
-            attribute(0, 3, GL_FLOAT, GL_FALSE, 0);
-            for (unsigned i = 0; i < format.normal_vectors; ++i) attribute(1 + i, 3, GL_FLOAT, GL_FALSE, 12 + i * 12);
-            for (unsigned i = 0; i < 2; ++i)
-                if (format.colors & (1u << i)) attribute(4 + i, 4, GL_UNSIGNED_BYTE, GL_TRUE, format.color_offset(i));
-            for (unsigned i = 0; i < 8; ++i)
-                if (format.texcoords & (1u << i)) attribute(6 + i, 2, GL_FLOAT, GL_FALSE, format.texcoord_offset(i));
-            if (format.matrices) attribute(14, 3, GL_UNSIGNED_INT, GL_FALSE, format.matrix_offset(), true);
-        }
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
-        glBindVertexArray(0);
-        return name;
     }
     void pack_loose() {
         std::vector<Geometry*> settled;
@@ -2773,7 +2673,7 @@ struct GlesDirect::Impl {
         while (slot < arenas.size() && arenas[slot].buffer) ++slot;
         if (slot == arenas.size()) arenas.emplace_back();
         auto& a = arenas[slot];
-        a.buffer = take(Kind::buffer);
+        a.buffer = objects.take(GlKind::buffer);
         a.capacity = total;
         a.live = 0;
         for (std::size_t i = 0; i < settled.size(); ++i) {
@@ -2790,7 +2690,7 @@ struct GlesDirect::Impl {
             if (g->short_indices) rebase(std::uint16_t{});
             else rebase(std::uint32_t{});
         }
-        pending.push_back([buffer = a.buffer, packed] {
+        objects.create([buffer = a.buffer, packed] {
             sync_stats::Task timed("seg: geometry arena data");
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -2798,7 +2698,7 @@ struct GlesDirect::Impl {
         });
         for (std::size_t i = 0; i < settled.size(); ++i) {
             auto* g = settled[i];
-            retire_buffer(g->buffer);
+            objects.retire_buffer(g->buffer);
             g->buffer = a.buffer;
             g->arena = static_cast<std::int32_t>(slot);
             g->base_vertex = static_cast<std::int32_t>(places[i].chunk / g->format.stride);
@@ -2831,41 +2731,6 @@ struct GlesDirect::Impl {
             if (it->arena == static_cast<std::int32_t>(sparsest) && it->segment != segment) erase_geometry(it);
             it = next;
         }
-    }
-    void bind_format(const StreamFormat& f, std::uintptr_t base) {
-        const auto stride = static_cast<GLsizei>(f.stride);
-        auto pointer = [&](std::size_t offset) { return reinterpret_cast<const void*>(base + offset); };
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, pointer(0));
-        for (unsigned i = 0; i < 3; ++i) {
-            if (f.registers) {
-                glEnableVertexAttribArray(1 + i);
-                glVertexAttribPointer(1 + i, 4, GL_SHORT, GL_FALSE, stride, pointer(f.register_offset() + i * 8u));
-            } else if (i < f.normal_vectors) {
-                glEnableVertexAttribArray(1 + i);
-                glVertexAttribPointer(1 + i, 3, GL_FLOAT, GL_FALSE, stride, pointer(f.normal_offset() + i * 12u));
-            } else glDisableVertexAttribArray(1 + i);
-        }
-        if (f.registers) {
-            glEnableVertexAttribArray(15);
-            glVertexAttribPointer(15, 4, GL_SHORT, GL_FALSE, stride, pointer(f.register_offset() + 24u));
-        } else glDisableVertexAttribArray(15);
-        for (unsigned c = 0; c < 2; ++c) {
-            if (f.colors & (1u << c)) {
-                glEnableVertexAttribArray(4 + c);
-                glVertexAttribPointer(4 + c, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, pointer(f.color_offset(c)));
-            } else glDisableVertexAttribArray(4 + c);
-        }
-        for (unsigned t = 0; t < 8; ++t) {
-            if (f.texcoords & (1u << t)) {
-                glEnableVertexAttribArray(6 + t);
-                glVertexAttribPointer(6 + t, 2, GL_FLOAT, GL_FALSE, stride, pointer(f.texcoord_offset(t)));
-            } else glDisableVertexAttribArray(6 + t);
-        }
-        if (f.matrices) {
-            glEnableVertexAttribArray(14);
-            glVertexAttribIPointer(14, 3, GL_UNSIGNED_INT, stride, pointer(f.matrix_offset()));
-        } else glDisableVertexAttribArray(14);
     }
     // Null when not cacheable.
     Geometry* insert_geometry(const State& state, const Draw& draw, MemoryReader& memory, std::uint64_t hash,
@@ -2942,8 +2807,8 @@ struct GlesDirect::Impl {
         g.payload = static_cast<std::uint32_t>(g.data.size());
         g.index_offset = static_cast<std::uint32_t>(vertex_bytes);
         g.bytes += g.data.size(); // The CPU copy, until packed.
-        g.buffer = take(Kind::buffer);
-        pending.push_back([buffer = g.buffer, data = g.data] {
+        g.buffer = objects.take(GlKind::buffer);
+        objects.create([buffer = g.buffer, data = g.data] {
             sync_stats::Task timed("seg: geometry data");
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER, buffer);
@@ -3738,7 +3603,7 @@ struct GlesDirect::Impl {
                             s.sampler_lod[map][2], s.sampler_lod[map][3]);
     }
     void flush(bool drop = false) {
-        if (records.empty() && pending.empty() && retiring.empty() && warming.empty()) {
+        if (records.empty() && objects.empty() && warming.empty()) {
             reset_segment();
             return;
         }
@@ -3758,7 +3623,7 @@ struct GlesDirect::Impl {
         auto& seg = *segment_data;
         seg.drop = drop;
         seg.tile = drop ? std::optional<StripTile>{} : strip_tile();
-        seg.before.swap(pending);
+        objects.swap_creations(seg.before);
         seg.warm.swap(warming);
         seg.records.swap(records);
         seg.states.swap(states);
@@ -3772,7 +3637,7 @@ struct GlesDirect::Impl {
         seg.uniforms.swap(uniforms);
         seg.indices.swap(indices);
         reset_segment();
-        seg.after.swap(retiring);
+        objects.swap_deletions(seg.after);
         run_gl([this, segment_data] { execute(segment_data); }, false);
     }
     void execute(const std::shared_ptr<Segment>& segment_data) {
@@ -3927,7 +3792,7 @@ struct GlesDirect::Impl {
                 program = r.program;
             }
             const auto vertex_array =
-                r.resident ? geometry_vao(r.geometry.buffer, r.geometry.format, r.geometry.split) : vao;
+                r.resident ? vertex_arrays.of(r.geometry.buffer, r.geometry.format, r.geometry.split) : vao;
             if (bound_vao != vertex_array) {
                 glBindVertexArray(vertex_array);
                 bound_vao = vertex_array;
