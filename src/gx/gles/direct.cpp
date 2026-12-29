@@ -175,21 +175,7 @@ struct GlesDirect::Impl {
         std::uint64_t bp = 0, segment = 0, frame = 0;
         const Program* program = nullptr;
         std::array<GLuint, 8> textures{}, samplers{};
-        std::array<std::uint64_t, 8> palettes{};
     } last_textures;
-    static std::uint64_t palette_generation(const State& state, const TextureDescriptor& d) {
-        const auto bytes = palette_bytes(d.format);
-        std::uint64_t generation = 0;
-        if (bytes && !state.palette_generation(d.palette_offset, bytes, generation)) return ~std::uint64_t{0};
-        return generation;
-    }
-    bool same_palettes(const State& state, const Program& p) const {
-        const auto planned = states.view(last_state.index);
-        for (unsigned map = 0; map < 8; ++map)
-            if (p.plan->maps & (1u << map))
-                if (palette_generation(state, planned.textures[map]) != last_textures.palettes[map]) return false;
-        return true;
-    }
     struct {
         bool valid = false;
         std::uint64_t segment = 0, frame = 0;
@@ -1602,7 +1588,6 @@ struct GlesDirect::Impl {
                 if (p.plan->maps & (1u << map)) {
                     last_textures.textures[map] = texture(state, map, planned.textures[map], memory, cmpr);
                     last_textures.samplers[map] = sampler(planned.textures[map].sampler);
-                    last_textures.palettes[map] = palette_generation(state, planned.textures[map]);
                 }
             last_textures.valid = true;
             last_textures.bp = state.bp_revision();
