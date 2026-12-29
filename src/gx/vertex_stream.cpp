@@ -4,6 +4,7 @@
 #include "words.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -25,8 +26,15 @@ StreamEyeTransform::StreamEyeTransform(const float matrix[12]) {
 #endif
 }
 void StreamEyeTransform::scalar(const float* m, const float* position, float* out) {
-    for (unsigned k = 0; k < 3; ++k)
-        out[k] = m[k * 4] * position[0] + m[k * 4 + 1] * position[1] + m[k * 4 + 2] * position[2] + m[k * 4 + 3];
+    for (unsigned k = 0; k < 3; ++k) {
+        const float* row = m + k * 4;
+#if defined(__aarch64__)
+        // apply() fuses, and an unoptimised build would not fuse a plain sum.
+        out[k] = std::fma(row[2], position[2], std::fma(row[0], position[0], row[1] * position[1])) + row[3];
+#else
+        out[k] = row[0] * position[0] + row[1] * position[1] + row[2] * position[2] + row[3];
+#endif
+    }
 }
 
 namespace {
