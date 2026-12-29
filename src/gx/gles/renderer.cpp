@@ -3,6 +3,7 @@
 #include "trace/recorder.hpp"
 #include "copy_rules.hpp"
 #include "depth_readbacks.hpp"
+#include "display_copies.hpp"
 #include "efb_effects.hpp"
 #include "efb_reader.hpp"
 #include "efb_shape.hpp"
@@ -68,12 +69,7 @@ struct GlesRenderer::Impl {
     GLuint vao = 0;
     GLuint clear_program = 0, format_program = 0;
     GLint format_source = -1;
-    GLuint copy_program = 0, present_program = 0;
-    GLint copy_geometry = -1, copy_filter = -1, present_source = -1, present_destination = -1;
     // Fast shading keeps XFB copies in RGB, without the YUYV encode and VI decode passes.
-    GLuint copy_rgb_program = 0, present_rgb_program = 0, copy_rgb_taps_program = 0;
-    GLint copy_rgb_taps = -1;
-    GLint copy_rgb_geometry = -1, copy_rgb_filter = -1;
     bool rgb_xfb() const { return direct && limits.direct.shading == DirectShading::fast; }
     std::array<GLint, 16> clear_colors{};
     FrameFences frames{render_pass};
@@ -242,31 +238,6 @@ struct GlesRenderer::Impl {
         gl_check("EFB strip clear");
     }
     std::vector<ResidentProgram> resident_programs;
-    struct Xfb {
-        const std::uint8_t* data;
-        GLuint texture;
-        int width, height;
-        GLuint framebuffer = 0;
-    };
-    std::vector<Xfb> xfbs;
-    struct Presented {
-        const std::uint8_t* data;
-        std::uint64_t copies;
-        int width, height;
-        bool black;
-        bool operator==(const Presented& o) const {
-            return data == o.data && copies == o.copies && width == o.width && height == o.height && black == o.black;
-        }
-    };
-    std::optional<Presented> presented;
-    // The latest display copy into each recent destination, by owner-thread serial.
-    std::uint64_t display_copies = 0;
-    std::deque<std::pair<const std::uint8_t*, std::uint64_t>> copy_serials;
-    std::uint64_t copy_serial(const std::uint8_t* data) const {
-        for (const auto& [destination, serial] : copy_serials)
-            if (destination == data) return serial;
-        return 0;
-    }
     // Bottom row first, as of live_depth_writes. Depth peeks share it until the next EFB write.
     std::vector<std::uint8_t> live_depth;
     // The strip's rows.
@@ -314,16 +285,9 @@ struct GlesRenderer::Impl {
         submission.run(std::move(op), wait);
     }
     std::function<void()> swap;
-    Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { draw_presented(f); }};
-    void draw_presented(const Presentation::Frame& f) const {
-        glViewport(f.left, f.bottom, f.width, f.height);
-        glUseProgram(f.rgb ? present_rgb_program : present_program);
-        if (!f.rgb) {
-            glUniform4i(present_source, f.source_width, f.source_height, 0, 0);
-            glUniform4i(present_destination, f.left, f.bottom, f.width, f.height);
-        }
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    }
+    Presentation presentation{render_pass, swap, [this](const Presentation::Frame& f) { display_copies.draw(f); }};
+    DisplayCopies display_copies{efb, surfaces, passes, presentation};
+    PresentationHistory history;
     explicit Impl(GlesLimits budget)
         : limits(budget), capture_cache({budget.texture_bytes, std::min<std::size_t>(budget.textures, 256)}),
           geometry_cache(budget.geometry) {}
@@ -340,20 +304,12 @@ struct GlesRenderer::Impl {
         passes.samplers.destroy();
         bloom.destroy();
         alpha_fill.destroy();
-        for (const auto& x : xfbs) {
-            glDeleteFramebuffers(1, &x.framebuffer);
-            glDeleteTextures(1, &x.texture);
-        }
+        display_copies.destroy();
         snapshots.destroy();
         write_backs.destroy();
         depth_readbacks.destroy();
         if (clear_program) glDeleteProgram(clear_program);
         if (format_program) glDeleteProgram(format_program);
-        if (copy_program) glDeleteProgram(copy_program);
-        if (present_program) glDeleteProgram(present_program);
-        if (copy_rgb_program) glDeleteProgram(copy_rgb_program);
-        if (copy_rgb_taps_program) glDeleteProgram(copy_rgb_taps_program);
-        if (present_rgb_program) glDeleteProgram(present_rgb_program);
         if (merge_framebuffer) glDeleteFramebuffers(1, &merge_framebuffer);
         frames.destroy();
         packets.destroy();
@@ -509,39 +465,6 @@ struct GlesRenderer::Impl {
         render_pass.draw_full_viewport();
         gl_check("EFB format reinterpretation");
         rgba6 = target_rgba6;
-    }
-    void display_programs(bool copy) {
-        auto& name = copy ? copy_program : present_program;
-        if (name) return;
-        name = shaders.link(copy ? Internal::display_copy : Internal::display_present);
-        ++stats.shader_compiles;
-        glUseProgram(name);
-        glUniform1i(glGetUniformLocation(name, "uImage"), 0);
-        if (copy) {
-            copy_geometry = glGetUniformLocation(name, "uGeometry");
-            copy_filter = glGetUniformLocation(name, "uFilter");
-        } else {
-            present_source = glGetUniformLocation(name, "uSource");
-            present_destination = glGetUniformLocation(name, "uDestination");
-        }
-        gl_check("native display-copy/presentation shader");
-    }
-    void rgb_display_programs() {
-        if (copy_rgb_program) return;
-        copy_rgb_taps_program = shaders.link(Internal::rgb_copy_taps);
-        glUseProgram(copy_rgb_taps_program);
-        glUniform1i(glGetUniformLocation(copy_rgb_taps_program, "uImage"), 0);
-        copy_rgb_taps = glGetUniformLocation(copy_rgb_taps_program, "uTaps");
-        copy_rgb_program = shaders.link(Internal::rgb_copy);
-        present_rgb_program = shaders.link(Internal::rgb_present);
-        stats.shader_compiles += 2;
-        glUseProgram(copy_rgb_program);
-        glUniform1i(glGetUniformLocation(copy_rgb_program, "uImage"), 0);
-        copy_rgb_geometry = glGetUniformLocation(copy_rgb_program, "uGeometry");
-        copy_rgb_filter = glGetUniformLocation(copy_rgb_program, "uFilter");
-        glUseProgram(present_rgb_program);
-        glUniform1i(glGetUniformLocation(present_rgb_program, "uImage"), 0);
-        gl_check("native RGB display-copy/presentation shader");
     }
     // An attachment the clear rewrites and the copy does not read need not be stored when the pass ends.
     void invalidate_cleared(const TextureCopy& p) {
@@ -1223,12 +1146,7 @@ void GlesRenderer::copy_display(const DisplayCopy& p, std::uint8_t* destination,
                     p.clear->rectangle.height != p.height))
         throw std::invalid_argument("invalid display-copy clear operation");
     if (p.clear) g.count_strip_write(*p.clear);
-    const auto serial = ++g.display_copies;
-    const auto old = std::find_if(g.copy_serials.begin(), g.copy_serials.end(),
-                                  [&](const auto& entry) { return entry.first == destination; });
-    if (old != g.copy_serials.end()) g.copy_serials.erase(old);
-    else if (g.copy_serials.size() == 8) g.copy_serials.pop_front();
-    g.copy_serials.emplace_back(destination, serial);
+    g.history.copied(destination);
     sync_stats::Context ctx("gl: display copy");
     g.execute([&g, p, destination] { g.copy_display_gl(p, destination); }, false);
 }
@@ -1236,72 +1154,7 @@ void GlesRenderer::Impl::copy_display_gl(const DisplayCopy& p, std::uint8_t* des
     auto& g = *this;
     try {
         g.reinterpret_format(p.rgba6);
-        g.surfaces.create_staging();
-        g.display_programs(true);
-        fullscreen_state();
-        auto xfb = std::find_if(g.xfbs.begin(), g.xfbs.end(), [&](const auto& x) { return x.data == destination; });
-        const bool rgb = g.rgb_xfb();
-        if (rgb) g.rgb_display_programs();
-        const int texels = rgb ? p.width : p.width / 2;
-        if (g.direct) {
-            if (xfb == g.xfbs.end() || xfb->width != texels || xfb->height != p.height) {
-                if (xfb != g.xfbs.end()) {
-                    g.presentation.release(xfb->texture);
-                    glDeleteFramebuffers(1, &xfb->framebuffer);
-                    glDeleteTextures(1, &xfb->texture);
-                    g.xfbs.erase(xfb);
-                }
-                Impl::Xfb created{destination, 0, texels, p.height};
-                glGenTextures(1, &created.texture);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, created.texture);
-                glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, created.width, created.height);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glGenFramebuffers(1, &created.framebuffer);
-                render_pass.bind(GL_FRAMEBUFFER, created.framebuffer);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, created.texture, 0);
-                g.xfbs.push_back(created);
-                xfb = g.xfbs.end() - 1;
-            }
-            g.presentation.release(xfb->texture);
-            render_pass.bind(GL_FRAMEBUFFER, xfb->framebuffer);
-        } else {
-            if (xfb != g.xfbs.end()) {
-                glDeleteFramebuffers(1, &xfb->framebuffer);
-                glDeleteTextures(1, &xfb->texture);
-                g.xfbs.erase(xfb);
-            }
-            render_pass.bind(GL_FRAMEBUFFER, g.surfaces.staging_framebuffer);
-        }
-        glViewport(0, 0, texels, p.height);
-        glBindVertexArray(g.vao);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, g.surfaces.color);
-        const bool taps = rgb && p.y == 0 && p.height == efb.height && p.filter[0] == p.filter[2] &&
-                          p.filter[0] + p.filter[1] + p.filter[2] == 64;
-        if (taps) {
-            glUseProgram(g.copy_rgb_taps_program);
-            glBindSampler(0, g.passes.samplers.get(true));
-            glUniform3f(g.copy_rgb_taps, float(p.x), 0.0f, float(p.filter[0]) / 32.0f);
-        } else {
-            glUseProgram(rgb ? g.copy_rgb_program : g.copy_program);
-            glBindSampler(0, 0);
-            glUniform4i(rgb ? g.copy_rgb_geometry : g.copy_geometry, p.x, p.y, p.width, p.height);
-            glUniform4i(rgb ? g.copy_rgb_filter : g.copy_filter, p.filter[0], p.filter[1], p.filter[2],
-                        int(p.clamp_top) | (int(p.clamp_bottom) << 1));
-        }
-        render_pass.draw_full_viewport();
-        glBindSampler(0, 0);
-        if (!g.direct) {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glPixelStorei(GL_PACK_ROW_LENGTH, p.stride / 4);
-            glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-            glReadPixels(0, 0, p.width / 2, p.height, GL_RGBA, GL_UNSIGNED_BYTE, destination);
-        }
-        gl_check("native EFB to canonical YUYV copy");
+        g.display_copies.copy(p, destination, g.direct != nullptr, g.rgb_xfb());
         if (p.clear) g.clear_efb_gl(*p.clear);
         ++g.stats.display_copies;
     } catch (...) {
@@ -1598,12 +1451,7 @@ bool GlesRenderer::present_framebuffer(const FramebufferView& f, int width, int 
     const long across = g.limits.aspect_width, down = g.limits.aspect_height;
     if (!std::min<long>(width, height * across / down) * down / across)
         throw std::invalid_argument("empty VI presentation viewport");
-    if (g.direct) {
-        const auto* data = black ? nullptr : f.bytes.data;
-        const Impl::Presented next{data, data ? g.copy_serial(data) : 0, width, height, black};
-        if (g.presented == next) return false;
-        g.presented = next;
-    }
+    if (g.direct && g.history.repeats(black ? nullptr : f.bytes.data, width, height, black)) return false;
     sync_stats::Context ctx("gl: present");
     g.execute([&g, f, width, height, black] { g.present_gl(f, width, height, black); }, false);
     if (g.direct) g.direct->next_frame();
@@ -1632,31 +1480,11 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
         }
         sync_stats::tick("presents");
         if (!black) {
-            g.surfaces.create_staging();
-            g.display_programs(false);
-            glActiveTexture(GL_TEXTURE0);
-            glBindSampler(0, 0);
-            const bool rgb = g.rgb_xfb();
-            const auto xfb = std::find_if(g.xfbs.begin(), g.xfbs.end(), [&](const auto& x) {
-                return x.data == f.bytes.data && x.width == int(rgb ? f.width : f.width / 2) &&
-                       x.height == int(f.height);
-            });
-            shown.rgb = rgb && xfb != g.xfbs.end();
-            shown.texture = xfb != g.xfbs.end() ? xfb->texture : g.surfaces.staging;
-            if (xfb == g.xfbs.end()) g.presentation.release(g.surfaces.staging);
-            glBindTexture(GL_TEXTURE_2D, shown.texture);
-            if (xfb == g.xfbs.end()) {
-                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                glPixelStorei(GL_UNPACK_ROW_LENGTH, f.stride / 4);
-                glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-                glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, f.width / 2, f.height, GL_RGBA, GL_UNSIGNED_BYTE, f.bytes.data);
-            }
+            g.display_copies.bind(f, g.rgb_xfb(), shown);
             if (!threaded) {
                 render_pass.bind(GL_FRAMEBUFFER, 0);
                 glBindVertexArray(g.vao);
-                g.draw_presented(shown);
+                g.display_copies.draw(shown);
             }
         }
         gl_check("native VI YUYV presentation");

@@ -45,6 +45,7 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/culling.cpp
         gles/depth_readbacks.cpp
         gles/direct.cpp
+        gles/display_copies.cpp
         gles/draw_preparation.cpp
         gles/efb_effects.cpp
         gles/efb_reader.cpp
