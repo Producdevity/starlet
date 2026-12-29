@@ -49,6 +49,8 @@ if(STARLET_GLES_INCLUDE_DIR)
         gles/geometry_cache.cpp
         gles/memory_textures.cpp
         gles/gl_objects.cpp
+        gles/gpu_traits.cpp
+        gles/internal_shaders.cpp
         gles/line_point_setup.cpp
         gles/program_builder.cpp
         gles/program_cache.cpp

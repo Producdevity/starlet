@@ -1,5 +1,4 @@
 #include "starlet/gx/gles/renderer.hpp"
-#include "starlet/gx/efb_format.hpp"
 #include "starlet/gx/sync_stats.hpp"
 #include "trace/recorder.hpp"
 #include "copy_rules.hpp"
@@ -7,6 +6,8 @@
 #include "efb_shape.hpp"
 #include "fence.hpp"
 #include "gl_util.hpp"
+#include "gpu_traits.hpp"
+#include "internal_shaders.hpp"
 #include "uniforms.hpp"
 
 #if defined(__linux__)
@@ -37,9 +38,6 @@
 namespace starlet::gx {
 using namespace gl;
 namespace {
-GLuint link_pipeline(const GlesDrawPipeline& p) {
-    return link_shaders({{GL_VERTEX_SHADER, p.vertex}, {GL_FRAGMENT_SHADER, p.fragment}});
-}
 struct GpuVertex {
     std::array<float, 3> position;
     std::array<float, 9> normal;
@@ -134,93 +132,8 @@ struct GlesRenderer::Impl {
     std::thread::id owner = std::this_thread::get_id();
     GlesLimits limits;
     const EfbShape efb{limits};
+    GpuTraits gpu;
     const CopyRules rules{efb, limits.direct.shading == DirectShading::fast};
-    // Internal shaders address EFB rows from the top, as GX does, through GX_EFB_TOP. reads_efb: texelFetch takes EFB
-    // pixels.
-    void define_efb(GlesDrawPipeline& pipeline, bool reads_efb) const {
-        const auto end = pipeline.fragment.find('\n') + 1;
-        pipeline.fragment.insert(end, "#define GX_EFB_TOP " + std::to_string(efb.height - 1) +
-                                          "\n#define GX_STRIP_TOP " + std::to_string(efb.strip_height - 1) + "\n");
-        if (reads_efb && efb.divisor > 1)
-            pipeline.fragment.insert(end, "#define texelFetch(image,pixel,lod) texelFetch(image,(pixel)/" +
-                                              std::to_string(efb.divisor) + ",lod)\n");
-    }
-    // programs.list stores the values.
-    enum class Internal : std::uint32_t {
-        resident_copy = 1,
-        strip_copy,
-        strip_tiles,
-        display_copy,
-        display_present,
-        rgb_copy_taps,
-        rgb_copy,
-        rgb_present,
-        clear,
-        efb_format,
-        tile_pack,
-        efb_pack,
-        bloom,
-        alpha_fill
-    };
-    GLuint link_internal(Internal kind, std::uint32_t mode = 0, std::uint32_t count = 0) const {
-        const auto pipeline = internal_pipeline(kind, mode, count);
-        auto* cached = shared_direct.load(std::memory_order_acquire);
-        return cached ? cached->link_internal({internal_program_word, std::uint32_t(kind), mode, count},
-                                              pipeline.vertex, pipeline.fragment)
-                      : link_pipeline(pipeline);
-    }
-    GlesDrawPipeline internal_pipeline(Internal kind, std::uint32_t mode, std::uint32_t count) const {
-        switch (kind) {
-        case Internal::resident_copy: return resident_pipeline(mode, count);
-        case Internal::strip_copy: return strip_pipeline(mode, count);
-        case Internal::strip_tiles: return tiles_pipeline();
-        case Internal::display_copy: return display_copy_pipeline();
-        case Internal::display_present: return display_present_pipeline();
-        case Internal::rgb_copy_taps: return rgb_copy_taps_pipeline();
-        case Internal::rgb_copy: return rgb_copy_pipeline();
-        case Internal::rgb_present: return rgb_present_pipeline();
-        case Internal::clear: return clear_pipeline();
-        case Internal::efb_format: return efb_format_pipeline();
-        case Internal::tile_pack: return tile_pack_pipeline();
-        case Internal::efb_pack: return efb_pack_pipeline(mode != 0);
-        case Internal::bloom: return bloom_pipeline(mode);
-        case Internal::alpha_fill: return alpha_fill_pipeline();
-        }
-        throw std::logic_error("unknown internal program");
-    }
-    std::optional<GlesInternalPrograms::Sources> internal_sources(const std::vector<std::uint32_t>& words) const {
-        if (words.size() != 4 || words[0] != internal_program_word ||
-            words[1] < std::uint32_t(Internal::resident_copy) || words[1] > std::uint32_t(Internal::alpha_fill))
-            return std::nullopt;
-        const auto kind = Internal(words[1]);
-        if (kind > Internal::strip_tiles) {
-            const auto modes = kind == Internal::bloom ? bloom_programs : kind == Internal::efb_pack ? 2u : 1u;
-            if (words[2] >= modes || words[3] || (kind == Internal::alpha_fill && fetch == FramebufferFetch::none))
-                return std::nullopt;
-            auto p = internal_pipeline(kind, words[2], 0);
-            return GlesInternalPrograms::Sources{std::move(p.vertex), std::move(p.fragment)};
-        }
-        const auto copy = CopyRules::copy_of_mode(words[2]);
-        const auto limit = kind == Internal::strip_tiles  ? 0
-                           : kind == Internal::strip_copy ? draw_targets
-                                                          : unsigned(merged_targets);
-        const bool fast_format =
-            copy.format == 1 || copy.format == 4 || copy.format == 6 || (copy.format >= 7 && copy.format <= 10);
-        if (words[3] > limit || (limit && !words[3]) || copy.format > 12 ||
-            ((words[2] & CopyRules::copy_mode_fast) && !fast_format))
-            return std::nullopt;
-        auto p = internal_pipeline(kind, words[2], words[3]);
-        return GlesInternalPrograms::Sources{std::move(p.vertex), std::move(p.fragment)};
-    }
-    static GlesDrawPipeline efb_pack_pipeline(bool with_color);
-    GlesDrawPipeline clear_pipeline() const;
-    static constexpr unsigned bloom_programs = 4;
-    GlesDrawPipeline bloom_pipeline(unsigned index) const;
-    GlesDrawPipeline alpha_fill_pipeline() const;
-    std::string efb_size_glsl() const { return size_glsl(efb.width, efb.height); }
-    static std::string size_glsl(int width, int height) {
-        return "const highp vec2 uEfb=vec2(" + std::to_string(width) + ".0," + std::to_string(height) + ".0);\n";
-    }
     // In EFB pixels, of the bound EFB target or a packed copy of it.
     void read_efb_pixels(int x, int y, int width, int height, std::uint8_t* pixels) const {
         if (efb.divisor == 1) {
@@ -240,11 +153,6 @@ struct GlesRenderer::Impl {
                                       4],
                             4);
     }
-    // The masked downsample, its blur, and the blur of that.
-    std::array<std::array<int, 2>, 3> bloom_sizes() const {
-        return {
-            {{{efb.width / 4, efb.height / 4}}, {{efb.width / 4, efb.height / 4}}, {{efb.width / 8, efb.height / 8}}}};
-    }
     GlesStats stats;
     RenderPass render_pass;
     TextureCache capture_cache;
@@ -252,7 +160,6 @@ struct GlesRenderer::Impl {
     bool context_valid = false;
     std::atomic<bool> failed{false};
     bool rgba6 = false;
-    FramebufferFetch fetch = FramebufferFetch::none;
     GLuint framebuffer = 0, color_framebuffer = 0, color = 0, depth = 0, vao = 0, vbo = 0, ibo = 0, ubo = 0;
     // Below the displayed frame.
     GLuint strip_framebuffer = 0, strip_color = 0, strip_depth = 0;
@@ -261,9 +168,6 @@ struct GlesRenderer::Impl {
     // Without and with colour.
     std::array<GLuint, 2> pack_programs{};
     std::array<GLint, 2> pack_positions{{-1, -1}};
-    // Panfrost's glReadPixels converts on the CPU and waits for the GPU at each call, so readbacks there use a compute
-    // pass. On Mali glReadPixels is faster.
-    bool compute_readback = false;
     GLuint store_program = 0, materialize_buffer = 0;
     GLint store_source = -1, store_offset = -1;
     GLsizeiptr materialize_bytes = 0;
@@ -283,7 +187,6 @@ struct GlesRenderer::Impl {
     std::vector<Texture> textures;
     std::vector<Program> programs;
     FrameFences frames{render_pass};
-    std::array<GLint, 2> max_viewport{};
     std::uint64_t sequence = 0;
     TransformUniforms uploaded_transform{};
     bool transform_uploaded = false;
@@ -291,6 +194,7 @@ struct GlesRenderer::Impl {
     std::unique_ptr<GlesDirect> direct;
     // direct, for resident_in on other threads.
     std::atomic<GlesDirect*> shared_direct{nullptr};
+    const InternalShaders shaders{efb, gpu, shared_direct};
     // mode: copy_mode, with the target count less one in bits 14 and 15.
     struct ResidentProgram {
         std::uint32_t mode = 0;
@@ -367,17 +271,9 @@ struct GlesRenderer::Impl {
         tile_column = (column + t.rectangle.width + 1) & ~1;
         return {tile_framebuffer, column};
     }
-    static GlesDrawPipeline tiles_pipeline() {
-        GlesDrawPipeline p;
-        p.vertex = fullscreen_vertex;
-        p.fragment =
-            "#version 310 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D uTiles;\nuniform int uShift;\n"
-            "layout(location=0) out vec4 color;\nvoid main(){color=texelFetch(uTiles,ivec2(gl_FragCoord.xy)+ivec2(uShift,0),0);}";
-        return p;
-    }
     void settle_tiles() {
         if (!tile_program) {
-            tile_program = link_internal(Internal::strip_tiles);
+            tile_program = shaders.link(Internal::strip_tiles);
             ++stats.shader_compiles;
             glUseProgram(tile_program);
             glUniform1i(glGetUniformLocation(tile_program, "uTiles"), 0);
@@ -670,25 +566,9 @@ struct GlesRenderer::Impl {
         glBindTexture(GL_TEXTURE_2D, w.texture);
         render_pass.draw_full_viewport();
     }
-    static GlesDrawPipeline tile_pack_pipeline() {
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        pipeline.fragment = R"GLSL(#version 310 es
-precision highp float;
-precision highp int;
-uniform highp sampler2D uCopy;
-uniform ivec2 uOrigin;
-layout(location=0) out vec4 color;
-void main(){
- ivec2 o=ivec2(gl_FragCoord.xy)-uOrigin;int b=o.x*4;
- ivec2 t=ivec2((b>>5)*8+(b&7),o.y*4+((b&31)>>3));
- color=vec4(texelFetch(uCopy,t,0).r,texelFetch(uCopy,t+ivec2(1,0),0).r,texelFetch(uCopy,t+ivec2(2,0),0).r,texelFetch(uCopy,t+ivec2(3,0),0).r);
-})GLSL";
-        return pipeline;
-    }
     void begin_packing(const PackTarget& target) {
         if (!pack_program) {
-            pack_program = link_internal(Internal::tile_pack);
+            pack_program = shaders.link(Internal::tile_pack);
             ++stats.shader_compiles;
             glUseProgram(pack_program);
             glUniform1i(glGetUniformLocation(pack_program, "uCopy"), 0);
@@ -788,7 +668,7 @@ void main(){
             texture = target.texture;
             framebuffer = target.framebuffer;
         }
-        if (compute_readback) {
+        if (gpu.compute_readback) {
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             store_texels(texture, r->pack, 0, 0, r->width, r->height, 0, r->width);
         } else {
@@ -1332,7 +1212,7 @@ void main(){
                 },
                 true);
         direct = std::make_unique<GlesDirect>(
-            limits.direct, fetch,
+            limits.direct, gpu.fetch,
             GlesDirect::Target{framebuffer, color_framebuffer, &render_pass,
                                [&g](bool rgba6) {
                                    if (rgba6 == g.rgba6) return false;
@@ -1353,7 +1233,7 @@ void main(){
                                },
                                [&g](const GlesDirect::StripTile& tile) { return g.place_tile(tile); },
                                [&g](unsigned texture) { g.settle_copy(texture); },
-                               [&g](const std::vector<std::uint32_t>& words) { return g.internal_sources(words); }});
+                               [&g](const std::vector<std::uint32_t>& words) { return g.shaders.sources(words); }});
         shared_direct.store(direct.get(), std::memory_order_release);
     }
     void flush_direct() {
@@ -1397,22 +1277,7 @@ void main(){
         glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &block_bytes);
         if (major < 3 || (major == 3 && minor < 1) || attributes < 15 || block_bytes < sizeof(TransformUniforms))
             throw std::runtime_error("GLES context cannot support the GX draw layout");
-        GLint extensions = 0;
-        glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
-        for (GLint i = 0; i < extensions; ++i) {
-            const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, i));
-            if (name && !std::strcmp(name, "GL_EXT_shader_framebuffer_fetch")) fetch = FramebufferFetch::ext;
-            if (name && !std::strcmp(name, "GL_ARM_shader_framebuffer_fetch") && fetch == FramebufferFetch::none)
-                fetch = FramebufferFetch::arm;
-        }
-        if (const auto* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER)))
-            compute_readback = std::strstr(name, "Panfrost") != nullptr;
-        glGetIntegerv(GL_MAX_VIEWPORT_DIMS, max_viewport.data());
-        GLint draw_buffers = 0, attachments = 0;
-        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &draw_buffers);
-        glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);
-        draw_targets =
-            unsigned(std::clamp(std::min(draw_buffers, attachments), GLint(merged_targets), GLint(strip_targets)));
+        gpu = GpuTraits::query();
         glGenFramebuffers(1, &framebuffer);
         render_pass.bind(GL_FRAMEBUFFER, framebuffer);
         glGenTextures(1, &color);
@@ -1480,7 +1345,7 @@ void main(){
             }
         Program p;
         p.key = pipeline.key;
-        const auto source = plan_gles_draw(packet, fetch);
+        const auto source = plan_gles_draw(packet, gpu.fetch);
         if (!source || source.pipeline.key != pipeline.key)
             throw std::runtime_error("GX shader source does not match validated pipeline key");
         p.name = link_pipeline(source.pipeline);
@@ -1714,16 +1579,6 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
             throw std::runtime_error("native display-copy framebuffer is incomplete");
         gl_check("native display-copy surface");
     }
-    static GlesDrawPipeline efb_format_pipeline() {
-        GlesDrawPipeline p;
-        p.vertex = fullscreen_vertex;
-        p.fragment =
-            "#version 310 es\nprecision highp float;precision highp int;\nuniform sampler2D uImage;uniform bool uFromRgba6;layout(location=0)out vec4 color;\n";
-        p.fragment += efb_format_glsl();
-        p.fragment +=
-            "void main(){uvec4 c=uvec4(floor(texelFetch(uImage,ivec2(gl_FragCoord.xy),0)*255.0+0.5));color=vec4(gx_reinterpret_efb(c,uFromRgba6))/255.0;}";
-        return p;
-    }
     void reinterpret_format(bool target_rgba6) {
         if (rgba6 == target_rgba6) return;
         // Fast shading keeps RGBA6 as RGBA8 values, which must not be reinterpreted.
@@ -1734,7 +1589,7 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         ++stats.format_conversions;
         copy_surface();
         if (!format_program) {
-            format_program = link_internal(Internal::efb_format);
+            format_program = shaders.link(Internal::efb_format);
             ++stats.shader_compiles;
             glUseProgram(format_program);
             glUniform1i(glGetUniformLocation(format_program, "uImage"), 0);
@@ -1758,66 +1613,10 @@ texels[uOffset+p.y*uSource.w+p.x]=packUnorm4x8(texelFetch(uImage,uSource.xy+p,0)
         gl_check("EFB format reinterpretation");
         rgba6 = target_rgba6;
     }
-    GlesDrawPipeline display_copy_pipeline() const {
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        pipeline.fragment = R"GLSL(#version 310 es
-precision highp float;
-precision highp int;
-uniform sampler2D uImage;
-uniform ivec4 uGeometry;
-uniform ivec4 uFilter;
-layout(location=0) out vec4 color;
-ivec3 sampleRgb(int x,int y){return ivec3(floor(texelFetch(uImage,ivec2(x,GX_EFB_TOP-y),0).rgb*255.0+0.5));}
-ivec3 filtered(int x,int y){
- x=clamp(x,uGeometry.x,uGeometry.x+uGeometry.z-1);
- int top=((uFilter.w&1)!=0)?uGeometry.y:0;
- int bottom=((uFilter.w&2)!=0)?uGeometry.y+uGeometry.w-1:GX_EFB_TOP;
- ivec3 sum=sampleRgb(x,clamp(y-1,top,bottom))*uFilter.x+sampleRgb(x,y)*uFilter.y+sampleRgb(x,clamp(y+1,top,bottom))*uFilter.z;
- ivec3 c=clamp(sum/64,ivec3(0),ivec3(255));
- return ivec3((257*c.r+504*c.g+98*c.b+16000)/1000,
-              (-148*c.r-291*c.g+439*c.b+128000)/1000,
-              (439*c.r-368*c.g-71*c.b+128000)/1000);
-}
-void main(){
- ivec2 p=ivec2(gl_FragCoord.xy);int x=uGeometry.x+p.x*2;int y=uGeometry.y+p.y;
- ivec3 l=filtered(x-1,y),m=filtered(x,y),r=filtered(x+1,y);
- color=vec4(m.x,(l.y+2*m.y+r.y)/4,r.x,(l.z+2*m.z+r.z)/4)/255.0;
-})GLSL";
-        define_efb(pipeline, true);
-        return pipeline;
-    }
-    GlesDrawPipeline display_present_pipeline() const {
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        pipeline.fragment = R"GLSL(#version 310 es
-precision highp float;
-precision highp int;
-uniform sampler2D uImage;
-uniform ivec4 uSource;
-uniform ivec4 uDestination;
-layout(location=0) out vec4 color;
-void main(){
- ivec2 p=ivec2(gl_FragCoord.xy)-uDestination.xy;
- ivec2 n=(p*2+1)*uSource.xy,d=uDestination.zw*2;
- // n/d without a per-pixel integer division (see the RGB presentation).
- ivec2 source=ivec2(vec2(n)/vec2(d));
- source+=ivec2(lessThanEqual((source+1)*d,n))-ivec2(greaterThan(source*d,n));source.y=uSource.y-1-source.y;
- ivec4 a=ivec4(floor(texelFetch(uImage,ivec2(source.x/2,source.y),0)*255.0+0.5));
- ivec4 b=ivec4(floor(texelFetch(uImage,ivec2(min(source.x/2+1,uSource.x/2-1),source.y),0)*255.0+0.5));
- int y=2*(((source.x&1)!=0?a.b:a.r)-16);
- int u=((source.x&1)!=0?a.g+b.g:2*a.g)-256;
- int v=((source.x&1)!=0?a.a+b.a:2*a.a)-256;
- ivec3 c=clamp(max(ivec3(0),ivec3(1164*y+1596*v,1164*y-392*u-813*v,1164*y+2017*u)+1000)/2000,ivec3(0),ivec3(255));
- color=vec4(vec3(c)/255.0,1.0);
-})GLSL";
-        define_efb(pipeline, false);
-        return pipeline;
-    }
     void display_programs(bool copy) {
         auto& name = copy ? copy_program : present_program;
         if (name) return;
-        name = link_internal(copy ? Internal::display_copy : Internal::display_present);
+        name = shaders.link(copy ? Internal::display_copy : Internal::display_present);
         ++stats.shader_compiles;
         glUseProgram(name);
         glUniform1i(glGetUniformLocation(name, "uImage"), 0);
@@ -1830,67 +1629,14 @@ void main(){
         }
         gl_check("native display-copy/presentation shader");
     }
-    GlesDrawPipeline rgb_copy_pipeline() const {
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        pipeline.fragment = R"GLSL(#version 310 es
-precision mediump float;
-precision highp int;
-uniform sampler2D uImage;
-uniform ivec4 uGeometry;
-uniform ivec4 uFilter;
-layout(location=0) out vec4 color;
-void main(){
- ivec2 p=ivec2(gl_FragCoord.xy);int x=uGeometry.x+p.x;int y=uGeometry.y+p.y;
- int top=((uFilter.w&1)!=0)?uGeometry.y:0;
- int bottom=((uFilter.w&2)!=0)?uGeometry.y+uGeometry.w-1:GX_EFB_TOP;
- vec3 sum=texelFetch(uImage,ivec2(x,GX_EFB_TOP-clamp(y-1,top,bottom)),0).rgb*float(uFilter.x)+
-          texelFetch(uImage,ivec2(x,GX_EFB_TOP-y),0).rgb*float(uFilter.y)+
-          texelFetch(uImage,ivec2(x,GX_EFB_TOP-clamp(y+1,top,bottom)),0).rgb*float(uFilter.z);
- color=vec4(clamp(sum/64.0,0.0,1.0),1.0);
-})GLSL";
-        define_efb(pipeline, true);
-        return pipeline;
-    }
-    GlesDrawPipeline rgb_present_pipeline() const {
-        // As a nearest blit, with rows flipped. The interpolated coordinate avoids per-pixel integer work.
-        GlesDrawPipeline pipeline;
-        pipeline.vertex =
-            "#version 310 es\nout highp vec2 vSource;\nvoid main(){vec2 "
-            "p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0.0,1.0);vSource=vec2(p.x,1.0-p.y);}";
-        pipeline.fragment = R"GLSL(#version 310 es
-precision mediump float;
-uniform mediump sampler2D uImage;
-in highp vec2 vSource;
-layout(location=0) out vec4 color;
-void main(){
- color=vec4(texture(uImage,vSource).rgb,1.0);
-})GLSL";
-        define_efb(pipeline, false);
-        return pipeline;
-    }
-    GlesDrawPipeline rgb_copy_taps_pipeline() const {
-        // A symmetric filter (a, 64 - 2a, a) is two bilinear lookups 2a/64 rows above and below. Clamping matches at
-        // the EFB edges.
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        pipeline.fragment = "#version 310 es\nprecision mediump float;\nuniform mediump sampler2D uImage;\n"
-                            "uniform highp vec3 uTaps;\nlayout(location=0) out vec4 color;\n" +
-                            efb_size_glsl() +
-                            "void main(){\n"
-                            " highp vec2 p=vec2(uTaps.x+gl_FragCoord.x,uEfb.y-uTaps.y-gl_FragCoord.y)/uEfb;\n"
-                            " highp vec2 d=vec2(0.0,uTaps.z/uEfb.y);\n"
-                            " color=vec4(0.5*(texture(uImage,p+d).rgb+texture(uImage,p-d).rgb),1.0);\n}\n";
-        return pipeline;
-    }
     void rgb_display_programs() {
         if (copy_rgb_program) return;
-        copy_rgb_taps_program = link_internal(Internal::rgb_copy_taps);
+        copy_rgb_taps_program = shaders.link(Internal::rgb_copy_taps);
         glUseProgram(copy_rgb_taps_program);
         glUniform1i(glGetUniformLocation(copy_rgb_taps_program, "uImage"), 0);
         copy_rgb_taps = glGetUniformLocation(copy_rgb_taps_program, "uTaps");
-        copy_rgb_program = link_internal(Internal::rgb_copy);
-        present_rgb_program = link_internal(Internal::rgb_present);
+        copy_rgb_program = shaders.link(Internal::rgb_copy);
+        present_rgb_program = shaders.link(Internal::rgb_present);
         stats.shader_compiles += 2;
         glUseProgram(copy_rgb_program);
         glUniform1i(glGetUniformLocation(copy_rgb_program, "uImage"), 0);
@@ -1912,22 +1658,6 @@ void main(){
         }
         return copy_samplers[linear ? 1 : 0];
     }
-    std::string fast_copy_fragment(const TextureCopy& p) const {
-        std::string value;
-        if (p.format == 6) value = "c";
-        else if (p.format == 4) value = "vec4(c.rgb,1.0)";
-        else if (p.format == 7) value = "vec4(c.a)";
-        else if (p.luminance) value = "vec4(dot(c.rgb,vec3(0.257,0.504,0.098))+16.0/255.0)";
-        else value = std::string("vec4(c.") + "rrgb"[p.format == 1 ? 0 : p.format - 7] + ")";
-        return std::string(
-                   "#version 310 es\nprecision mediump float;\nuniform mediump sampler2D uImage;\nuniform highp vec3 uRect;\n"
-                   "layout(location=0) out vec4 color;\n") +
-               efb_size_glsl() +
-               "void main(){\n"
-               " highp vec2 p=vec2(uRect.x+uRect.z*gl_FragCoord.x,uEfb.y-uRect.y-uRect.z*gl_FragCoord.y)/uEfb;\n"
-               " vec4 c=texture(uImage,p);\n" +
-               (p.rgba6 ? "" : " c.a=1.0;\n") + " color=" + value + ";\n}\n";
-    }
     // An attachment the clear rewrites and the copy does not read need not be stored when the pass ends.
     void invalidate_cleared(const TextureCopy& p) {
         const auto& c = *p.clear;
@@ -1947,7 +1677,6 @@ void main(){
     // Copies wait until something else reaches the renderer, because until then they read the same EFB and can share
     // passes.
     std::vector<PendingCopy> pending_copies;
-    unsigned draw_targets = merged_targets; // Of a strip pass, up to strip_targets.
     GLuint merge_framebuffer = 0;
     // mode: copy_mode for copies that convert, 0 to keep the texel.
     struct StripProgram {
@@ -1981,96 +1710,6 @@ void main(){
         const auto r = divide_rect(rectangle, efb.divisor);
         glBlitFramebuffer(r.x, r.y, r.x + r.width, r.y + r.height, x0, y0, x1, y1, GL_COLOR_BUFFER_BIT, filter);
         render_pass.drawn();
-    }
-    // Encodes a texel to its copy format and decodes it. Needs FORMAT, RGBA6 and LUMINANCE defined.
-    static constexpr const char* decode_copy = R"GLSL(int e4(int v){return v*17;}
-int e5(int v){return (v<<3)|(v>>2);}
-int e6(int v){return (v<<2)|(v>>4);}
-vec4 decode(ivec4 c){
- int alpha=RGBA6!=0?c.a:255;const int f=FORMAT;ivec4 d;
- if(f==0){int v=((LUMINANCE!=0?(257*c.r+504*c.g+98*c.b+16000)/1000:c.r)>>4)*17;d=ivec4(v);}
- else if(f==2){int i=((LUMINANCE!=0?(257*c.r+504*c.g+98*c.b+16000)/1000:c.r)>>4)*17;d=ivec4(i,i,i,(alpha>>4)*17);}
- else if(f==3||f==11||f==12){int i=LUMINANCE!=0?(257*c.r+504*c.g+98*c.b+16000)/1000:(f==12?c.g:c.r);d=ivec4(i,i,i,f==3?alpha:(f==11?c.g:c.b));}
- else if(f==1||f>=7){int v=f==7?alpha:(LUMINANCE!=0?(257*c.r+504*c.g+98*c.b+16000)/1000:(f==1?c.r:c[clamp(f-8,0,2)]));d=ivec4(v);}
- else if(f==4)d=ivec4(e5(c.r>>3),e6(c.g>>2),e5(c.b>>3),255);
- else if(f==5){if(alpha>=224)d=ivec4(e5(c.r>>3),e5(c.g>>3),e5(c.b>>3),255);else{int a=alpha>>5;d=ivec4(e4(c.r>>4),e4(c.g>>4),e4(c.b>>4),(a<<5)|(a<<2)|(a>>1));}}
- else d=ivec4(c.rgb,alpha);
- return vec4(d)/255.0;
-}
-)GLSL";
-    GlesDrawPipeline resident_pipeline(std::uint32_t mode, unsigned count) const {
-        const TextureCopy p = CopyRules::copy_of_mode(mode);
-        const bool fast = mode & CopyRules::copy_mode_fast, below = p.split;
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        // As decode_texture_copy.
-        if (fast) pipeline.fragment = fast_copy_fragment(p);
-        else
-            pipeline.fragment = "#version 310 es\nprecision highp float;\nprecision highp int;\n#define FORMAT " +
-                                std::to_string(int(p.format)) + "\n#define HALF " + std::to_string(int(p.half_scale)) +
-                                "\n#define RGBA6 " + std::to_string(int(p.rgba6)) + "\n#define LUMINANCE " +
-                                std::to_string(int(p.luminance)) + "\n#define DEPTH " + std::to_string(int(p.depth)) +
-                                "\n#define FILTER " + std::to_string(int(p.filtered())) + "\n#define SPLIT " +
-                                std::to_string(int(below)) + R"GLSL(
-uniform highp sampler2D uImage;
-#if SPLIT
-uniform highp sampler2D uStrip;
-#endif
-uniform ivec2 uRect;
-#if FILTER
-uniform ivec3 uFilter;
-uniform ivec2 uRows;
-#endif
-layout(location=0) out vec4 color;
-ivec4 efb(int x,int y){
-#if SPLIT
- vec4 t=y>GX_EFB_TOP?texelFetch(uStrip,ivec2(x,GX_STRIP_TOP+GX_EFB_TOP+1-y),0):texelFetch(uImage,ivec2(x,GX_EFB_TOP-y),0);
-#else
- vec4 t=texelFetch(uImage,ivec2(x,GX_EFB_TOP-y),0);
-#endif
-#if DEPTH
- uint z=uint(roundEven(t.r*16777215.0));return ivec4(int(z>>16u),int((z>>8u)&255u),int(z&255u),255);
-#else
- return ivec4(floor(t*255.0+0.5));
-#endif
-}
-#if FILTER
-// The vertical filter weighs each source row with its neighbours before any reduction.
-ivec4 weigh(ivec4 above,ivec4 c,ivec4 below){
- ivec3 v=((above.rgb*uFilter.x+c.rgb*uFilter.y+below.rgb*uFilter.z)>>6)&0x1ff;
- return ivec4(min(v,ivec3(255)),c.a);
-}
-#endif
-ivec4 source(int x,int y){
- ivec4 c=efb(x,y);
-#if FILTER
- c=weigh(efb(x,clamp(y-1,uRows.x,uRows.y)),c,efb(x,clamp(y+1,uRows.x,uRows.y)));
-#endif
- return c;
-}
-#if HALF && FILTER
-// Rows y and y+1 lie in the copied rectangle, inside uRows: their filters share two texels.
-ivec4 pair(int x,int y){
- ivec4 a=efb(x,clamp(y-1,uRows.x,uRows.y)),b=efb(x,y),c=efb(x,y+1),d=efb(x,clamp(y+2,uRows.x,uRows.y));
- return weigh(a,b,c)+weigh(b,c,d);
-}
-#endif
-)GLSL" + std::string(decode_copy) +
-                                R"GLSL(void main(){
- ivec2 o=ivec2(gl_FragCoord.xy);int x=uRect.x+o.x*(HALF+1);int y=uRect.y+o.y*(HALF+1);
-#if HALF && FILTER
- ivec4 c=(pair(x,y)+pair(x+1,y))/4;
-#else
- ivec4 c=source(x,y);
-#if HALF
- c=(c+source(x+1,y)+source(x,y+1)+source(x+1,y+1))/4;
-#endif
-#endif
- color=decode(c);
-})GLSL";
-        if (count > 1) pipeline.fragment = with_outputs(pipeline.fragment, count);
-        define_efb(pipeline, true);
-        return pipeline;
     }
     // One pass for copies that differ only in their targets. Each target's swizzle follows its own copy's format.
     void resident_pass(const TextureCopy* plans, const GlesDirect::ResidentTarget* targets, unsigned count) {
@@ -2113,7 +1752,7 @@ ivec4 pair(int x,int y){
         if (found == resident_programs.end()) {
             ResidentProgram created;
             created.mode = mode;
-            created.name = link_internal(Internal::resident_copy, rules.copy_mode(p), count);
+            created.name = shaders.link(Internal::resident_copy, rules.copy_mode(p), count);
             ++stats.shader_compiles;
             glUseProgram(created.name);
             glUniform1i(glGetUniformLocation(created.name, "uImage"), 0);
@@ -2159,27 +1798,6 @@ ivec4 pair(int x,int y){
         if (count > 1) detach_merged(count);
         gl_check("resident EFB texture copy");
     }
-    GlesDrawPipeline strip_pipeline(std::uint32_t mode, unsigned count) const {
-        const TextureCopy p = CopyRules::copy_of_mode(mode);
-        GlesDrawPipeline pipeline;
-        pipeline.vertex = fullscreen_vertex;
-        std::string outputs, body;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto n = std::to_string(i);
-            outputs += "layout(location=" + n + ") out vec4 color" + n + ";\n";
-            const auto texel = "texelFetch(uStrip,uOrigins[" + n + "]+o,0)";
-            body += " color" + n + "=" + (mode ? "decode(ivec4(floor(" + texel + "*255.0+0.5)))" : texel) + ";\n";
-        }
-        pipeline.fragment =
-            "#version 310 es\nprecision highp float;\nprecision highp int;\nuniform highp sampler2D uStrip;\nuniform ivec2 uOrigins[" +
-            std::to_string(count) + "];\n" + outputs;
-        if (mode)
-            pipeline.fragment += "#define FORMAT " + std::to_string(int(p.format)) + "\n#define RGBA6 " +
-                                 std::to_string(int(p.rgba6)) + "\n#define LUMINANCE " +
-                                 std::to_string(int(p.luminance)) + "\n" + decode_copy;
-        pipeline.fragment += "void main(){\n ivec2 o=ivec2(gl_FragCoord.xy)*ivec2(1,-1);\n" + body + "}";
-        return pipeline;
-    }
     // source: the strip's colour or tile_color. On Mali-G31 r20 every blit from the strip costs about 0.8 ms, whatever
     // its size.
     void strip_pass(const PendingCopy* copies, unsigned count, GLuint source) {
@@ -2188,7 +1806,7 @@ ivec4 pair(int x,int y){
                                   [&](const auto& s) { return s.mode == mode && s.count == count; });
         if (found == strip_programs.end()) {
             StripProgram program{mode, count};
-            program.name = link_internal(Internal::strip_copy, mode, count);
+            program.name = shaders.link(Internal::strip_copy, mode, count);
             ++stats.shader_compiles;
             glUseProgram(program.name);
             glUniform1i(glGetUniformLocation(program.name, "uStrip"), 0);
@@ -2237,22 +1855,6 @@ ivec4 pair(int x,int y){
         glBindTexture(GL_TEXTURE_2D, texture);
         set_swizzle(swizzle[0], swizzle[1], swizzle[2], swizzle[3]);
     }
-    // Outputs 1 to count - 1 get the same value.
-    static std::string with_outputs(std::string fragment, unsigned count) {
-        const std::string output = "layout(location=0) out vec4 color;\n";
-        const auto declared = fragment.find(output);
-        const auto end = fragment.rfind('}');
-        if (declared == std::string::npos || end == std::string::npos || end < declared)
-            throw std::logic_error("texture-copy program without its output");
-        std::string declarations, copies;
-        for (unsigned i = 1; i < count; ++i) {
-            declarations += "layout(location=" + std::to_string(i) + ") out vec4 color" + std::to_string(i) + ";\n";
-            copies += " color" + std::to_string(i) + "=color;\n";
-        }
-        fragment.insert(end, copies);
-        fragment.insert(declared + output.size(), declarations);
-        return fragment;
-    }
     // Waiting to share a pass; plan.x is the tile target's column.
     std::vector<PendingCopy> tile_copies;
     void render_tile_copies() {
@@ -2267,7 +1869,7 @@ ivec4 pair(int x,int y){
         for (std::size_t from = 0; from < copies.size();) {
             const auto& p = copies[from].plan;
             unsigned count = 1;
-            while (from + count < copies.size() && count < draw_targets) {
+            while (from + count < copies.size() && count < gpu.draw_targets) {
                 const auto& q = copies[from + count].plan;
                 if (q.width != p.width || q.height != p.height || rules.strip_mode(q) != rules.strip_mode(p) ||
                     std::any_of(&copies[from], &copies[from + count], [&](const PendingCopy& c) {
@@ -2339,7 +1941,7 @@ ivec4 pair(int x,int y){
         if (strip) {
             for (std::size_t from = 0; from < copies.size();) {
                 // Leaves at least two for the last pass.
-                std::size_t count = std::min<std::size_t>(copies.size() - from, draw_targets);
+                std::size_t count = std::min<std::size_t>(copies.size() - from, gpu.draw_targets);
                 if (copies.size() - from - count == 1) --count;
                 strip_pass(&copies[from], unsigned(count), strip_color);
                 stats.merged_copies += count - 1;
@@ -2380,7 +1982,7 @@ ivec4 pair(int x,int y){
         }
         if (c.landed) return;
         const auto width = c.plan.destination_width(), height = c.plan.destination_height();
-        if (!compute_readback) {
+        if (!gpu.compute_readback) {
             std::vector<std::uint8_t> pixels(std::size_t(width) * height * 4);
             render_pass.bind(GL_FRAMEBUFFER, c.framebuffer);
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -2418,24 +2020,11 @@ ivec4 pair(int x,int y){
     }
 };
 
-GlesDrawPipeline GlesRenderer::Impl::efb_pack_pipeline(bool with_color) {
-    GlesDrawPipeline p;
-    p.vertex = fullscreen_vertex;
-    p.fragment =
-        std::string("#version 310 es\nprecision highp float;precision highp int;uniform highp sampler2D uDepth;"
-                    "uniform ivec3 uPosition;layout(location=0)out vec4 depth;\n") +
-        (with_color ? "uniform highp sampler2D uColor;layout(location=1)out vec4 color;\n" : "") +
-        "void main(){ivec2 p=uPosition.xy+ivec2(gl_FragCoord.xy)*uPosition.z;"
-        "uint z=uint(roundEven(texelFetch(uDepth,p,0).r*16777215.0));"
-        "depth=vec4(uvec4((z>>16u)&255u,(z>>8u)&255u,z&255u,255u))/255.0;" +
-        (with_color ? "color=texelFetch(uColor,p,0);" : "") + "}";
-    return p;
-}
 void GlesRenderer::Impl::pack_efb(GLuint target, int x, int y, int width, int height, int scale, bool with_color,
                                   GLuint depth_texture, GLuint color_texture) {
     GLuint& program = pack_programs[with_color];
     if (!program) {
-        program = link_internal(Internal::efb_pack, with_color);
+        program = shaders.link(Internal::efb_pack, with_color);
         ++stats.shader_compiles;
         glUseProgram(program);
         glUniform1i(glGetUniformLocation(program, "uDepth"), 0);
@@ -2612,42 +2201,6 @@ void GlesRenderer::end_bloom(const EfbBloom& bloom) {
     ++g.efb_writes;
     g.execute([&g, bloom] { g.end_bloom_gl(bloom); }, false);
 }
-GlesDrawPipeline GlesRenderer::Impl::bloom_pipeline(unsigned index) const {
-    const auto sizes = bloom_sizes();
-    const std::string header = "#version 310 es\nprecision highp float;\nuniform highp sampler2D uImage;\n"
-                               "layout(location=0) out vec4 color;\n";
-    // The 4x4 box of an EFB block, where its I8 luminance exceeds the threshold.
-    const std::string mask =
-        header + efb_size_glsl() +
-        "uniform float uThreshold;\nvoid main(){\n"
-        " vec2 base=floor(gl_FragCoord.xy)*4.0;vec2 texel=1.0/uEfb;\n"
-        " vec3 c=(texture(uImage,(base+vec2(1.0,1.0))*texel).rgb+texture(uImage,(base+vec2(3.0,1.0))*texel).rgb+\n"
-        "  texture(uImage,(base+vec2(1.0,3.0))*texel).rgb+texture(uImage,(base+vec2(3.0,3.0))*texel).rgb)*0.25;\n"
-        " vec3 q=floor(c*255.0+0.5);float y=floor((66.0*q.r+129.0*q.g+25.0*q.b+128.0)/256.0)+16.0;\n"
-        " color=vec4(y>uThreshold?q/255.0:vec3(0.0),1.0);\n}\n";
-    // Tap sums never exceed one per draw, so only the EFB value clamps.
-    const auto blur = [&](unsigned taps, std::array<int, 2> size) {
-        return header + efb_size_glsl() + "uniform float uWeight;\nuniform vec2 uOffsets[" + std::to_string(taps) +
-               "];\nvoid main(){\n"
-               " vec2 p=gl_FragCoord.xy/vec2(" +
-               std::to_string(size[0]) + ".0," + std::to_string(size[1]) +
-               ".0);vec3 s=vec3(0.0);\n"
-               " for(int i=0;i<" +
-               std::to_string(taps) +
-               ";++i)s+=texture(uImage,p+uOffsets[i]).rgb;\n"
-               " color=vec4(min(s*uWeight,vec3(1.0)),1.0);\n}\n";
-    };
-    const std::string add =
-        header + size_glsl(efb.render_width, efb.render_height) +
-        "uniform highp sampler2D uCoarse;\nuniform float uIntensity;\nvoid main(){\n"
-        " vec2 p=gl_FragCoord.xy/uEfb;\n"
-        " color=vec4(min((texture(uImage,p).rgb+texture(uCoarse,p).rgb)*uIntensity,vec3(1.0)),0.0);\n}\n";
-    const std::string fragments[bloom_programs] = {mask, blur(12, sizes[1]), blur(36, sizes[2]), add};
-    GlesDrawPipeline pipeline;
-    pipeline.vertex = fullscreen_vertex;
-    pipeline.fragment = fragments[index];
-    return pipeline;
-}
 void GlesRenderer::Impl::bloom_resources() {
     auto& b = bloom;
     if (b.scene) return;
@@ -2657,7 +2210,7 @@ void GlesRenderer::Impl::bloom_resources() {
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
     };
     storage(b.scene, efb.render_width, efb.render_height);
-    const auto sizes = bloom_sizes();
+    const auto sizes = bloom_sizes(efb);
     glGenFramebuffers(3, b.framebuffers);
     for (unsigned i = 0; i < 3; ++i) {
         storage(b.textures[i], sizes[i][0], sizes[i][1]);
@@ -2667,7 +2220,7 @@ void GlesRenderer::Impl::bloom_resources() {
             throw std::runtime_error("native bloom framebuffer is incomplete");
     }
     for (unsigned i = 0; i < bloom_programs; ++i) {
-        b.programs[i] = link_internal(Internal::bloom, i);
+        b.programs[i] = shaders.link(Internal::bloom, i);
         ++stats.shader_compiles;
         glUseProgram(b.programs[i]);
         glUniform1i(glGetUniformLocation(b.programs[i], "uImage"), 0);
@@ -2710,7 +2263,7 @@ void GlesRenderer::Impl::end_bloom_gl(const EfbBloom& p) {
     };
     glUseProgram(b.programs[0]);
     glUniform1f(b.threshold, p.threshold);
-    const auto sizes = bloom_sizes();
+    const auto sizes = bloom_sizes(efb);
     pass(0, color, sizes[0][0], sizes[0][1]);
     // GX texture t grows downwards; these levels keep the EFB's lower-left origin.
     std::array<float, 72> offsets{};
@@ -2754,7 +2307,7 @@ void GlesRenderer::Impl::end_bloom_gl(const EfbBloom& p) {
     ++stats.blooms;
 }
 bool GlesRenderer::fills_by_alpha() const {
-    return impl_->fetch != FramebufferFetch::none && impl_->limits.direct.shading == DirectShading::fast;
+    return impl_->gpu.fetch != FramebufferFetch::none && impl_->limits.direct.shading == DirectShading::fast;
 }
 void GlesRenderer::fill_by_alpha(const EfbAlphaFill& fill) {
     STARLET_GX_TRACE_RENDERER(fill_by_alpha, [&](trace::Encoder& e) { trace::put(e.w, fill); });
@@ -2764,22 +2317,10 @@ void GlesRenderer::fill_by_alpha(const EfbAlphaFill& fill) {
     ++g.efb_writes;
     g.execute([&g, fill] { g.fill_by_alpha_gl(fill); }, false);
 }
-GlesDrawPipeline GlesRenderer::Impl::alpha_fill_pipeline() const {
-    const bool arm = fetch == FramebufferFetch::arm;
-    GlesDrawPipeline pipeline;
-    pipeline.vertex = fullscreen_vertex;
-    pipeline.fragment =
-        std::string("#version 310 es\n#extension ") +
-        (arm ? "GL_ARM_shader_framebuffer_fetch" : "GL_EXT_shader_framebuffer_fetch") +
-        " : require\nprecision highp float;\nuniform vec4 uColor;\nuniform float uThreshold;\nlayout(location=0) " +
-        (arm ? "out" : "inout") + " vec4 color;\nvoid main(){\n if(" + (arm ? "gl_LastFragColorARM" : "color") +
-        ".a<uThreshold)discard;\n color=uColor;\n}\n";
-    return pipeline;
-}
 void GlesRenderer::Impl::fill_by_alpha_gl(const EfbAlphaFill& p) {
     auto& f = alpha_fill;
     if (!f.program) {
-        f.program = link_internal(Internal::alpha_fill);
+        f.program = shaders.link(Internal::alpha_fill);
         ++stats.shader_compiles;
         f.color = glGetUniformLocation(f.program, "uColor");
         f.threshold = glGetUniformLocation(f.program, "uThreshold");
@@ -2829,19 +2370,11 @@ void GlesRenderer::Impl::clear_efb_gl(const EfbClear& operation) {
     if (s.width && s.height) settle_strip();
     clear_efb_now(operation, false);
 }
-GlesDrawPipeline GlesRenderer::Impl::clear_pipeline() const {
-    GlesDrawPipeline p;
-    p.vertex = fullscreen_vertex;
-    p.fragment =
-        "#version 310 es\nprecision highp float;precision highp int;\nuniform ivec4 uClear[16];layout(location=0) out vec4 color;\nvoid main(){ivec2 p=ivec2(gl_FragCoord.xy);int i=((GX_EFB_TOP-p.y)&3)*4+(p.x&3);color=vec4(uClear[i])/255.0;}";
-    define_efb(p, false);
-    return p;
-}
 // For patterned clears and those of colour or alpha alone: Mali's r20p0 glClear also writes channels the colour mask
 // leaves out.
 void GlesRenderer::Impl::draw_clear(const std::array<std::array<std::uint8_t, 4>, 16>& tile) {
     if (!clear_program) {
-        clear_program = link_internal(Internal::clear);
+        clear_program = shaders.link(Internal::clear);
         for (unsigned i = 0; i < 16; ++i)
             clear_colors[i] = glGetUniformLocation(clear_program, ("uClear[" + std::to_string(i) + "]").c_str());
     }
@@ -3059,10 +2592,10 @@ void GlesRenderer::draw(const DrawPacket& packet) {
     g.require_ready();
     if (packet.raster && packet.raster->efb != g.limits.efb)
         throw std::invalid_argument("draw planned for another EFB layout");
-    const auto planned = plan_gles_draw(packet, g.fetch, false);
+    const auto planned = plan_gles_draw(packet, g.gpu.fetch, false);
     if (!planned) throw std::runtime_error(planned.status.message);
     const auto& p = planned.pipeline;
-    if (p.raster.viewport.width > g.max_viewport[0] || p.raster.viewport.height > g.max_viewport[1])
+    if (p.raster.viewport.width > g.gpu.max_viewport[0] || p.raster.viewport.height > g.gpu.max_viewport[1])
         throw std::runtime_error("GX viewport exceeds driver limit");
     if (packet.vertices->indices().empty() || p.discarded) return;
     std::vector<GpuVertex> vertices;
@@ -3080,11 +2613,11 @@ void GlesRenderer::draw_batch(const DrawPacket* packets, std::size_t count) {
     std::vector<GlesDrawPipeline> plans;
     if (count >= 64) {
         if (!g.preparation) g.preparation = std::make_unique<DrawPreparation>();
-        plans = g.preparation->plan(packets, count, g.fetch);
+        plans = g.preparation->plan(packets, count, g.gpu.fetch);
     } else {
         plans.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
-            auto planned = plan_gles_draw(packets[i], g.fetch, false);
+            auto planned = plan_gles_draw(packets[i], g.gpu.fetch, false);
             if (!planned) throw std::runtime_error(planned.status.message);
             plans.push_back(std::move(planned.pipeline));
         }
@@ -3092,7 +2625,8 @@ void GlesRenderer::draw_batch(const DrawPacket* packets, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
         if (packets[i].vertices->vertices().size() > 65535 || packets[i].vertices->indices().size() > 3 * 65535)
             throw std::length_error("GLES draw exceeds batch geometry bounds");
-        if (plans[i].raster.viewport.width > g.max_viewport[0] || plans[i].raster.viewport.height > g.max_viewport[1])
+        if (plans[i].raster.viewport.width > g.gpu.max_viewport[0] ||
+            plans[i].raster.viewport.height > g.gpu.max_viewport[1])
             throw std::runtime_error("GX viewport exceeds driver limit");
     }
     for (std::size_t first = 0; first < count;) {
@@ -3596,7 +3130,7 @@ bool GlesRenderer::present_framebuffer(const FramebufferView& f, int width, int 
     auto& g = *impl_;
     g.require_ready();
     if (!black) validate_framebuffer(f);
-    if (width <= 0 || height <= 0 || width > g.max_viewport[0] || height > g.max_viewport[1])
+    if (width <= 0 || height <= 0 || width > g.gpu.max_viewport[0] || height > g.gpu.max_viewport[1])
         throw std::invalid_argument("invalid VI drawable extent");
     const long across = g.limits.aspect_width, down = g.limits.aspect_height;
     if (!std::min<long>(width, height * across / down) * down / across)
@@ -3832,7 +3366,7 @@ int GlesRenderer::Impl::snapshot(const EfbRegion& requested, int scale) {
                     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
                     g.snapshot_pixels[index] = nullptr;
                 }
-                if (g.compute_readback) {
+                if (g.gpu.compute_readback) {
                     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
                     g.store_snapshot(snapshot, row0, row_count, column0, column_count);
                 } else {
