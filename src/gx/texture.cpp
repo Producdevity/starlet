@@ -157,16 +157,17 @@ void decode_cmpr(TextureLevel& level, const std::uint8_t* source, TextureCmprMod
                     const unsigned rows = std::min(4u, height - by - dy), cols = std::min(4u, width - bx - dx);
                     const auto* block = tile + ((dy / 4) * 2 + dx / 4) * 8;
                     const auto colors = cmpr_palette(block, model);
-                    auto* out = rgba + std::size_t{by + dy} * stride + std::size_t{bx + dx} * 4;
-                    for (unsigned y = 0; y < rows; ++y, out += stride) {
-                        const auto bits = block[4 + y];
+                    for (unsigned row = 0; row < rows; ++row) {
+                        auto* out = rgba + std::size_t{by + dy + row} * stride + std::size_t{bx + dx} * 4;
+                        const auto bits = block[4 + row];
                         if (cols == 4) {
                             std::memcpy(out, colors[bits >> 6].data(), 4);
                             std::memcpy(out + 4, colors[(bits >> 4) & 3].data(), 4);
                             std::memcpy(out + 8, colors[(bits >> 2) & 3].data(), 4);
                             std::memcpy(out + 12, colors[bits & 3].data(), 4);
-                        } else for (unsigned x = 0; x < cols; ++x)
-                            std::memcpy(out + x * 4, colors[(bits >> (6 - 2 * x)) & 3].data(), 4);
+                        } else
+                            for (unsigned x = 0; x < cols; ++x)
+                                std::memcpy(out + x * 4, colors[(bits >> (6 - 2 * x)) & 3].data(), 4);
                     }
                 }
 }

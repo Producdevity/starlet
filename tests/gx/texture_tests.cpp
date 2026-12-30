@@ -439,12 +439,17 @@ void sampler_boundaries() {
 // Compare every visible texel against the previous per-texel arithmetic, including partial 4x4 blocks.
 void cmpr_partial_blocks() {
     std::uint32_t seed = 0x51fcd129;
-    const auto next = [&] { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
+    const auto next = [&] {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
     using Rgba = std::array<std::uint8_t, 4>;
     const auto endpoint = [](unsigned n) -> Rgba {
         const auto r = n >> 11, g = (n >> 5) & 63, b = n & 31;
-        return {std::uint8_t((r << 3) | (r >> 2)), std::uint8_t((g << 2) | (g >> 4)),
-                std::uint8_t((b << 3) | (b >> 2)), 255};
+        return {std::uint8_t((r << 3) | (r >> 2)), std::uint8_t((g << 2) | (g >> 4)), std::uint8_t((b << 3) | (b >> 2)),
+                255};
     };
     for (auto model : {TextureCmprModel::gx_candidate_v1, TextureCmprModel::s3tc_candidate_v1})
         for (unsigned h = 1; h <= 33; ++h)
@@ -466,13 +471,18 @@ void cmpr_partial_blocks() {
                         if (selector >= 2) {
                             expected[3] = a <= b && selector == 3 ? 0 : 255;
                             for (unsigned k = 0; k < 3; ++k) {
-                                if (a <= b) expected[k] = selector == 3 && model == TextureCmprModel::s3tc_candidate_v1
-                                                                  ? 0 : std::uint8_t((unsigned(ca[k]) + cb[k]) / 2);
+                                if (a <= b)
+                                    expected[k] = selector == 3 && model == TextureCmprModel::s3tc_candidate_v1
+                                                      ? 0
+                                                      : std::uint8_t((unsigned(ca[k]) + cb[k]) / 2);
                                 else if (model == TextureCmprModel::gx_candidate_v1) {
                                     const unsigned weight = selector == 2 ? 5 : 3;
-                                    expected[k] = std::uint8_t((unsigned(ca[k]) * weight + unsigned(cb[k]) * (8 - weight)) / 8);
-                                } else expected[k] = std::uint8_t((unsigned(ca[k]) * (selector == 2 ? 2 : 1) +
-                                                                  unsigned(cb[k]) * (selector == 2 ? 1 : 2)) / 3);
+                                    expected[k] =
+                                        std::uint8_t((unsigned(ca[k]) * weight + unsigned(cb[k]) * (8 - weight)) / 8);
+                                } else
+                                    expected[k] = std::uint8_t((unsigned(ca[k]) * (selector == 2 ? 2 : 1) +
+                                                                unsigned(cb[k]) * (selector == 2 ? 1 : 2)) /
+                                                               3);
                             }
                         }
                         pixel(*result.snapshot, x, y, expected);
