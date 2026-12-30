@@ -436,6 +436,49 @@ void sampler_boundaries() {
         check(r.snapshot->levels().size() == 1, "non-mip filter ignores mip range for storage");
     }
 }
+// Compare every visible texel against the previous per-texel arithmetic, including partial 4x4 blocks.
+void cmpr_partial_blocks() {
+    std::uint32_t seed = 0x51fcd129;
+    const auto next = [&] { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
+    using Rgba = std::array<std::uint8_t, 4>;
+    const auto endpoint = [](unsigned n) -> Rgba {
+        const auto r = n >> 11, g = (n >> 5) & 63, b = n & 31;
+        return {std::uint8_t((r << 3) | (r >> 2)), std::uint8_t((g << 2) | (g >> 4)),
+                std::uint8_t((b << 3) | (b >> 2)), 255};
+    };
+    for (auto model : {TextureCmprModel::gx_candidate_v1, TextureCmprModel::s3tc_candidate_v1})
+        for (unsigned h = 1; h <= 33; ++h)
+            for (unsigned w = 1; w <= 33; ++w) {
+                Test t;
+                t.setup(14, w, h);
+                t.memory.image.resize(std::size_t{(w + 7) / 8} * ((h + 7) / 8) * 32);
+                for (auto& b : t.memory.image) b = static_cast<std::uint8_t>(next());
+                const auto result = t.capture(0, {}, model);
+                ok(result);
+                for (unsigned y = 0; y < h; ++y)
+                    for (unsigned x = 0; x < w; ++x) {
+                        const auto* block = t.memory.image.data() + ((y / 8) * ((w + 7) / 8) + x / 8) * 32 +
+                                            ((y % 8) / 4 * 2 + (x % 8) / 4) * 8;
+                        const unsigned a = unsigned(block[0]) * 256 + block[1], b = unsigned(block[2]) * 256 + block[3];
+                        const unsigned selector = (block[4 + y % 4] >> (6 - 2 * (x % 4))) & 3;
+                        const auto ca = endpoint(a), cb = endpoint(b);
+                        Rgba expected = selector == 0 ? ca : cb;
+                        if (selector >= 2) {
+                            expected[3] = a <= b && selector == 3 ? 0 : 255;
+                            for (unsigned k = 0; k < 3; ++k) {
+                                if (a <= b) expected[k] = selector == 3 && model == TextureCmprModel::s3tc_candidate_v1
+                                                                  ? 0 : std::uint8_t((unsigned(ca[k]) + cb[k]) / 2);
+                                else if (model == TextureCmprModel::gx_candidate_v1) {
+                                    const unsigned weight = selector == 2 ? 5 : 3;
+                                    expected[k] = std::uint8_t((unsigned(ca[k]) * weight + unsigned(cb[k]) * (8 - weight)) / 8);
+                                } else expected[k] = std::uint8_t((unsigned(ca[k]) * (selector == 2 ? 2 : 1) +
+                                                                  unsigned(cb[k]) * (selector == 2 ? 1 : 2)) / 3);
+                            }
+                        }
+                        pixel(*result.snapshot, x, y, expected);
+                    }
+            }
+}
 void compression() {
     Test t;
     t.setup(14, 8, 8);
@@ -631,6 +674,7 @@ int main() {
         mipmaps_and_samplers();
         sampler_boundaries();
         compression();
+        cmpr_partial_blocks();
         failures_and_ownership();
         host_extents();
         row_decode();
