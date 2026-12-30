@@ -4722,11 +4722,22 @@ void buffer_name_pool() {
         fake::name_batch.fill(0);
         std::deque<GlOperation> pending;
         unsigned waits = 0;
-        const auto drain = [&] { while (!pending.empty()) { auto op = std::move(pending.front()); pending.pop_front(); op(); } };
-        GlNames names([&](GlOperation op, bool wait) {
-            if (wait) { ++waits; drain(); op(); }
-            else pending.push_back(std::move(op));
-        }, larger);
+        const auto drain = [&] {
+            while (!pending.empty()) {
+                auto op = std::move(pending.front());
+                pending.pop_front();
+                op();
+            }
+        };
+        GlNames names(
+            [&](GlOperation op, bool wait) {
+                if (wait) {
+                    ++waits;
+                    drain();
+                    op();
+                } else pending.push_back(std::move(op));
+            },
+            larger);
         names.prepare();
         std::vector<GLuint> used;
         // A burst starts while the GL queue is occupied. The larger pool must
@@ -4742,8 +4753,10 @@ void buffer_name_pool() {
         check(fake::name_batch[1] == (larger ? 256u : 64u), "buffer name allocation stays bounded");
         for (unsigned kind : {0u, 2u, 3u}) check(fake::name_batch[kind] <= 64u, "other name pools stay bounded");
         for (unsigned kind = 0; kind < 4; ++kind) {
-            check(fake::name_created[kind].size() == fake::name_deleted[kind].size(), "all allocated names are retired");
-            for (auto name : fake::name_created[kind]) check(fake::name_deleted[kind][name] == 1, "each name retired once");
+            check(fake::name_created[kind].size() == fake::name_deleted[kind].size(),
+                  "all allocated names are retired");
+            for (auto name : fake::name_created[kind])
+                check(fake::name_deleted[kind][name] == 1, "each name retired once");
         }
         fake::track_name_pool = false;
     }
@@ -4779,7 +4792,10 @@ void buffer_name_refill_scheduling() {
             auto done = finished->get_future();
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                queue.push_back([op = std::move(op), finished] { op(); finished->set_value(); });
+                queue.push_back([op = std::move(op), finished] {
+                    op();
+                    finished->set_value();
+                });
             }
             if (wait) ++synchronous_posts;
             changed.notify_one();
@@ -4798,14 +4814,16 @@ void buffer_name_refill_scheduling() {
         const auto posted = synchronous_posts.load();
         std::promise<void> owner_entering;
         auto owner_started = owner_entering.get_future();
-        auto take = std::async(std::launch::async, [&] { owner_entering.set_value(); return names.take(GlKind::buffer); });
+        auto take = std::async(std::launch::async, [&] {
+            owner_entering.set_value();
+            return names.take(GlKind::buffer);
+        });
         owner_started.get();
         // The control must really enqueue its redundant task before the first
         // gate opens, otherwise a scheduler could leave the pool already full.
         if (!scheduled) {
             auto until = steady_clock::now() + seconds(2);
-            while (synchronous_posts.load() == posted && steady_clock::now() < until)
-                std::this_thread::yield();
+            while (synchronous_posts.load() == posted && steady_clock::now() < until) std::this_thread::yield();
         } else {
             std::this_thread::sleep_for(milliseconds(15));
         }
@@ -4818,7 +4836,13 @@ void buffer_name_refill_scheduling() {
         std::promise<void> entering, release_present;
         auto entered = entering.get_future();
         auto presented = release_present.get_future().share();
-        execute([&] { names.prepare_present(); entering.set_value(); presented.wait(); }, false);
+        execute(
+            [&] {
+                names.prepare_present();
+                entering.set_value();
+                presented.wait();
+            },
+            false);
         entered.get();
         auto burst = std::async(std::launch::async, [&] {
             std::vector<GLuint> result;
@@ -4829,7 +4853,12 @@ void buffer_name_refill_scheduling() {
         release_present.set_value();
         auto extra = burst.get();
         used.insert(used.end(), extra.begin(), extra.end());
-        execute([&] { glDeleteBuffers(GLsizei(used.size()), used.data()); names.destroy(); }, true);
+        execute(
+            [&] {
+                glDeleteBuffers(GLsizei(used.size()), used.data());
+                names.destroy();
+            },
+            true);
         {
             std::lock_guard<std::mutex> lock(mutex);
             stopping = true;
@@ -4842,7 +4871,8 @@ void buffer_name_refill_scheduling() {
         check(fake::name_batch[1] == 256u, "scheduling does not grow the name pool");
         for (unsigned kind = 0; kind < 4; ++kind) {
             check(fake::name_created[kind].size() == fake::name_deleted[kind].size(), "all generated names retired");
-            for (auto name : fake::name_created[kind]) check(fake::name_deleted[kind][name] == 1, "delete each name once");
+            for (auto name : fake::name_created[kind])
+                check(fake::name_deleted[kind][name] == 1, "delete each name once");
         }
         fake::track_name_pool = false;
     }

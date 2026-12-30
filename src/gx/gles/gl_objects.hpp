@@ -23,11 +23,13 @@ enum class GlKind { texture, buffer, sampler, framebuffer };
 class GlNames {
 public:
     explicit GlNames(GlExecutor execute, bool large_buffers = false, bool schedule_buffer_refill = false)
-        : execute_(std::move(execute)), large_buffers_(large_buffers),
-          schedule_buffer_refill_(schedule_buffer_refill) {}
+        : execute_(std::move(execute)), large_buffers_(large_buffers), schedule_buffer_refill_(schedule_buffer_refill) {
+    }
     GLuint take(GlKind kind);
     // GL thread.
-    void prepare() { if (large_buffers_) refill(); }
+    void prepare() {
+        if (large_buffers_) refill();
+    }
     void prepare_present();
     void destroy();
 
@@ -49,7 +51,8 @@ public:
     // settle ends the use of a texture that something may still be drawing.
     SegmentObjects(GlExecutor execute, std::function<void(GLuint)> settle, VertexArrays& vertex_arrays,
                    bool large_buffers = false, bool schedule_buffer_refill = false)
-        : names_(std::move(execute), large_buffers, schedule_buffer_refill), settle_(std::move(settle)), vertex_arrays_(vertex_arrays) {}
+        : names_(std::move(execute), large_buffers, schedule_buffer_refill), settle_(std::move(settle)),
+          vertex_arrays_(vertex_arrays) {}
     GLuint take(GlKind kind) { return names_.take(kind); }
     void create(GlOperation operation) { creations_.push_back(std::move(operation)); }
     void retire(GlOperation operation) { deletions_.push_back(std::move(operation)); }
