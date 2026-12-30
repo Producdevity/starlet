@@ -714,6 +714,7 @@ void GlesRenderer::present(int width, int height) {
     g.execute(
         [&g, width, height] {
             try {
+                if (g.direct) g.direct->prepare_present_names();
                 g.frames.retire();
                 glDisable(GL_SCISSOR_TEST);
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1072,6 +1073,7 @@ void GlesRenderer::Impl::present_gl(const FramebufferView& f, int width, int hei
     const int w = int(std::min<long>(width, height * across / down)), h = int(w * down / across),
               left = (width - w) / 2, bottom = (height - h) / 2;
     try {
+        if (g.direct) g.direct->prepare_present_names();
         const bool threaded = g.presentation.running();
         Presentation::Frame shown;
         shown.source_width = int(f.width);

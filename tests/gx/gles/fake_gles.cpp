@@ -13,6 +13,11 @@
 #include <vector>
 #include <stdexcept>
 namespace fake {
+bool track_name_pool = false;
+std::array<std::set<GLuint>, 4> name_created;
+std::array<std::map<GLuint, unsigned>, 4> name_deleted;
+std::array<unsigned, 4> name_batch{};
+
 struct VertexBinding {
     GLuint buffer = 0;
     GLintptr offset = 0;
@@ -340,16 +345,21 @@ GLuint glCreateProgram(void) { return ++fake::next; }
 GLuint glCreateShader(GLenum type) { return ++fake::next; }
 void glDeleteBuffers(GLsizei n, const GLuint* buffers) {
     for (GLsizei i = 0; i < n; ++i) {
+        if (fake::track_name_pool && buffers[i]) ++fake::name_deleted[1][buffers[i]];
         fake::buffers.erase(buffers[i]);
         fake::mapped_packs.erase(buffers[i]);
     }
 }
-void glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers) {}
+void glDeleteFramebuffers(GLsizei n, const GLuint* framebuffers) {
+    if (fake::track_name_pool) for (GLsizei i = 0; i < n; ++i) if (framebuffers[i]) ++fake::name_deleted[3][framebuffers[i]];
+}
 void glDeleteProgram(GLuint program) { fake::deleted_programs.insert(program); }
 void glDeleteRenderbuffers(GLsizei n, const GLuint* renderbuffers) {}
 void glDeleteShader(GLuint shader) {}
 void glDeleteSync(GLsync sync) {}
-void glDeleteTextures(GLsizei n, const GLuint* textures) {}
+void glDeleteTextures(GLsizei n, const GLuint* textures) {
+    if (fake::track_name_pool) for (GLsizei i = 0; i < n; ++i) if (textures[i]) ++fake::name_deleted[0][textures[i]];
+}
 void glDeleteVertexArrays(GLsizei n, const GLuint* arrays) {
     for (GLsizei i = 0; i < n; ++i) fake::vertex_arrays.erase(arrays[i]);
 }
@@ -459,20 +469,38 @@ void glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, 
     if (attachment == GL_DEPTH_ATTACHMENT) fake::depth_attachments[fake::framebuffer] = texture;
 }
 void glGenBuffers(GLsizei n, GLuint* buffers) {
-    for (GLsizei i = 0; i < n; ++i) buffers[i] = ++fake::next;
+    for (GLsizei i = 0; i < n; ++i) {
+        buffers[i] = ++fake::next;
+        if (fake::track_name_pool) fake::name_created[1].insert(buffers[i]);
+    }
+    if (fake::track_name_pool) fake::name_batch[1] = std::max(fake::name_batch[1], unsigned(n));
 }
 void glGenFramebuffers(GLsizei n, GLuint* framebuffers) {
-    for (GLsizei i = 0; i < n; ++i) framebuffers[i] = ++fake::next;
+    for (GLsizei i = 0; i < n; ++i) {
+        framebuffers[i] = ++fake::next;
+        if (fake::track_name_pool) fake::name_created[3].insert(framebuffers[i]);
+    }
+    if (fake::track_name_pool) fake::name_batch[3] = std::max(fake::name_batch[3], unsigned(n));
 }
 void glGenRenderbuffers(GLsizei n, GLuint* renderbuffers) {
     for (GLsizei i = 0; i < n; ++i) renderbuffers[i] = ++fake::next;
 }
 void glGenSamplers(GLsizei count, GLuint* samplers) {
-    for (GLsizei i = 0; i < count; ++i) samplers[i] = ++fake::next;
+    for (GLsizei i = 0; i < count; ++i) {
+        samplers[i] = ++fake::next;
+        if (fake::track_name_pool) fake::name_created[2].insert(samplers[i]);
+    }
+    if (fake::track_name_pool) fake::name_batch[2] = std::max(fake::name_batch[2], unsigned(count));
 }
-void glDeleteSamplers(GLsizei, const GLuint*) {}
+void glDeleteSamplers(GLsizei n, const GLuint* samplers) {
+    if (fake::track_name_pool) for (GLsizei i = 0; i < n; ++i) if (samplers[i]) ++fake::name_deleted[2][samplers[i]];
+}
 void glGenTextures(GLsizei n, GLuint* textures) {
-    for (GLsizei i = 0; i < n; ++i) textures[i] = ++fake::next;
+    for (GLsizei i = 0; i < n; ++i) {
+        textures[i] = ++fake::next;
+        if (fake::track_name_pool) fake::name_created[0].insert(textures[i]);
+    }
+    if (fake::track_name_pool) fake::name_batch[0] = std::max(fake::name_batch[0], unsigned(n));
 }
 void glGenVertexArrays(GLsizei n, GLuint* arrays) {
     for (GLsizei i = 0; i < n; ++i) arrays[i] = ++fake::next;

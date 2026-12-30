@@ -47,7 +47,7 @@ struct GlesDirect::Impl {
                            [this](GLuint texture) {
                                if (target.settle_copy) target.settle_copy(texture);
                            },
-                           vertex_arrays};
+                           vertex_arrays, limits.larger_buffer_name_pool, limits.schedule_buffer_name_refill};
     UnreportedWrites unreported;
     ArrayViews array_views;
     GeometryCache geometries{limits, clock, stats, unreported, objects, array_views};
@@ -135,6 +135,7 @@ struct GlesDirect::Impl {
                 if (alignment > 0) uniforms.align(std::size_t(alignment));
                 linker.emplace(limits, fetch, [this](const auto& words) { return internal_sources(words); });
                 renderer.emplace(target, pass, *linker, vertex_arrays);
+                objects.prepare_names();
             },
             true);
     }
@@ -773,6 +774,7 @@ struct GlesDirect::Impl {
 GlesDirect::GlesDirect(GlesDirectLimits limits, FramebufferFetch fetch, Target target)
     : impl_(std::make_unique<Impl>(limits, fetch, std::move(target))) {}
 GlesDirect::~GlesDirect() = default;
+void GlesDirect::prepare_present_names() { impl_->objects.prepare_present_names(); }
 void GlesDirect::draw(const State& state, const Draw& draw, MemoryReader& memory, TextureCmprModel cmpr) {
     impl_->draw(state, draw, memory, cmpr);
 }

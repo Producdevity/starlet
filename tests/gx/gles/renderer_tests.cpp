@@ -2,6 +2,7 @@
 #include "starlet/gx/gles/program_cache.hpp"
 #include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/gles/renderer.hpp"
+#include "../../../src/gx/gles/gl_objects.hpp"
 #include "draw_fixture.hpp"
 #include "jfw_clear_fixture.hpp"
 #include <GLES3/gl31.h>
@@ -24,6 +25,10 @@
 #include <unistd.h>
 
 namespace fake {
+extern bool track_name_pool;
+extern std::array<std::set<GLuint>, 4> name_created;
+extern std::array<std::map<GLuint, unsigned>, 4> name_deleted;
+extern std::array<unsigned, 4> name_batch;
 extern GLint program_binary_formats;
 extern bool track_uniforms;
 extern std::array<GLboolean, 4> color_mask;
@@ -4708,6 +4713,140 @@ void offscreen_pass() {
     for (const auto& [framebuffer, texture] : depths)
         check(fake::depth_attachments[framebuffer] == texture, "offscreen end restores the EFB depth");
 }
+void buffer_name_pool() {
+    using namespace starlet::gx::gl;
+    for (bool larger : {false, true}) {
+        fake::track_name_pool = true;
+        for (auto& names : fake::name_created) names.clear();
+        for (auto& names : fake::name_deleted) names.clear();
+        fake::name_batch.fill(0);
+        std::deque<GlOperation> pending;
+        unsigned waits = 0;
+        const auto drain = [&] { while (!pending.empty()) { auto op = std::move(pending.front()); pending.pop_front(); op(); } };
+        GlNames names([&](GlOperation op, bool wait) {
+            if (wait) { ++waits; drain(); op(); }
+            else pending.push_back(std::move(op));
+        }, larger);
+        names.prepare();
+        std::vector<GLuint> used;
+        // A burst starts while the GL queue is occupied. The larger pool must
+        // hold 200 names without a synchronous refill; the default does not.
+        for (unsigned i = 0; i < 200; ++i) used.push_back(names.take(GlKind::buffer));
+        check(larger ? waits == 0 : waits > 0, "bounded larger name pool avoids synchronous burst refill");
+        drain();
+        for (unsigned i = 0; i < 200; ++i) used.push_back(names.take(GlKind::buffer));
+        drain();
+        check(std::set<GLuint>(used.begin(), used.end()).size() == used.size(), "every buffer name is unique");
+        glDeleteBuffers(GLsizei(used.size()), used.data());
+        names.destroy();
+        check(fake::name_batch[1] == (larger ? 256u : 64u), "buffer name allocation stays bounded");
+        for (unsigned kind : {0u, 2u, 3u}) check(fake::name_batch[kind] <= 64u, "other name pools stay bounded");
+        for (unsigned kind = 0; kind < 4; ++kind) {
+            check(fake::name_created[kind].size() == fake::name_deleted[kind].size(), "all allocated names are retired");
+            for (auto name : fake::name_created[kind]) check(fake::name_deleted[kind][name] == 1, "each name retired once");
+        }
+        fake::track_name_pool = false;
+    }
+}
+void buffer_name_refill_scheduling() {
+    using namespace starlet::gx::gl;
+    using namespace std::chrono;
+    for (bool scheduled : {false, true}) {
+        fake::track_name_pool = true;
+        for (auto& names : fake::name_created) names.clear();
+        for (auto& names : fake::name_deleted) names.clear();
+        fake::name_batch.fill(0);
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<GlOperation> queue;
+        bool stopping = false;
+        std::atomic<unsigned> synchronous_posts{0};
+        std::thread worker([&] {
+            for (;;) {
+                GlOperation op;
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    changed.wait(lock, [&] { return stopping || !queue.empty(); });
+                    if (stopping && queue.empty()) return;
+                    op = std::move(queue.front());
+                    queue.pop_front();
+                }
+                op();
+            }
+        });
+        const auto execute = [&](GlOperation op, bool wait) {
+            auto finished = std::make_shared<std::promise<void>>();
+            auto done = finished->get_future();
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                queue.push_back([op = std::move(op), finished] { op(); finished->set_value(); });
+            }
+            if (wait) ++synchronous_posts;
+            changed.notify_one();
+            if (wait) done.get();
+        };
+        GlNames names(execute, true, scheduled);
+        execute([&] { names.prepare(); }, true);
+        std::vector<GLuint> used;
+        std::promise<void> release_first, release_later;
+        auto first = release_first.get_future().share(), later = release_later.get_future().share();
+        execute([first] { first.wait(); }, false);
+        for (unsigned i = 0; i < 256; ++i) used.push_back(names.take(GlKind::buffer));
+        // Queued refill sits after first and before later work. A synchronous
+        // redundant refill cannot finish until later work is also released.
+        execute([later] { later.wait(); }, false);
+        const auto posted = synchronous_posts.load();
+        std::promise<void> owner_entering;
+        auto owner_started = owner_entering.get_future();
+        auto take = std::async(std::launch::async, [&] { owner_entering.set_value(); return names.take(GlKind::buffer); });
+        owner_started.get();
+        // The control must really enqueue its redundant task before the first
+        // gate opens, otherwise a scheduler could leave the pool already full.
+        if (!scheduled) {
+            auto until = steady_clock::now() + seconds(2);
+            while (synchronous_posts.load() == posted && steady_clock::now() < until)
+                std::this_thread::yield();
+        } else {
+            std::this_thread::sleep_for(milliseconds(15));
+        }
+        release_first.set_value();
+        const bool woke = take.wait_for(milliseconds(500)) == std::future_status::ready;
+        release_later.set_value();
+        used.push_back(take.get());
+        execute([] {}, true);
+        for (unsigned i = 0; i < 100; ++i) used.push_back(names.take(GlKind::buffer));
+        std::promise<void> entering, release_present;
+        auto entered = entering.get_future();
+        auto presented = release_present.get_future().share();
+        execute([&] { names.prepare_present(); entering.set_value(); presented.wait(); }, false);
+        entered.get();
+        auto burst = std::async(std::launch::async, [&] {
+            std::vector<GLuint> result;
+            for (unsigned i = 0; i < 240; ++i) result.push_back(names.take(GlKind::buffer));
+            return result;
+        });
+        const bool reserve = burst.wait_for(milliseconds(500)) == std::future_status::ready;
+        release_present.set_value();
+        auto extra = burst.get();
+        used.insert(used.end(), extra.begin(), extra.end());
+        execute([&] { glDeleteBuffers(GLsizei(used.size()), used.data()); names.destroy(); }, true);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        changed.notify_one();
+        worker.join();
+        check(woke == scheduled, "pending refill wakes owner before unrelated later GL task");
+        check(reserve == scheduled, "pre-present top-up covers burst while presentation blocks");
+        check(std::set<GLuint>(used.begin(), used.end()).size() == used.size(), "never reissue a live buffer name");
+        check(fake::name_batch[1] == 256u, "scheduling does not grow the name pool");
+        for (unsigned kind = 0; kind < 4; ++kind) {
+            check(fake::name_created[kind].size() == fake::name_deleted[kind].size(), "all generated names retired");
+            for (auto name : fake::name_created[kind]) check(fake::name_deleted[kind][name] == 1, "delete each name once");
+        }
+        fake::track_name_pool = false;
+    }
+}
 void direct_geometry_cache() {
     struct Indexed : test::Memory {
         std::vector<std::uint8_t> positions;
@@ -5277,6 +5416,8 @@ int main() {
         written_back_copies();
         known_copies();
         z_texture_clear();
+        buffer_name_pool();
+        buffer_name_refill_scheduling();
         direct_geometry_cache();
         direct_instancing();
         direct_range_generations();

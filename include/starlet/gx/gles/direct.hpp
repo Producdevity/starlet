@@ -57,6 +57,11 @@ struct GlesDirectLimits {
     // intact. A game that reuses the memory breaks a stamp, and its bytes then stay.
     bool stamp_resident_copies = false;
     bool vertex_fog = false;
+    // Recorders that create many geometry buffers in one burst can reserve more unbound GL buffer names.
+    // The other object pools and all buffer storage budgets are unchanged.
+    bool larger_buffer_name_pool = false;
+    // Optional: refill unbound buffer names before presentation and wait only for the pending refill.
+    bool schedule_buffer_name_refill = false;
 };
 // An EFB texture copy held only on the GPU: memory at destination is stale until the copy is materialized. texture
 // holds the texels that the copy's sample format decodes.
@@ -222,6 +227,8 @@ public:
     // adds words to programs.list.
     unsigned link_internal(const std::vector<std::uint32_t>& words, const std::string& vertex,
                            const std::string& fragment);
+    // GL context thread, before a potentially blocking presentation.
+    void prepare_present_names();
     void flush();
     // As flush(), but the recorded draws are not rendered. Their textures, programs and geometry still reach the GL
     // side.
