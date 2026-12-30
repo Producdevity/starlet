@@ -33,13 +33,17 @@ inline std::uint64_t geometry_record_hash(const std::uint8_t* data, std::size_t 
 // A contiguous table avoids allocating and following one node per vertex. The
 // first byte-identical occurrence always keeps its original order and index.
 // The hash parameter also lets tests force full collisions.
-template <class Hash> bool merge_vertex_table(std::vector<std::uint8_t>& vertices,
-                                              std::vector<std::uint32_t>& indices, std::size_t stride, Hash hash) {
+template <class Hash>
+bool merge_vertex_table(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices, std::size_t stride,
+                        Hash hash) {
     if (!stride) return false;
     const auto count = vertices.size() / stride;
     if (count < 2) return true;
     if (count > 0x7fffffffu || count > std::numeric_limits<std::size_t>::max() / 2) return false;
-    struct Slot { std::uint64_t hash = 0; std::uint32_t index = ~0u; };
+    struct Slot {
+        std::uint64_t hash = 0;
+        std::uint32_t index = ~0u;
+    };
     std::size_t capacity = 1;
     while (capacity < count * 2) {
         if (capacity > std::numeric_limits<std::size_t>::max() / 2) return false;

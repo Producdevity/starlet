@@ -9,7 +9,12 @@ namespace {
 using Vertices = std::vector<std::uint8_t>;
 using Indices = std::vector<std::uint32_t>;
 std::uint32_t seed = 0x51fcd129;
-std::uint32_t next() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; }
+std::uint32_t next() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
+}
 
 // Independent first-occurrence reference, intentionally ignores the hash table layout.
 void reference(Vertices& vertices, Indices& indices, std::size_t stride) {
@@ -37,9 +42,12 @@ int main() {
                 Indices indices(count * 2);
                 const unsigned unique = 1 + next() % count;
                 for (unsigned i = 0; i < count; ++i)
-                    if (i < unique) for (unsigned j = 0; j < stride; ++j) vertices[std::size_t{i} * stride + j] = std::uint8_t(next());
-                    else std::memcpy(vertices.data() + std::size_t{i} * stride,
-                                     vertices.data() + std::size_t{next() % unique} * stride, stride);
+                    if (i < unique)
+                        for (unsigned j = 0; j < stride; ++j)
+                            vertices[std::size_t{i} * stride + j] = std::uint8_t(next());
+                    else
+                        std::memcpy(vertices.data() + std::size_t{i} * stride,
+                                    vertices.data() + std::size_t{next() % unique} * stride, stride);
                 for (auto& i : indices) i = next() % count;
                 auto expected = vertices;
                 auto expected_indices = indices;
@@ -51,7 +59,8 @@ int main() {
                         return collisions ? std::uint64_t{0} : geometry_record_hash(bytes, size);
                     };
                     if (!merge_vertex_table(actual, actual_indices, stride, hash) || actual != expected ||
-                        actual_indices != expected_indices) return 1;
+                        actual_indices != expected_indices)
+                        return 1;
                     ++cases;
                 }
             }
