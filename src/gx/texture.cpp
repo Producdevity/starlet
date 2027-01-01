@@ -57,22 +57,28 @@ Color palette_color(TexturePaletteFormat format, const std::uint8_t* p) {
     if (format == TexturePaletteFormat::rgb565) return rgb565(be16(p));
     return rgb5a3(be16(p));
 }
-Color cmpr_color(const std::uint8_t* block, unsigned selector, TextureCmprModel model) {
+using CmprPalette = std::array<Color, 4>;
+CmprPalette cmpr_palette(const std::uint8_t* block, TextureCmprModel model) {
     const auto a = be16(block), b = be16(block + 2);
-    const Color c0 = rgb565(a), c1 = rgb565(b);
-    if (selector == 0) return c0;
-    if (selector == 1) return c1;
-    if (a <= b && selector == 3 && model == TextureCmprModel::s3tc_candidate_v1) return {0, 0, 0, 0};
-    Color out{0, 0, 0, std::uint8_t(a <= b && selector == 3 ? 0 : 255)};
-    for (unsigned c = 0; c < 3; ++c) {
-        if (a <= b) out[c] = static_cast<std::uint8_t>((unsigned{c0[c]} + c1[c]) / 2);
-        else if (model == TextureCmprModel::gx_candidate_v1) {
-            const unsigned weight = selector == 2 ? 5 : 3;
-            out[c] = static_cast<std::uint8_t>((unsigned{c0[c]} * weight + unsigned{c1[c]} * (8 - weight)) / 8);
-        } else if (selector == 2) out[c] = static_cast<std::uint8_t>((2u * c0[c] + c1[c]) / 3);
-        else out[c] = static_cast<std::uint8_t>((c0[c] + 2u * c1[c]) / 3);
+    CmprPalette p{};
+    p[0] = rgb565(a);
+    p[1] = rgb565(b);
+    p[2][3] = 255;
+    p[3][3] = a <= b ? 0 : 255;
+    for (unsigned k = 0; k < 3; ++k) {
+        const unsigned x = p[0][k], y = p[1][k];
+        if (a <= b) {
+            p[2][k] = static_cast<std::uint8_t>((x + y) / 2);
+            p[3][k] = model == TextureCmprModel::s3tc_candidate_v1 ? 0 : p[2][k];
+        } else if (model == TextureCmprModel::gx_candidate_v1) {
+            p[2][k] = static_cast<std::uint8_t>((5 * x + 3 * y) / 8);
+            p[3][k] = static_cast<std::uint8_t>((3 * x + 5 * y) / 8);
+        } else {
+            p[2][k] = static_cast<std::uint8_t>((2 * x + y) / 3);
+            p[3][k] = static_cast<std::uint8_t>((x + 2 * y) / 3);
+        }
     }
-    return out;
+    return p;
 }
 Color direct_color(TextureFormat format, const std::uint8_t* tile, unsigned n) {
     switch (format) {
@@ -138,17 +144,32 @@ void decode_direct(TextureLevel& level, const std::uint8_t* source) {
     });
 }
 void decode_cmpr(TextureLevel& level, const std::uint8_t* source, TextureCmprModel model) {
-    const std::uint8_t* cached = nullptr;
-    std::array<std::array<Color, 4>, 4> colors{};
-    decode_level<8, 8, 32>(level, source, [&](const std::uint8_t* tile, unsigned, unsigned x, unsigned y) {
-        if (tile != cached) {
-            cached = tile;
-            for (unsigned b = 0; b < 4; ++b)
-                for (unsigned s = 0; s < 4; ++s) colors[b][s] = cmpr_color(tile + b * 8, s, model);
-        }
-        const auto* block = tile + ((y / 4) * 2 + x / 4) * 8;
-        return colors[(y / 4) * 2 + x / 4][(block[4 + y % 4] >> (6 - 2 * (x % 4))) & 3];
-    });
+    const unsigned width = level.width, height = level.height;
+    const auto stride = std::size_t{width} * 4;
+    const auto* tile = source + level.source_offset;
+    auto* rgba = level.rgba.data();
+    // Decode the four 4x4 blocks directly into their final rows. Each block's
+    // four colors are calculated once; partial tiles still write only visible texels.
+    for (unsigned by = 0; by < height; by += 8)
+        for (unsigned bx = 0; bx < width; bx += 8, tile += 32)
+            for (unsigned dy = 0; dy < 8 && by + dy < height; dy += 4)
+                for (unsigned dx = 0; dx < 8 && bx + dx < width; dx += 4) {
+                    const unsigned rows = std::min(4u, height - by - dy), cols = std::min(4u, width - bx - dx);
+                    const auto* block = tile + ((dy / 4) * 2 + dx / 4) * 8;
+                    const auto colors = cmpr_palette(block, model);
+                    for (unsigned row = 0; row < rows; ++row) {
+                        auto* out = rgba + std::size_t{by + dy + row} * stride + std::size_t{bx + dx} * 4;
+                        const auto bits = block[4 + row];
+                        if (cols == 4) {
+                            std::memcpy(out, colors[bits >> 6].data(), 4);
+                            std::memcpy(out + 4, colors[(bits >> 4) & 3].data(), 4);
+                            std::memcpy(out + 8, colors[(bits >> 2) & 3].data(), 4);
+                            std::memcpy(out + 12, colors[bits & 3].data(), 4);
+                        } else
+                            for (unsigned x = 0; x < cols; ++x)
+                                std::memcpy(out + x * 4, colors[(bits >> (6 - 2 * x)) & 3].data(), 4);
+                    }
+                }
 }
 template <TextureFormat Format, unsigned TW, unsigned TH>
 void decode_indexed(TextureLevel& level, const std::uint8_t* source, const std::vector<Color>& colors) {
