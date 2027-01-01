@@ -3,6 +3,10 @@
 #include <algorithm>
 
 namespace starlet::gx::gl {
+namespace {
+// Measured: a scene change uses over 200 names before the GL thread, busy with the last frame, can make new ones.
+constexpr std::size_t full = 1024;
+}
 
 GLuint GlNames::take(GlKind kind) {
     auto& pool = names_[std::size_t(kind)];
@@ -14,7 +18,7 @@ GLuint GlNames::take(GlKind kind) {
     }
     const auto name = pool.back();
     pool.pop_back();
-    if (pool.size() < 16 && !refilling_) {
+    if (pool.size() < full / 2 && !refilling_) {
         refilling_ = true;
         lock.unlock();
         execute_([this] { refill(); }, false);
@@ -23,7 +27,6 @@ GLuint GlNames::take(GlKind kind) {
 }
 
 void GlNames::refill() {
-    constexpr std::size_t full = 64;
     std::array<std::size_t, 4> need;
     {
         std::lock_guard<std::mutex> lock(mutex_);

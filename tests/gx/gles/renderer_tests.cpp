@@ -2,6 +2,7 @@
 #include "starlet/gx/gles/program_cache.hpp"
 #include "starlet/gx/gles/program_list.hpp"
 #include "starlet/gx/gles/renderer.hpp"
+#include "../../../src/gx/gles/gl_objects.hpp"
 #include "draw_fixture.hpp"
 #include "jfw_clear_fixture.hpp"
 #include <GLES3/gl31.h>
@@ -4708,6 +4709,23 @@ void offscreen_pass() {
     for (const auto& [framebuffer, texture] : depths)
         check(fake::depth_attachments[framebuffer] == texture, "offscreen end restores the EFB depth");
 }
+void burst_of_names() {
+    using namespace starlet::gx::gl;
+    std::vector<GlOperation> queued;
+    unsigned waits = 0;
+    GlNames names([&](GlOperation operation, bool wait) {
+        queued.push_back(std::move(operation));
+        if (!wait) return;
+        ++waits;
+        for (auto& waiting : std::exchange(queued, {})) waiting();
+    });
+    std::set<GLuint> taken{names.take(GlKind::buffer)};
+    for (unsigned i = 1; i < 600; ++i) taken.insert(names.take(GlKind::buffer));
+    check(waits == 1, "a burst of new buffers does not wait for a busy GL thread");
+    for (unsigned i = 600; i < 3000; ++i) taken.insert(names.take(GlKind::buffer));
+    check(taken.size() == 3000, "every name is handed out once");
+    names.destroy();
+}
 void direct_geometry_cache() {
     struct Indexed : test::Memory {
         std::vector<std::uint8_t> positions;
@@ -5277,6 +5295,7 @@ int main() {
         written_back_copies();
         known_copies();
         z_texture_clear();
+        burst_of_names();
         direct_geometry_cache();
         direct_instancing();
         direct_range_generations();
