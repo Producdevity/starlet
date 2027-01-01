@@ -436,7 +436,6 @@ void sampler_boundaries() {
         check(r.snapshot->levels().size() == 1, "non-mip filter ignores mip range for storage");
     }
 }
-// Compare every visible texel against the previous per-texel arithmetic, including partial 4x4 blocks.
 void cmpr_partial_blocks() {
     std::uint32_t seed = 0x51fcd129;
     const auto next = [&] {
