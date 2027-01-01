@@ -10,40 +10,6 @@
 #include <utility>
 
 namespace starlet::gx::gl {
-namespace {
-// The GPU then reuses shaded vertices where strips and fans repeat them.
-void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
-                              std::size_t stride) {
-    const std::size_t count = vertices.size() / stride;
-    if (count < 2) return;
-    if (merge_vertex_table(vertices, indices, stride, geometry_record_hash)) return;
-    std::vector<std::uint32_t> remap(count);
-    std::unordered_multimap<std::uint64_t, std::uint32_t> seen;
-    seen.reserve(count);
-    std::size_t kept = 0;
-    for (std::size_t v = 0; v < count; ++v) {
-        const auto* record = vertices.data() + v * stride;
-        const auto hash = hash_bytes(record, stride);
-        std::uint32_t found = ~0u;
-        const auto range = seen.equal_range(hash);
-        for (auto it = range.first; it != range.second; ++it)
-            if (!std::memcmp(vertices.data() + std::size_t{it->second} * stride, record, stride)) {
-                found = it->second;
-                break;
-            }
-        if (found == ~0u) {
-            found = static_cast<std::uint32_t>(kept);
-            if (kept != v) std::memcpy(vertices.data() + kept * stride, record, stride);
-            seen.emplace(hash, found);
-            ++kept;
-        }
-        remap[v] = found;
-    }
-    if (kept == count) return;
-    vertices.resize(kept * stride);
-    for (auto& i : indices) i = remap[i];
-}
-}
 
 bool GeometryCache::sourceless_repeat(std::uint64_t hash) {
     if (source_.generation) return true;
@@ -255,7 +221,7 @@ Geometry* GeometryCache::insert(const State& state, const Draw& draw, MemoryRead
         g.volatile_data |= !generation || volatile_bases_.count(base) != 0;
     }
     g.phase = static_cast<std::uint8_t>(hash & full_check_mask);
-    merge_identical_vertices(vertices_, indices_, format.stride);
+    merge_identical_vertices(vertices_, indices_, format.stride, hash_bytes);
     g.vertex_count = static_cast<std::uint32_t>(vertices_.size() / format.stride);
     if (!format.matrices) {
         g.box = bounds(vertices_.data(), g.vertex_count, format.stride);

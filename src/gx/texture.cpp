@@ -148,8 +148,6 @@ void decode_cmpr(TextureLevel& level, const std::uint8_t* source, TextureCmprMod
     const auto stride = std::size_t{width} * 4;
     const auto* tile = source + level.source_offset;
     auto* rgba = level.rgba.data();
-    // Decode the four 4x4 blocks directly into their final rows. Each block's
-    // four colors are calculated once; partial tiles still write only visible texels.
     for (unsigned by = 0; by < height; by += 8)
         for (unsigned bx = 0; bx < width; bx += 8, tile += 32)
             for (unsigned dy = 0; dy < 8 && by + dy < height; dy += 4)

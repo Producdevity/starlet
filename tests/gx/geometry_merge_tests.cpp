@@ -1,4 +1,5 @@
 #include "../../src/gx/gles/geometry_merge.hpp"
+#include "../../src/gx/gles/hash.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -16,7 +17,6 @@ std::uint32_t next() {
     return seed;
 }
 
-// Independent first-occurrence reference, intentionally ignores the hash table layout.
 void reference(Vertices& vertices, Indices& indices, std::size_t stride) {
     const auto count = vertices.size() / stride;
     Vertices unique;
@@ -56,11 +56,10 @@ int main() {
                     auto actual = vertices;
                     auto actual_indices = indices;
                     const auto hash = [collisions](const std::uint8_t* bytes, std::size_t size) {
-                        return collisions ? std::uint64_t{0} : geometry_record_hash(bytes, size);
+                        return collisions ? std::uint64_t{0} : hash_bytes(bytes, size);
                     };
-                    if (!merge_vertex_table(actual, actual_indices, stride, hash) || actual != expected ||
-                        actual_indices != expected_indices)
-                        return 1;
+                    merge_identical_vertices(actual, actual_indices, stride, hash);
+                    if (actual != expected || actual_indices != expected_indices) return 1;
                     ++cases;
                 }
             }
