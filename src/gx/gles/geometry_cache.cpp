@@ -1,4 +1,5 @@
 #include "geometry_cache.hpp"
+#include "geometry_merge.hpp"
 #include "starlet/gx/sync_stats.hpp"
 #include "vertex_arrays.hpp"
 
@@ -15,6 +16,7 @@ void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<s
                               std::size_t stride) {
     const std::size_t count = vertices.size() / stride;
     if (count < 2) return;
+    if (merge_vertex_table(vertices, indices, stride, geometry_record_hash)) return;
     std::vector<std::uint32_t> remap(count);
     std::unordered_multimap<std::uint64_t, std::uint32_t> seen;
     seen.reserve(count);
