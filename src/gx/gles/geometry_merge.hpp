@@ -13,6 +13,14 @@ struct MergeSlot {
     std::uint32_t vertex = empty;
 };
 
+// Mixed first: the low bits of hash_bytes hardly differ between 32-byte vertices on a grid.
+inline std::size_t first_slot(std::uint64_t hash, std::size_t capacity) {
+    hash ^= hash >> 32;
+    hash *= 0x9e3779b97f4a7c15ull;
+    hash ^= hash >> 32;
+    return hash & (capacity - 1);
+}
+
 // Keeps the first of identical vertices, so the GPU reuses shaded ones where strips and fans repeat them.
 template <class Hash>
 void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<std::uint32_t>& indices,
@@ -31,7 +39,7 @@ void merge_identical_vertices(std::vector<std::uint8_t>& vertices, std::vector<s
             return slot.hash == key &&
                    !std::memcmp(vertices.data() + std::size_t{slot.vertex} * stride, record, stride);
         };
-        std::size_t at = key & (capacity - 1);
+        std::size_t at = first_slot(key, capacity);
         while (slots[at].vertex != MergeSlot::empty && !same(slots[at])) at = (at + 1) & (capacity - 1);
         if (slots[at].vertex == MergeSlot::empty) {
             slots[at] = {key, static_cast<std::uint32_t>(kept)};
